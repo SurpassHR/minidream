@@ -503,20 +503,79 @@ export interface WorkflowPluginRecord extends WorkflowSpec {
   available: boolean;
 }
 
-export async function fetchWorkflows(): Promise<WorkflowSpec[]> {
-  return http('/api/workflows');
+export async function fetchWorkflows(providerId?: string): Promise<WorkflowSpec[]> {
+  return http(providerId && providerId !== 'default'
+    ? `/api/workflows?provider=${encodeURIComponent(providerId)}`
+    : '/api/workflows');
 }
 
-export async function fetchPlugins(): Promise<WorkflowPluginRecord[]> {
-  return http('/api/plugins');
+export interface ProviderRecord {
+  id: string;
+  name: string;
+  baseUrl: string;
+  enabled?: boolean;
 }
 
-export async function fetchWorkflowNodes(id: string): Promise<{ nodes: WorkflowNodeCandidate[] }> {
-  return http(`/api/plugins/${encodeURIComponent(id)}/nodes`);
+export interface ProviderHealth {
+  connected: boolean;
+  baseUrl: string;
+  system?: { comfyui_version?: string; python_version?: string };
+  error?: string;
 }
 
-export async function fetchWorkflowGraph(id: string): Promise<{ graph: WorkflowGraph }> {
-  return http(`/api/plugins/${encodeURIComponent(id)}/graph`);
+export async function fetchProviders(): Promise<{ providers: ProviderRecord[] }> {
+  return http('/api/providers');
+}
+
+export async function testProvider(baseUrl: string): Promise<{ ok: boolean; health: ProviderHealth }> {
+  return http('/api/providers/test', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ baseUrl }),
+  });
+}
+
+export async function createProvider(payload: { name?: string; baseUrl: string }): Promise<{ ok: boolean; provider: ProviderRecord; health: ProviderHealth }> {
+  return http('/api/providers', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+}
+
+export async function updateProvider(id: string, patch: { name?: string; baseUrl?: string; enabled?: boolean }): Promise<{ ok: boolean; provider: ProviderRecord }> {
+  return http(`/api/providers/${encodeURIComponent(id)}`, {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(patch),
+  });
+}
+
+export async function deleteProvider(id: string): Promise<{ ok: boolean }> {
+  return http(`/api/providers/${encodeURIComponent(id)}`, { method: 'DELETE' });
+}
+
+export async function fetchProviderHealth(id: string): Promise<{ ok: boolean; provider: ProviderRecord; health: ProviderHealth }> {
+  return http(`/api/providers/${encodeURIComponent(id)}/health`);
+}
+
+/** 默认提供商兼容旧 /api/plugins 路径；其它提供商走按提供商隔离的模型路由 */
+function modelsPath(providerId?: string): string {
+  return providerId && providerId !== 'default'
+    ? `/api/providers/${encodeURIComponent(providerId)}/models`
+    : '/api/plugins';
+}
+
+export async function fetchPlugins(providerId?: string): Promise<WorkflowPluginRecord[]> {
+  return http(modelsPath(providerId));
+}
+
+export async function fetchWorkflowNodes(id: string, providerId?: string): Promise<{ nodes: WorkflowNodeCandidate[] }> {
+  return http(`${modelsPath(providerId)}/${encodeURIComponent(id)}/nodes`);
+}
+
+export async function fetchWorkflowGraph(id: string, providerId?: string): Promise<{ graph: WorkflowGraph }> {
+  return http(`${modelsPath(providerId)}/${encodeURIComponent(id)}/graph`);
 }
 
 export async function importWorkflowPlugin(payload: {
@@ -524,24 +583,24 @@ export async function importWorkflowPlugin(payload: {
   name?: string;
   workflow: Record<string, unknown>;
   overwrite?: boolean;
-}): Promise<{ ok: boolean; plugin: WorkflowPluginRecord }> {
-  return http('/api/plugins/import', {
+}, providerId?: string): Promise<{ ok: boolean; plugin: WorkflowPluginRecord }> {
+  return http(`${modelsPath(providerId)}/import`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(payload),
   });
 }
 
-export async function saveWorkflowManifest(id: string, manifest: WorkflowManifest): Promise<{ ok: boolean; plugin: WorkflowPluginRecord }> {
-  return http(`/api/plugins/${encodeURIComponent(id)}`, {
+export async function saveWorkflowManifest(id: string, manifest: WorkflowManifest, providerId?: string): Promise<{ ok: boolean; plugin: WorkflowPluginRecord }> {
+  return http(`${modelsPath(providerId)}/${encodeURIComponent(id)}`, {
     method: 'PUT',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(manifest),
   });
 }
 
-export async function redetectWorkflowManifest(id: string): Promise<WorkflowManifest> {
-  return http(`/api/plugins/${encodeURIComponent(id)}/redetect`, { method: 'POST' });
+export async function redetectWorkflowManifest(id: string, providerId?: string): Promise<WorkflowManifest> {
+  return http(`${modelsPath(providerId)}/${encodeURIComponent(id)}/redetect`, { method: 'POST' });
 }
 
 /** plugin-creator 配置建议（预览，不落盘） */
@@ -582,8 +641,8 @@ export interface PluginAnalysis {
 }
 
 /** 请求插件配置分析建议预览；服务端只读不写盘 */
-export async function analyzePluginConfig(id: string): Promise<{ ok: boolean; analysis: PluginAnalysis; warnings?: string[] }> {
-  return http(`/api/plugins/${encodeURIComponent(id)}/analyze`, { method: 'POST' });
+export async function analyzePluginConfig(id: string, providerId?: string): Promise<{ ok: boolean; analysis: PluginAnalysis; warnings?: string[] }> {
+  return http(`${modelsPath(providerId)}/${encodeURIComponent(id)}/analyze`, { method: 'POST' });
 }
 
 /** 用户确认后保存完整插件配置；overwrite 标志控制是否重写自定义 Skill/回复协议 */
@@ -591,8 +650,9 @@ export async function configureWorkflowPlugin(
   id: string,
   manifest: WorkflowManifest,
   flags: { overwriteSkill?: boolean; overwriteResponse?: boolean; nodePositions?: WorkflowNodePositions; positionsOnly?: boolean } = {},
+  providerId?: string,
 ): Promise<{ ok: boolean; plugin: WorkflowPluginRecord }> {
-  return http(`/api/plugins/${encodeURIComponent(id)}/configure`, {
+  return http(`${modelsPath(providerId)}/${encodeURIComponent(id)}/configure`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ manifest, ...flags }),
@@ -600,8 +660,8 @@ export async function configureWorkflowPlugin(
 }
 
 /** 获取插件自动生成的 SKILL.md（预览用） */
-export async function fetchPluginSkill(id: string): Promise<string> {
-  const res = await fetch(`/api/plugins/${encodeURIComponent(id)}/skill`);
+export async function fetchPluginSkill(id: string, providerId?: string): Promise<string> {
+  const res = await fetch(`${modelsPath(providerId)}/${encodeURIComponent(id)}/skill`);
   if (!res.ok) {
     const detail = await res.text().catch(() => '');
     throw new Error(`HTTP ${res.status}: ${detail.trim() || res.statusText}`);
@@ -610,13 +670,13 @@ export async function fetchPluginSkill(id: string): Promise<string> {
 }
 
 /** 强制重新生成插件 SKILL.md（自动版） */
-export async function regeneratePluginSkill(id: string): Promise<{ ok: boolean }> {
-  return http(`/api/plugins/${encodeURIComponent(id)}/skill/regenerate`, { method: 'POST' });
+export async function regeneratePluginSkill(id: string, providerId?: string): Promise<{ ok: boolean }> {
+  return http(`${modelsPath(providerId)}/${encodeURIComponent(id)}/skill/regenerate`, { method: 'POST' });
 }
 
 /** 保存插件 SKILL.md 的自定义内容（手工编辑） */
-export async function savePluginSkill(id: string, content: string): Promise<{ ok: boolean; content: string }> {
-  return http(`/api/plugins/${encodeURIComponent(id)}/skill`, {
+export async function savePluginSkill(id: string, content: string, providerId?: string): Promise<{ ok: boolean; content: string }> {
+  return http(`${modelsPath(providerId)}/${encodeURIComponent(id)}/skill`, {
     method: 'PUT',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ content }),
@@ -624,18 +684,18 @@ export async function savePluginSkill(id: string, content: string): Promise<{ ok
 }
 
 /** 用 plugin-creator 为插件生成 SKILL.md（覆盖当前内容） */
-export async function generatePluginSkillLlm(id: string): Promise<{ ok: boolean; content: string }> {
-  return http(`/api/plugins/${encodeURIComponent(id)}/skill/generate`, { method: 'POST' });
+export async function generatePluginSkillLlm(id: string, providerId?: string): Promise<{ ok: boolean; content: string }> {
+  return http(`${modelsPath(providerId)}/${encodeURIComponent(id)}/skill/generate`, { method: 'POST' });
 }
 
 /** 获取插件机器可读回复协议；服务端会自动兼容旧版 Skill response 字段 */
-export async function fetchPluginResponse(id: string): Promise<{ ok: boolean; protocol: PluginResponseProtocol }> {
-  return http(`/api/plugins/${encodeURIComponent(id)}/response`);
+export async function fetchPluginResponse(id: string, providerId?: string): Promise<{ ok: boolean; protocol: PluginResponseProtocol }> {
+  return http(`${modelsPath(providerId)}/${encodeURIComponent(id)}/response`);
 }
 
 /** 保存插件机器可读回复协议 */
-export async function savePluginResponse(id: string, protocol: PluginResponseProtocol): Promise<{ ok: boolean; protocol: PluginResponseProtocol }> {
-  return http(`/api/plugins/${encodeURIComponent(id)}/response`, {
+export async function savePluginResponse(id: string, protocol: PluginResponseProtocol, providerId?: string): Promise<{ ok: boolean; protocol: PluginResponseProtocol }> {
+  return http(`${modelsPath(providerId)}/${encodeURIComponent(id)}/response`, {
     method: 'PUT',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ protocol }),
@@ -643,8 +703,8 @@ export async function savePluginResponse(id: string, protocol: PluginResponsePro
 }
 
 /** 按当前插件重新生成默认兼容回复协议 */
-export async function regeneratePluginResponse(id: string): Promise<{ ok: boolean; protocol: PluginResponseProtocol }> {
-  return http(`/api/plugins/${encodeURIComponent(id)}/response/regenerate`, { method: 'POST' });
+export async function regeneratePluginResponse(id: string, providerId?: string): Promise<{ ok: boolean; protocol: PluginResponseProtocol }> {
+  return http(`${modelsPath(providerId)}/${encodeURIComponent(id)}/response/regenerate`, { method: 'POST' });
 }
 
 export interface PluginSkillChatMessage {
@@ -657,16 +717,17 @@ export async function chatPluginSkill(
   message: string,
   history: PluginSkillChatMessage[],
   currentSkill: string,
+  providerId?: string,
 ): Promise<{ ok: boolean; reply: string; skill: string }> {
-  return http(`/api/plugins/${encodeURIComponent(id)}/skill/chat`, {
+  return http(`${modelsPath(providerId)}/${encodeURIComponent(id)}/skill/chat`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ message, history, currentSkill }),
   });
 }
 
-export async function deleteWorkflowPlugin(id: string): Promise<{ ok: boolean }> {
-  return http(`/api/plugins/${encodeURIComponent(id)}`, { method: 'DELETE' });
+export async function deleteWorkflowPlugin(id: string, providerId?: string): Promise<{ ok: boolean }> {
+  return http(`${modelsPath(providerId)}/${encodeURIComponent(id)}`, { method: 'DELETE' });
 }
 
 export async function fetchComfyStatus(): Promise<ComfyStatus> {
@@ -1164,6 +1225,30 @@ export async function selectSession(id: string): Promise<{ ok: boolean; activeId
 
 export async function fetchSessionMessages(id: string): Promise<ChatMessage[]> {
   return http(`/api/sessions/${encodeURIComponent(id)}/messages`);
+}
+
+/** 以指定用户消息为起点创建分支会话并切换过去 */
+export async function forkSession(id: string, index: number): Promise<{
+  ok: boolean;
+  sessionId: string;
+  sessions: SessionMeta[];
+  activeId: string;
+  messages: ChatMessage[];
+}> {
+  return http(`/api/sessions/${encodeURIComponent(id)}/fork`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ index }),
+  });
+}
+
+/** 回退到指定用户消息之前：移除该消息及其之后的内容 */
+export async function revertSession(id: string, index: number): Promise<{ ok: boolean; messages: ChatMessage[] }> {
+  return http(`/api/sessions/${encodeURIComponent(id)}/revert`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ index }),
+  });
 }
 
 /** 删除会话中的一条 user/assistant 消息；后端同时提升上下文版本。 */

@@ -2,10 +2,14 @@ import Button from './Button';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import {
+  createProvider,
+  deleteProvider,
   deleteWorkflowPlugin,
   fetchAgentModels,
   fetchAppSettings,
   fetchPlugins,
+  fetchProviderHealth,
+  fetchProviders,
   importWorkflowPlugin,
   redetectWorkflowManifest,
   saveAgentSettings,
@@ -13,10 +17,14 @@ import {
   saveStorageSettings,
   savePluginsSettings,
   configureWorkflowPlugin,
+  testProvider,
+  updateProvider,
   type AgentModel,
   type AgentThinking,
   type ComfyStatus,
   type FabricatedHistoryMessage,
+  type ProviderHealth,
+  type ProviderRecord,
   type WorkflowManifest,
   type WorkflowNodePositions,
   type WorkflowParam,
@@ -63,15 +71,6 @@ const CATEGORIES: Category[] = [
       </svg>
     ),
   },
-  {
-    id: 'plugins',
-    icon: (
-      <svg width="18" height="18" viewBox="0 0 18 18" fill="none">
-        <path d="M6 2.5v2M12 2.5v2M4.5 4.5h9v3A2.5 2.5 0 0 1 11 10H7a2.5 2.5 0 0 1-2.5-2.5v-3Z" stroke="currentColor" strokeWidth="1.3" strokeLinejoin="round" />
-        <path d="M9 10v5.5M6.5 15.5h5" stroke="currentColor" strokeWidth="1.3" strokeLinecap="round" />
-      </svg>
-    ),
-  },
 ];
 
 const PLUGIN_KIND_LABEL: Record<string, string> = {
@@ -85,7 +84,6 @@ const CATEGORY_KEY: Record<string, string> = {
   comfyui: 'settings.catComfyui',
   agent: 'settings.catAgent',
   storage: 'settings.catStorage',
-  plugins: 'settings.catPlugins',
 };
 const ROLE_KEY: Record<string, string> = {
   system: 'settings.agent.roleSystem',
@@ -168,6 +166,19 @@ export default function SettingsModal({
   const [toastFlash, setToastFlash] = useState<'saved' | 'failed' | null>(null);
   const autoSaveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [pluginsError, setPluginsError] = useState<string | null>(null);
+  // 提供商与按提供商筛选模型
+  const [providers, setProviders] = useState<ProviderRecord[]>([]);
+  const [selectedProvider, setSelectedProvider] = useState('default');
+  const [providerHealth, setProviderHealth] = useState<Record<string, ProviderHealth | 'loading'>>({});
+  const [providerCreating, setProviderCreating] = useState(false);
+  const [providerSearch, setProviderSearch] = useState('');
+  const [providerNameDraft, setProviderNameDraft] = useState('');
+  const [providerUrlDraft, setProviderUrlDraft] = useState('');
+  const [providerBusy, setProviderBusy] = useState(false);
+  const [providerTesting, setProviderTesting] = useState(false);
+  const [providerTestResult, setProviderTestResult] = useState<ProviderHealth | null>(null);
+  const [providerTip, setProviderTip] = useState<string | null>(null);
+  const [providerError, setProviderError] = useState<string | null>(null);
 
   const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const flashTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -223,7 +234,6 @@ export default function SettingsModal({
           setPluginsSaved(s.plugins.disabled);
         }
         setSettingsLoaded(true);
-        void fetchPlugins().then(setPluginRecords).catch(() => setPluginRecords([]));
         setAgentModelsLoading(true);
         void fetchAgentModels()
           .then(result => setAgentModels(result.models))
@@ -245,8 +255,68 @@ export default function SettingsModal({
     setPluginDraft(new Set(pluginDisabled));
   }, [open, pluginDisabled]);
 
+  const selectProvider = (provider: ProviderRecord) => {
+    setSelectedProvider(provider.id);
+    setProviderCreating(false);
+    setProviderNameDraft(provider.name);
+    setProviderUrlDraft(provider.baseUrl);
+    setProviderTestResult(null);
+    setProviderError(null);
+    setProviderTip(null);
+  };
+
+  const startCreateProvider = () => {
+    setProviderCreating(true);
+    setProviderNameDraft('');
+    setProviderUrlDraft('');
+    setProviderTestResult(null);
+    setProviderError(null);
+    setProviderTip(null);
+  };
+
+  const refreshProviders = async (): Promise<ProviderRecord[]> => {
+    try {
+      const res = await fetchProviders();
+      setProviders(res.providers);
+      return res.providers;
+    } catch {
+      setProviders([]);
+      return [];
+    }
+  };
+
+  const refreshProviderHealth = async (list: ProviderRecord[]) => {
+    for (const provider of list) {
+      setProviderHealth(prev => ({ ...prev, [provider.id]: 'loading' }));
+      try {
+        const res = await fetchProviderHealth(provider.id);
+        setProviderHealth(prev => ({ ...prev, [provider.id]: res.health }));
+      } catch {
+        setProviderHealth(prev => ({ ...prev, [provider.id]: { connected: false, baseUrl: provider.baseUrl, error: 'unreachable' } }));
+      }
+    }
+  };
+
+  useEffect(() => {
+    if (!open) return;
+    setProviderTip(null);
+    setProviderError(null);
+    setProviderCreating(false);
+    setProviderSearch('');
+    void refreshProviders().then(list => {
+      const target = list.find(p => p.id === selectedProvider) ?? list.find(p => p.id === 'default') ?? list[0];
+      if (target) selectProvider(target);
+      void refreshProviderHealth(list);
+    });
+  }, [open]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  useEffect(() => {
+    if (!open) return;
+    void fetchPlugins(selectedProvider).then(setPluginRecords).catch(() => setPluginRecords([]));
+  }, [open, selectedProvider]);
+
   const refreshPluginRecords = async () => {
-    const records = await fetchPlugins();
+    const records = await fetchPlugins(selectedProvider);
     setPluginRecords(records);
     onRefreshWorkflows?.();
   };
@@ -261,8 +331,7 @@ export default function SettingsModal({
     setMappingSaving(true);
     setMappingError(null);
     try {
-      // 保存走确认事务端点：同一套校验，且默认保留自定义 Skill/回复协议
-      const result = await configureWorkflowPlugin(manifest.id, manifest, { nodePositions, positionsOnly });
+      const result = await configureWorkflowPlugin(manifest.id, manifest, { nodePositions, positionsOnly }, selectedProvider);
       setPluginRecords(records => records.map(record => record.id === result.plugin.id ? result.plugin : record));
       onRefreshWorkflows?.();
       return true;
@@ -277,7 +346,7 @@ export default function SettingsModal({
   const handleMappingRedetect = async () => {
     if (!mappingTarget) return;
     try {
-      const detected = await redetectWorkflowManifest(mappingTarget.id);
+      const detected = await redetectWorkflowManifest(mappingTarget.id, selectedProvider);
       setMappingTarget(detected);
     } catch (e) {
       setMappingError((e as Error).message);
@@ -291,11 +360,11 @@ export default function SettingsModal({
       const workflow = JSON.parse(await file.text()) as Record<string, unknown>;
       let result;
       try {
-        result = await importWorkflowPlugin({ filename: file.name, workflow });
+        result = await importWorkflowPlugin({ filename: file.name, workflow }, selectedProvider);
       } catch (e) {
         if (!String((e as Error).message).includes('HTTP 409')) throw e;
-        if (!window.confirm(t('settings.plugins.confirmOverwrite', { name: file.name.replace(/\\.json$/i, '')}))) return;
-        result = await importWorkflowPlugin({ filename: file.name, workflow, overwrite: true });
+        if (!window.confirm(t('settings.plugins.confirmOverwrite', { name: file.name.replace(/\.json$/i, '')}))) return;
+        result = await importWorkflowPlugin({ filename: file.name, workflow, overwrite: true }, selectedProvider);
       }
       await refreshPluginRecords();
       await openMappingEditor(result.plugin);
@@ -309,7 +378,7 @@ export default function SettingsModal({
   const handleDeletePlugin = async (plugin: WorkflowPluginRecord) => {
     if (!window.confirm(t('settings.plugins.confirmDelete', { name: plugin.name }))) return;
     try {
-      await deleteWorkflowPlugin(plugin.id);
+      await deleteWorkflowPlugin(plugin.id, selectedProvider);
       if (mappingTarget?.id === plugin.id) setMappingTarget(null);
       await refreshPluginRecords();
     } catch (e) {
@@ -317,6 +386,97 @@ export default function SettingsModal({
     }
   };
 
+  const handleTestProvider = async () => {
+    const baseUrl = providerUrlDraft.trim();
+    if (!/^https?:\/\//i.test(baseUrl)) {
+      setProviderError(t('settings.comfyui.urlInvalid'));
+      return;
+    }
+    setProviderTesting(true);
+    setProviderError(null);
+    setProviderTestResult(null);
+    try {
+      const res = await testProvider(baseUrl);
+      setProviderTestResult(res.health);
+      if (!providerCreating) {
+        setProviderHealth(prev => ({ ...prev, [selectedProvider]: res.health }));
+      }
+    } catch (e) {
+      setProviderError((e as Error).message);
+    } finally {
+      setProviderTesting(false);
+    }
+  };
+
+  const handleSaveProvider = async () => {
+    const name = providerNameDraft.trim();
+    const baseUrl = providerUrlDraft.trim();
+    if (!/^https?:\/\//i.test(baseUrl)) {
+      setProviderError(t('settings.comfyui.urlInvalid'));
+      return;
+    }
+    setProviderBusy(true);
+    setProviderError(null);
+    setProviderTip(null);
+    try {
+      if (providerCreating) {
+        const res = await createProvider({ name: name || undefined, baseUrl });
+        const list = await refreshProviders();
+        const created = list.find(p => p.id === res.provider.id) ?? res.provider;
+        selectProvider(created);
+        setProviderTip(t('settings.providers.created'));
+        setProviderHealth(prev => ({ ...prev, [res.provider.id]: res.health }));
+      } else {
+        const res = await updateProvider(selectedProvider, { name: name || undefined, baseUrl });
+        const list = await refreshProviders();
+        const updated = list.find(p => p.id === selectedProvider) ?? res.provider;
+        selectProvider(updated);
+        setProviderTip(t('settings.providers.updated'));
+        void fetchProviderHealth(updated.id)
+          .then(healthRes => setProviderHealth(prev => ({ ...prev, [updated.id]: healthRes.health })))
+          .catch(() => undefined);
+      }
+      void refreshProviderHealth(await refreshProviders());
+      onRefreshWorkflows?.();
+    } catch (e) {
+      setProviderError((e as Error).message);
+    } finally {
+      setProviderBusy(false);
+    }
+  };
+
+  const handleToggleProvider = async (provider: ProviderRecord) => {
+    try {
+      await updateProvider(provider.id, { enabled: provider.enabled === false });
+      const list = await refreshProviders();
+      const updated = list.find(p => p.id === provider.id);
+      if (updated && !providerCreating) {
+        setSelectedProvider(updated.id);
+      }
+      void refreshProviderHealth(list);
+      onRefreshWorkflows?.();
+    } catch (e) {
+      setProviderError((e as Error).message);
+    }
+  };
+
+  const handleDeleteProvider = async () => {
+    if (selectedProvider === 'default') return;
+    const target = providers.find(p => p.id === selectedProvider);
+    if (!target) return;
+    if (!window.confirm(t('settings.providers.confirmDelete', { name: target.name }))) return;
+    try {
+      await deleteProvider(target.id);
+      const list = await refreshProviders();
+      const fallback = list.find(p => p.id === 'default') ?? list[0];
+      if (fallback) selectProvider(fallback);
+      setProviderTip(t('settings.providers.deleted'));
+      void refreshProviderHealth(list);
+      onRefreshWorkflows?.();
+    } catch (e) {
+      setProviderError((e as Error).message);
+    }
+  };
 
   const togglePlugin = (id: string) => {
     setPluginDraft(prev => {
@@ -483,6 +643,7 @@ export default function SettingsModal({
       }
       setBaseUrl(res.baseUrl);
       setBaseUrlSaved(res.baseUrl);
+      void refreshProviders().then(list => void refreshProviderHealth(list));
       if (res.connected) {
         setTip(t('settings.comfyui.connected'));
         onRefreshStatus();
@@ -576,21 +737,41 @@ export default function SettingsModal({
       ? t('settings.disconnectedWithError', { error: comfyStatus.error })
       : t('settings.disconnected');
 
-  // 插件区：只负责导入、映射和启用/停用；combo 参数统一在节点视图中配置。
-  const pluginList = pluginRecords.length > 0 ? pluginRecords : workflows;
-  const pluginSection = (
-    <section className="settings-section">
-      <h3 className="settings-section-title">{t('settings.plugins.sectionTitle')}</h3>
-      <p className="settings-section-desc">
-        {t('settings.plugins.sectionDesc')}
-      </p>
-      <input ref={fileInputRef} type="file" accept=".json,application/json" hidden onChange={event => { const file = event.target.files?.[0]; event.target.value = ''; if (file) void handlePluginFile(file); }} />
-      <div className="workflow-plugin-toolbar">
-        <Button variant="primary" size="md" className="settings-btn" disabled={pluginImporting} onClick={() => fileInputRef.current?.click()}>{pluginImporting ? t('settings.plugins.importing') : t('settings.plugins.importBtn')}</Button>
-        <span className="settings-field-hint">{t('settings.plugins.importHint')}</span>
+  const selectedProviderRecord = providers.find(provider => provider.id === selectedProvider) ?? null;
+  const filteredProviders = providers.filter(provider => {
+    const keyword = providerSearch.trim().toLowerCase();
+    if (!keyword) return true;
+    return provider.name.toLowerCase().includes(keyword) || provider.id.toLowerCase().includes(keyword) || provider.baseUrl.toLowerCase().includes(keyword);
+  });
+  const detailHealth = providerTestResult
+    ?? (selectedProviderRecord ? providerHealth[selectedProviderRecord.id] : undefined);
+  const detailConnected = detailHealth && detailHealth !== 'loading' ? detailHealth.connected : false;
+  const detailStatus = providerTesting || detailHealth === 'loading'
+    ? t('settings.providers.checking')
+    : detailHealth
+      ? detailHealth.connected
+        ? `${t('settings.comfyui.connected')}${detailHealth.system?.comfyui_version ? ` · v${detailHealth.system.comfyui_version}` : ''}`
+        : t('settings.providers.disconnectedWithError', { error: detailHealth.error ?? t('settings.providers.disconnected') })
+      : t('settings.providers.unchecked');
+
+  // 模型列表：归属当前选中的提供商；导入、映射和启停都按提供商隔离。
+  const pluginList = pluginRecords.length > 0 ? pluginRecords : selectedProvider === 'default' ? workflows : [];
+  const modelListSection = (
+    <div className="provider-models">
+      <div className="provider-models-head">
+        <div>
+          <div className="settings-label">{t('settings.providers.modelsTitle')}</div>
+          <div className="settings-field-hint">{t('settings.plugins.sectionDesc')}</div>
+        </div>
+        <div className="provider-models-actions">
+          <input ref={fileInputRef} type="file" accept=".json,application/json" hidden onChange={event => { const file = event.target.files?.[0]; event.target.value = ''; if (file) void handlePluginFile(file); }} />
+          <Button variant="primary" size="md" className="settings-btn" disabled={pluginImporting} onClick={() => fileInputRef.current?.click()}>
+            {pluginImporting ? t('settings.plugins.importing') : t('settings.plugins.importBtn')}
+          </Button>
+        </div>
       </div>
       {pluginList.length === 0 ? (
-        <div className="pref-empty">{t('settings.plugins.empty')}</div>
+        <div className="pref-empty provider-models-empty">{t('settings.plugins.empty')}</div>
       ) : (
         <div className="plugin-groups">
           {(['image', 'video'] as const).map(kind => {
@@ -636,9 +817,11 @@ export default function SettingsModal({
       )}
       {pluginsError && <div className="settings-error">{pluginsError}</div>}
       {pluginsTip && <div className="settings-tip">{pluginsTip}</div>}
-      {mappingTarget && <WorkflowMappingModal manifest={mappingTarget} saving={mappingSaving} error={mappingError} onSave={handleMappingSave} onRedetect={handleMappingRedetect} onClose={() => setMappingTarget(null)} />}
-    </section>
+    </div>
   );
+  const mappingModal = mappingTarget
+    ? <WorkflowMappingModal manifest={mappingTarget} providerId={selectedProvider} saving={mappingSaving} error={mappingError} onSave={handleMappingSave} onRedetect={handleMappingRedetect} onClose={() => setMappingTarget(null)} />
+    : null;
 
   return (
     <div className="settings-overlay" onClick={onClose}>
@@ -664,36 +847,129 @@ export default function SettingsModal({
           </nav>
           <div className="settings-pane">
             {active === 'comfyui' && (
-              <section className="settings-section">
-                <h3 className="settings-section-title">{t('settings.comfyui.title')}</h3>
-                <p className="settings-section-desc">
-                  {t('settings.comfyui.desc')}
-                </p>
-                <label className="settings-field">
-                  <span className="settings-label">{t('settings.comfyui.url')}</span>
+              <div className="provider-manager">
+                <aside className="provider-sidebar">
                   <input
-                    className="settings-input"
-                    value={baseUrl}
-                    onChange={e => setBaseUrl(e.target.value)}
-                    placeholder="http://127.0.0.1:8188"
+                    className="provider-search-input"
+                    value={providerSearch}
+                    onChange={e => setProviderSearch(e.target.value)}
+                    placeholder={t('settings.providers.searchPlaceholder')}
                     spellCheck={false}
                   />
-                </label>
-                <div className="settings-status">
-                  <span className={`settings-dot ${connected ? 'ok' : 'bad'}`} />
-                  <span>{statusText}</span>
-                  {reconnecting && <span className="settings-retry">{t('settings.comfyui.reconnecting', { n: attempt, max: MAX_ATTEMPTS })}</span>}
-                </div>
-                {error && <div className="settings-error">{error}</div>}
-                {tip && <div className="settings-tip">{tip}</div>}
-                {reconnecting && (
-                  <div className="settings-actions">
-                    <Button variant="raised" size="md" className="settings-btn" onClick={stopReconnect}>
-                      {t('settings.comfyui.stopRetry')}
-                    </Button>
+                  <div className="provider-sidebar-list">
+                    {filteredProviders.map(provider => {
+                      const health = providerHealth[provider.id];
+                      const ok = health && health !== 'loading' && health.connected;
+                      const active = !providerCreating && selectedProvider === provider.id;
+                      return (
+                        <button
+                          key={provider.id}
+                          type="button"
+                          className={`provider-item${active ? ' active' : ''}${provider.enabled === false ? ' off' : ''}`}
+                          onClick={() => selectProvider(provider)}
+                        >
+                          <span className="provider-avatar">{provider.name.trim().slice(0, 1).toUpperCase() || 'P'}</span>
+                          <span className="provider-item-name">{provider.name}</span>
+                          <span className={`settings-dot ${ok ? 'ok' : 'bad'}`} />
+                        </button>
+                      );
+                    })}
+                    {filteredProviders.length === 0 && (
+                      <div className="provider-sidebar-empty">{t('settings.providers.noMatch')}</div>
+                    )}
                   </div>
-                )}
-              </section>
+                  <button type="button" className="provider-add-btn" onClick={startCreateProvider}>
+                    + {t('settings.providers.addBtn')}
+                  </button>
+                </aside>
+                <div className="provider-detail">
+                  {providerCreating || selectedProviderRecord ? (
+                    <>
+                      <div className="provider-detail-head">
+                        <input
+                          className="provider-name-input"
+                          value={providerNameDraft}
+                          onChange={e => setProviderNameDraft(e.target.value)}
+                          placeholder={t('settings.providers.namePlaceholder')}
+                          spellCheck={false}
+                        />
+                        {!providerCreating && selectedProviderRecord && (
+                          <Button
+                            className={`plugin-toggle${selectedProviderRecord.enabled !== false ? ' on' : ''}`}
+                            onClick={() => void handleToggleProvider(selectedProviderRecord)}
+                            role="switch"
+                            aria-checked={selectedProviderRecord.enabled !== false}
+                            aria-label={t('settings.providers.toggleAria', { name: selectedProviderRecord.name })}
+                          >
+                            <span className="plugin-toggle-knob" />
+                          </Button>
+                        )}
+                      </div>
+                      {!providerCreating && selectedProviderRecord && (
+                        <div className="provider-id-line">{t('settings.providers.idLabel')}：<code>{selectedProviderRecord.id}</code></div>
+                      )}
+                      <div className="provider-field">
+                        <span className="settings-label">{t('settings.providers.baseUrlLabel')}</span>
+                        <div className="provider-url-row">
+                          <input
+                            className="settings-input"
+                            value={providerUrlDraft}
+                            onChange={e => { setProviderUrlDraft(e.target.value); setProviderTestResult(null); }}
+                            placeholder="http://127.0.0.1:8188"
+                            spellCheck={false}
+                          />
+                          <Button
+                            variant="raised"
+                            size="md"
+                            className="settings-btn provider-test-btn"
+                            disabled={providerTesting || !providerUrlDraft.trim()}
+                            onClick={() => void handleTestProvider()}
+                          >
+                            {providerTesting ? t('settings.providers.testing') : t('settings.providers.testBtn')}
+                          </Button>
+                        </div>
+                        <div className="settings-status">
+                          <span className={`settings-dot ${detailConnected ? 'ok' : 'bad'}`} />
+                          <span>{detailStatus}</span>
+                        </div>
+                      </div>
+                      {providerError && <div className="settings-error">{providerError}</div>}
+                      {providerTip && <div className="settings-tip">{providerTip}</div>}
+                      <div className="provider-detail-actions">
+                        <Button
+                          variant="primary"
+                          size="md"
+                          className="settings-btn"
+                          disabled={providerBusy || !providerUrlDraft.trim()}
+                          onClick={() => void handleSaveProvider()}
+                        >
+                          {providerBusy
+                            ? t('common.saving')
+                            : providerCreating
+                              ? t('settings.providers.createBtn')
+                              : t('settings.providers.saveBtn')}
+                        </Button>
+                        {providerCreating && (
+                          <Button
+                            variant="ghost"
+                            size="md"
+                            className="settings-btn"
+                            onClick={() => { const target = selectedProviderRecord ?? providers[0]; if (target) selectProvider(target); else setProviderCreating(false); }}
+                          >
+                            {t('common.cancel')}
+                          </Button>
+                        )}
+                        {!providerCreating && selectedProviderRecord && selectedProviderRecord.id !== 'default' && (
+                          <Button variant="danger" size="md" className="settings-btn provider-delete-btn" onClick={() => void handleDeleteProvider()}>
+                            {t('settings.providers.deleteBtn')}
+                          </Button>
+                        )}
+                      </div>
+                      {!providerCreating && modelListSection}
+                    </>
+                  ) : null}
+                </div>
+              </div>
             )}
 
             {active === 'agent' && (
@@ -840,7 +1116,6 @@ export default function SettingsModal({
               </section>
             )}
 
-            {active === 'plugins' && pluginSection}
 
           </div>
         </div>
@@ -858,6 +1133,7 @@ export default function SettingsModal({
           </div>
         )}
       </div>
+      {mappingModal}
     </div>
   );
 }

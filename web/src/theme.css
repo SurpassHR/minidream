@@ -3253,3 +3253,83 @@
     display: none;
   }
 }
+
+/* 气泡操作按钮：气泡下方的小号中性灰图标按钮，用户右对齐、助手左对齐 */
+.chat-user-message-wrap {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 4px;
+}
+.chat-user-message-wrap > .chat-bubble.user {
+  max-width: 100%;
+  min-width: 0;
+}
+.chat-user-message-wrap > .chat-message-actions {
+  position: static;
+  right: auto;
+  bottom: auto;
+  display: inline-flex;
+  gap: 2px;
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  box-shadow: none;
+  opacity: 0;
+  transition: opacity 0.15s;
+}
+.chat-user-message-wrap:hover > .chat-message-actions,
+.chat-user-message-wrap > .chat-message-actions:focus-within,
+.chat-user-message-wrap > .chat-message-actions:hover {
+  opacity: 1;
+}
+.chat-message-actions .chat-message-copy,
+.chat-message-actions .chat-message-fork,
+.chat-message-actions .chat-message-revert,
+.chat-done-actions .chat-message-copy {
+  position: static;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border: 0;
+  border-radius: 6px;
+  color: var(--text-tertiary);
+  background: transparent;
+  opacity: 1;
+  transition: color 0.15s, background-color 0.15s;
+}
+.chat-message-actions .chat-message-copy:hover:not(:disabled),
+.chat-message-actions .chat-message-fork:hover:not(:disabled),
+.chat-message-actions .chat-message-revert:hover:not(:disabled),
+.chat-done-actions .chat-message-copy:hover:not(:disabled) {
+  color: var(--text-primary);
+  background: var(--bg-hover);
+  border-color: transparent;
+}
+.chat-message-actions .chat-message-copy:disabled,
+.chat-message-actions .chat-message-fork:disabled,
+.chat-message-actions .chat-message-revert:disabled {
+  opacity: 0.4;
+}
+.chat-assistant-bubble-wrap {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 4px;
+}
+.chat-assistant-bubble-wrap > .chat-bubble.assistant {
+  width: 100%;
+  min-width: 0;
+}
+.chat-done-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.chat-done-actions .chat-message-copy {
+  opacity: 1;
+}

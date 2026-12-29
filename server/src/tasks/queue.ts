@@ -4,7 +4,7 @@ import { dirname } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import type { TaskItem, TaskOutput, TaskOutputCandidate, TaskStage, TaskStatus, TaskSubmitInput, TaskType } from './types.js';
 import { inferMimeType, type DraftStore } from '../drafts.js';
-import { buildPrompt, buildSpecsCached, getWorkflowJson } from '../workflow.js';
+import { buildPrompt, buildSpecsCached, getWorkflowJson, type WorkflowSpec } from '../workflow.js';
 import { extractHistoryOutputs } from './history-outputs.js';
 import { computeResolution } from '../resolution.js';
 import {
@@ -75,6 +75,14 @@ export type TaskExecutor = (
   signal?: AbortSignal,
 ) => Promise<{ outputs?: TaskOutputCandidate[] }>;
 
+/** 执行期按提供商解析：地址、模型规格、工作流 JSON 与节点信息全部来自该提供商。 */
+export interface ProviderRuntime {
+  baseUrl: string;
+  specs(): Promise<WorkflowSpec[]>;
+  workflowJson(id: string): Record<string, any> | null;
+  objectInfo(): Promise<Record<string, any>>;
+}
+
 export interface TaskQueueOptions {
   dataFile: string;
   settingsFile?: string;
@@ -83,6 +91,8 @@ export interface TaskQueueOptions {
   drafts?: DraftStore;
   autoStart?: boolean;
   executor?: TaskExecutor;
+  /** 多提供商解析器；未配置时沿用默认提供商的全局工作流缓存与默认 ComfyUI 地址 */
+  provider?: (providerId: string) => ProviderRuntime | undefined;
 }
 
 /**
@@ -118,8 +128,10 @@ export class TaskQueue extends EventEmitter {
   private tasks: Map<string, TaskItem> = new Map();
   private isProcessing = false;
   private customExecutor?: TaskExecutor;
+  private provider?: (providerId: string) => ProviderRuntime | undefined;
   private currentAbortController?: AbortController;
   private currentComfyPromptId?: string;
+  private currentProviderBaseUrl?: string;
   private lastTimestamp = 0;
 
   constructor(options: TaskQueueOptions) {
@@ -129,6 +141,7 @@ export class TaskQueue extends EventEmitter {
     this.sessionsFile = options.sessionsFile;
     this.drafts = options.drafts;
     this.customExecutor = options.executor;
+    this.provider = options.provider;
 
     this.loadFromDisk();
     if (options.autoStart !== false) {
@@ -148,6 +161,7 @@ export class TaskQueue extends EventEmitter {
           if (item && typeof item === 'object' && item.id) {
             const task: TaskItem = {
               ...item,
+              providerId: typeof item.providerId === 'string' && item.providerId ? item.providerId : 'default',
               status: item.status === 'running' ? 'interrupted' : item.status,
               outputs: Array.isArray(item.outputs)
                 ? item.outputs.map((output: TaskOutput) => ({
@@ -209,6 +223,7 @@ export class TaskQueue extends EventEmitter {
       type,
       status: 'queued',
       workflowId: input.workflowId,
+      providerId: input.providerId ?? 'default',
       prompt: input.prompt,
       images: input.images,
       videos: input.videos,
@@ -293,7 +308,7 @@ export class TaskQueue extends EventEmitter {
         this.currentAbortController.abort();
       }
       if (this.currentComfyPromptId) {
-        cancelPrompt(this.currentComfyPromptId).catch(() => {});
+        cancelPrompt(this.currentComfyPromptId, this.currentProviderBaseUrl).catch(() => {});
       }
       this.persist();
       this.emit('task:change', task);
@@ -421,6 +436,7 @@ export class TaskQueue extends EventEmitter {
       this.isProcessing = false;
       this.currentAbortController = undefined;
       this.currentComfyPromptId = undefined;
+      this.currentProviderBaseUrl = undefined;
       setImmediate(() => this.processNext());
     }
   }
@@ -446,13 +462,19 @@ export class TaskQueue extends EventEmitter {
   }
 
   private async executeRealComfyTask(task: TaskItem, signal: AbortSignal): Promise<void> {
-    const specs = await buildSpecsCached();
-    const spec = specs.find(s => s.id === task.workflowId) ?? specs[0];
+    const providerId = task.providerId ?? 'default';
+    const runtime = this.provider?.(providerId);
+    if (this.provider && !runtime) {
+      throw new Error(`找不到模型所属提供商: ${providerId}`);
+    }
+    const baseUrl = runtime?.baseUrl;
+    const specs = runtime ? await runtime.specs() : await buildSpecsCached();
+    const spec = specs.find(s => s.id === task.workflowId);
     if (!spec) {
-      throw new Error(`找不到可用的工作流模板: ${task.workflowId}`);
+      throw new Error(`提供商 ${providerId} 下找不到模型: ${task.workflowId}`);
     }
 
-    const workflowJson = getWorkflowJson(spec.id);
+    const workflowJson = runtime ? runtime.workflowJson(spec.id) : getWorkflowJson(spec.id);
     if (!workflowJson) {
       throw new Error(`找不到工作流源文件: ${spec.id}`);
     }
@@ -477,7 +499,7 @@ export class TaskQueue extends EventEmitter {
       const parsed = /^data:([^;]+);base64,(.*)$/s.exec(upload.dataUrl);
       if (!parsed) throw new Error('图片素材格式无效（需 data URL）');
       const ext = upload.name?.includes('.') ? upload.name.split('.').pop() : 'bin';
-      const upRes = await uploadFile('image', `upload-${Date.now()}-${i}.${ext}`, Buffer.from(parsed[2] ?? '', 'base64'));
+      const upRes = await uploadFile('image', `upload-${Date.now()}-${i}.${ext}`, Buffer.from(parsed[2] ?? '', 'base64'), baseUrl);
       uploaded[inputSpec.id] = upRes.subfolder ? `${upRes.subfolder}/${upRes.name}` : upRes.name;
     }
     for (let i = 0; i < (task.videoUploads?.length ?? 0) && i < videoInputs.length; i++) {
@@ -487,7 +509,7 @@ export class TaskQueue extends EventEmitter {
       const parsed = /^data:([^;]+);base64,(.*)$/s.exec(upload.dataUrl);
       if (!parsed) throw new Error('视频素材格式无效（需 data URL）');
       const ext = upload.name?.includes('.') ? upload.name.split('.').pop() : 'bin';
-      const upRes = await uploadFile('video', `upload-${Date.now()}-${i}.${ext}`, Buffer.from(parsed[2] ?? '', 'base64'));
+      const upRes = await uploadFile('video', `upload-${Date.now()}-${i}.${ext}`, Buffer.from(parsed[2] ?? '', 'base64'), baseUrl);
       uploaded[inputSpec.id] = upRes.subfolder ? `${upRes.subfolder}/${upRes.name}` : upRes.name;
     }
 
@@ -521,13 +543,13 @@ export class TaskQueue extends EventEmitter {
         }
         data = readFileSync(draftPath);
       } else {
-        if (await fileExists(output.filename, 'input')) return output.filename;
-        const downloaded = await downloadOutput(output.filename, output.subfolder ?? '', output.type ?? 'output');
+        if (await fileExists(output.filename, 'input', baseUrl)) return output.filename;
+        const downloaded = await downloadOutput(output.filename, output.subfolder ?? '', output.type ?? 'output', baseUrl);
         data = downloaded.data;
       }
       const ext = output.filename.split('.').pop() || (kind === 'image' ? 'png' : 'mp4');
       try {
-        const upRes = await uploadFile(kind, `asset-${Date.now()}-${Math.random().toString(36).slice(2, 6)}.${ext}`, data);
+        const upRes = await uploadFile(kind, `asset-${Date.now()}-${Math.random().toString(36).slice(2, 6)}.${ext}`, data, baseUrl);
         const resolved = upRes.subfolder ? `${upRes.subfolder}/${upRes.name}` : upRes.name;
         logToTask(`素材标签 ${trimmed} → 已解析为 ${resolved}`);
         return resolved;
@@ -548,7 +570,7 @@ export class TaskQueue extends EventEmitter {
       if (imagePath.startsWith('/') || imagePath.startsWith('./')) {
         try {
           const fileBuf = readFileSync(imagePath);
-          const upRes = await uploadFile('image', `upload-${Date.now()}-${i}.png`, fileBuf);
+          const upRes = await uploadFile('image', `upload-${Date.now()}-${i}.png`, fileBuf, baseUrl);
           uploaded[inputSpec.id] = upRes.subfolder ? `${upRes.subfolder}/${upRes.name}` : upRes.name;
         } catch {
           uploaded[inputSpec.id] = imagePath;
@@ -581,7 +603,9 @@ export class TaskQueue extends EventEmitter {
         .filter(param => !textInputKeys.has(`${param.nodeId}:${param.field}`))
         .map(param => [param.id, param.default]),
     );
+    const objectInfoData = runtime ? await runtime.objectInfo() : undefined;
     const prompt = task.promptGraph ?? await buildPrompt(spec, workflowJson, {
+      objectInfoData,
       prompt: task.prompt,
       uploaded,
       inputValues: task.inputValues,
@@ -657,6 +681,7 @@ export class TaskQueue extends EventEmitter {
         () => {
           wsLive = true; // 连接建立
         },
+        baseUrl,
       );
     } catch {
       // 忽略 ws 连接失败（转轮询兜底）
@@ -669,15 +694,16 @@ export class TaskQueue extends EventEmitter {
       if (t.stages[2]) t.stages[2].status = 'active';
     });
 
+    this.currentProviderBaseUrl = baseUrl;
     try {
-      console.log(`[task:${task.id}] 提交到 ComfyUI（${COMFYUI_BASE_URL}）...`);
-      const subRes = await submitPrompt(prompt, clientId);
+      console.log(`[task:${task.id}] 提交到 ComfyUI（${baseUrl ?? COMFYUI_BASE_URL}）...`);
+      const subRes = await submitPrompt(prompt, clientId, baseUrl);
       this.currentComfyPromptId = subRes.prompt_id;
       activePromptId = subRes.prompt_id;
       console.log(`[task:${task.id}] 已提交，prompt_id=${subRes.prompt_id}`);
 
       if (signal.aborted) {
-        await cancelPrompt(subRes.prompt_id).catch(() => {});
+        await cancelPrompt(subRes.prompt_id, baseUrl).catch(() => {});
         return;
       }
 
@@ -687,7 +713,7 @@ export class TaskQueue extends EventEmitter {
       let lastHistoryCheck = 0;
       while (true) {
         if (signal.aborted) {
-          await cancelPrompt(subRes.prompt_id).catch(() => {});
+          await cancelPrompt(subRes.prompt_id, baseUrl).catch(() => {});
           return;
         }
 
@@ -696,7 +722,7 @@ export class TaskQueue extends EventEmitter {
         const shouldCheckHistory = wsFinished || !wsLive || Date.now() - lastHistoryCheck >= 30000;
         if (shouldCheckHistory) {
           lastHistoryCheck = Date.now();
-          const histRes = await getHistory(subRes.prompt_id).catch((e: unknown) => {
+          const histRes = await getHistory(subRes.prompt_id, baseUrl).catch((e: unknown) => {
             console.warn(`[task:${task.id}] 轮询 history 失败:`, (e as Error)?.message ?? e);
             return undefined;
           });
@@ -762,6 +788,7 @@ export class TaskQueue extends EventEmitter {
 
   private async persistOutputs(taskId: string, outputs?: TaskOutputCandidate[]): Promise<TaskOutput[]> {
     const task = this.tasks.get(taskId);
+    const baseUrl = this.provider?.(task?.providerId ?? 'default')?.baseUrl;
     const generation = task ? buildGenerationMetadata(task) : undefined;
     if (!outputs?.length || !this.drafts) {
       return (outputs ?? []).map(({ data: _data, mime: _mime, ...output }) => ({
@@ -783,7 +810,7 @@ export class TaskQueue extends EventEmitter {
       let data = output.data;
       let mime = output.mime;
       if (!data && output.filename) {
-        const downloaded = await downloadOutput(output.filename, output.subfolder ?? '', output.type ?? 'output');
+        const downloaded = await downloadOutput(output.filename, output.subfolder ?? '', output.type ?? 'output', baseUrl);
         data = downloaded.data;
         mime = downloaded.mime;
       }
@@ -802,7 +829,7 @@ export class TaskQueue extends EventEmitter {
         data,
       });
       if (!output.data && output.filename) {
-        await deleteOutput(output.filename, output.subfolder ?? '', output.type ?? 'output').catch(() => undefined);
+        await deleteOutput(output.filename, output.subfolder ?? '', output.type ?? 'output', baseUrl).catch(() => undefined);
       }
       local.push({
         ...output,

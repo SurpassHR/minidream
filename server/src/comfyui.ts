@@ -31,12 +31,17 @@ export class ComfyUIError extends Error {
   }
 }
 
-async function request<T>(path: string, init?: RequestInit): Promise<T> {
+function apiBase(baseUrl?: string): string {
+  return (baseUrl || COMFYUI_BASE_URL).replace(/\/+$/, '');
+}
+
+async function request<T>(path: string, init?: RequestInit, baseUrl?: string): Promise<T> {
+  const base = apiBase(baseUrl);
   let res: Response;
   try {
-    res = await fetch(`${COMFYUI_BASE_URL}${path}`, init);
+    res = await fetch(`${base}${path}`, init);
   } catch (e) {
-    throw new ComfyUIError(`无法连接 ComfyUI（${COMFYUI_BASE_URL}）：${(e as Error).message}`);
+    throw new ComfyUIError(`无法连接 ComfyUI（${base}）：${(e as Error).message}`);
   }
   if (!res.ok) {
     const text = await res.text().catch(() => '');
@@ -59,20 +64,21 @@ export interface HealthStatus {
   error?: string;
 }
 
-export async function checkHealth(): Promise<HealthStatus> {
+export async function checkHealth(baseUrl?: string): Promise<HealthStatus> {
+  const base = apiBase(baseUrl);
   try {
-    const stats = (await request<{ system?: Record<string, unknown> }>('/system_stats')) as unknown as {
+    const stats = (await request<{ system?: Record<string, unknown> }>('/system_stats', undefined, base)) as unknown as {
       system?: { comfyui_version?: string; python_version?: string };
     };
-    return { connected: true, baseUrl: COMFYUI_BASE_URL, system: stats?.system };
+    return { connected: true, baseUrl: base, system: stats?.system };
   } catch (e) {
-    return { connected: false, baseUrl: COMFYUI_BASE_URL, error: (e as Error).message };
+    return { connected: false, baseUrl: base, error: (e as Error).message };
   }
 }
 
 /** GET /object_info — 全部节点类型的输入/输出定义（introspection 的依据） */
-export async function getObjectInfo(): Promise<Record<string, any>> {
-  return request('/object_info');
+export async function getObjectInfo(baseUrl?: string): Promise<Record<string, any>> {
+  return request('/object_info', undefined, baseUrl);
 }
 
 export interface QueueInfo {
@@ -80,8 +86,8 @@ export interface QueueInfo {
   queue_pending: unknown[];
 }
 
-export async function getQueue(): Promise<QueueInfo> {
-  return request('/queue');
+export async function getQueue(baseUrl?: string): Promise<QueueInfo> {
+  return request('/queue', undefined, baseUrl);
 }
 
 /** POST /upload/{image|video} — 上传素材到 ComfyUI input 目录 */
@@ -89,10 +95,11 @@ export async function uploadFile(
   kind: 'image' | 'video',
   filename: string,
   data: Buffer,
+  baseUrl?: string,
 ): Promise<{ name: string; subfolder: string; type: string }> {
   const form = new FormData();
   form.append(kind, new Blob([new Uint8Array(data)], { type: 'application/octet-stream' }), filename);
-  const res = await fetch(`${COMFYUI_BASE_URL}/upload/${kind}`, { method: 'POST', body: form });
+  const res = await fetch(`${apiBase(baseUrl)}/upload/${kind}`, { method: 'POST', body: form });
   if (!res.ok) {
     const text = await res.text().catch(() => '');
     throw new ComfyUIError(`上传${kind} ${filename} 失败: ${res.status} ${text.slice(0, 200)}`, res.status);
@@ -107,7 +114,7 @@ export interface SubmitResult {
 }
 
 /** POST /prompt — 提交 API 格式工作流（仅本地 ComfyUI，不注入任何云端凭证） */
-export async function submitPrompt(prompt: Record<string, unknown>, clientId: string): Promise<SubmitResult> {
+export async function submitPrompt(prompt: Record<string, unknown>, clientId: string, baseUrl?: string): Promise<SubmitResult> {
   let res: SubmitResult;
   try {
     res = await request<SubmitResult>('/prompt', {
@@ -118,7 +125,7 @@ export async function submitPrompt(prompt: Record<string, unknown>, clientId: st
         client_id: clientId,
         extra_data: { comfy_usage_source: 'minidream' },
       }),
-    });
+    }, baseUrl);
   } catch (e) {
     // ComfyUI 400 常见错误转成可读中文（如自定义节点未安装）
     if (e instanceof ComfyUIError && e.status === 400) {
@@ -159,18 +166,18 @@ export async function submitPrompt(prompt: Record<string, unknown>, clientId: st
 }
 
 /** 取消：排队中从队列删除，运行中中断 */
-export async function cancelPrompt(promptId: string): Promise<void> {
+export async function cancelPrompt(promptId: string, baseUrl?: string): Promise<void> {
   await request('/queue', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ delete: [promptId] }),
-  }).catch(() => undefined);
-  await request('/interrupt', { method: 'POST' }).catch(() => undefined);
+  }, baseUrl).catch(() => undefined);
+  await request('/interrupt', { method: 'POST' }, baseUrl).catch(() => undefined);
 }
 
 /** GET /history/{promptId} — 取最终输出（images/gifs/videos/text 分键） */
-export async function getHistory(promptId: string): Promise<Record<string, any>> {
-  return request(`/history/${promptId}`);
+export async function getHistory(promptId: string, baseUrl?: string): Promise<Record<string, any>> {
+  return request(`/history/${promptId}`, undefined, baseUrl);
 }
 
 /** 下载 ComfyUI 临时产物，供项目本地草稿存储使用。 */
@@ -178,12 +185,13 @@ export async function downloadOutput(
   filename: string,
   subfolder = '',
   type = 'output',
+  baseUrl?: string,
 ): Promise<{ data: Buffer; mime?: string }> {
   const p = new URLSearchParams({ filename, type });
   if (subfolder) p.set('subfolder', subfolder);
   let res: Response;
   try {
-    res = await fetch(`${COMFYUI_BASE_URL}/view?${p.toString()}`);
+    res = await fetch(`${apiBase(baseUrl)}/view?${p.toString()}`);
   } catch (e) {
     throw new ComfyUIError(`无法下载 ComfyUI 产物（${filename}）：${(e as Error).message}`);
   }
@@ -197,18 +205,18 @@ export async function downloadOutput(
 }
 
 /** 尽力删除 ComfyUI 临时产物；调用方决定是否忽略失败。 */
-export async function deleteOutput(filename: string, subfolder = '', type = 'output'): Promise<void> {
+export async function deleteOutput(filename: string, subfolder = '', type = 'output', baseUrl?: string): Promise<void> {
   await request('/delete', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ filename, subfolder, type }),
-  });
+  }, baseUrl);
 }
 
 /** 探测 ComfyUI 目录里是否存在文件（input/output/temp），读取状态后立即断开 body */
-export async function fileExists(filename: string, type = 'input'): Promise<boolean> {
+export async function fileExists(filename: string, type = 'input', baseUrl?: string): Promise<boolean> {
   const p = new URLSearchParams({ filename, type });
-  const res = await fetch(`${COMFYUI_BASE_URL}/view?${p.toString()}`);
+  const res = await fetch(`${apiBase(baseUrl)}/view?${p.toString()}`);
   if (res.status === 404 || res.status === 400) return false;
   if (!res.ok) return true; // 其他状态（如 500）视为存在，不强制上传
   await res.body?.cancel().catch(() => undefined);
@@ -216,9 +224,10 @@ export async function fileExists(filename: string, type = 'input'): Promise<bool
 }
 
 /** 生成结果文件经服务端代理访问（本地/远程 ComfyUI 都无 CORS 问题） */
-export function viewUrl(filename: string, subfolder = '', type = 'output'): string {
+export function viewUrl(filename: string, subfolder = '', type = 'output', providerId?: string): string {
   const p = new URLSearchParams({ filename, type });
   if (subfolder) p.set('subfolder', subfolder);
+  if (providerId) p.set('provider', providerId);
   return `/comfyui/view?${p.toString()}`;
 }
 
@@ -236,8 +245,9 @@ export function watchComfyUI(
   onMessage: (msg: WsMessage) => void,
   onClose?: () => void,
   onOpen?: () => void,
+  baseUrl?: string,
 ): () => void {
-  const wsUrl = `${COMFYUI_BASE_URL.replace(/^http/, 'ws')}/ws?clientId=${clientId}`;
+  const wsUrl = `${apiBase(baseUrl).replace(/^http/, 'ws')}/ws?clientId=${clientId}`;
   const ws = new WebSocket(wsUrl);
   const ping = setInterval(() => {
     if (ws.readyState === WebSocket.OPEN) ws.send('ping');

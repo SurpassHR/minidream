@@ -6,7 +6,9 @@ import { fileURLToPath } from 'node:url';
 import { generateData, mockReply } from './mock.js';
 import {
   COMFYUI_BASE_URL,
+  DEFAULT_COMFYUI_BASE_URL,
   checkHealth,
+  getObjectInfo,
   getQueue,
   setComfyBaseUrl,
   uploadFile,
@@ -25,7 +27,9 @@ import {
 } from './settings.js';
 import {
   buildSpecsCached,
+  getWorkflowJson,
   invalidateComfyCaches,
+  workflowCatalogOptions,
   type WorkflowSpec,
 } from './workflow.js';
 import { cancelJob, subscribeJob, getJob, jobSnapshot } from './jobs.js';
@@ -36,8 +40,28 @@ import type { TaskItem } from './tasks/types.js';
 import { createDirectorMCPServer, type McpServerInstance, type WorkflowRoute } from './mcp/server.js';
 import { createWorkflowPluginRouter } from './workflow-plugin-api.js';
 import { migrateLegacyPluginConfig } from './workflow-plugin-migration.js';
-import { DATA_ROOT, BUNDLED_WORKFLOWS_DIR } from './paths.js';
-import { IMPORTED_WORKFLOWS_DIR, MANIFESTS_DIR, WORKFLOW_PLUGIN_DATA_DIR } from './workflow-plugin-store.js';
+import { DATA_ROOT } from './paths.js';
+import {
+  DEFAULT_PROVIDER_ID,
+  PROVIDERS_FILE,
+  createProvider,
+  ensureDefaultProvider,
+  formatModelRef,
+  getProvider,
+  listProviders,
+  normalizeBaseUrl,
+  parseModelRef,
+  providerBaseUrl,
+  providerBundledDir,
+  providerModelsDir,
+  providerRoot,
+  providerSkillsDir,
+  providerWorkflowsDir,
+  removeProvider,
+  updateProvider,
+  type ProviderRecord,
+} from './providers.js';
+import { migratePluginLayout } from './provider-migration.js';
 import { ensurePluginSkills, DEFAULT_PLUGIN_RESPONSE_POLICY, filterPluginGenerationArgs, pluginResponseAllows, readPluginResponsePolicy, PLUGIN_SKILLS_DIR, type PluginResponsePolicy } from './workflow-skill.js';
 import { readPluginResponseProtocol, renderResponseBlocks, responseProtocolAllowsPrompt, syncPluginResponseProtocol, validatePluginResponseProtocol, type PluginResponseContext, type PluginResponseProtocol, type RenderedResponseBlock, type ResponseTiming } from './workflow-response.js';
 import { listAgentModels, runAgentStream, buildAgentInput, generateConversationTitle, toolCallFingerprint, runPluginSkillChat, runPluginSkillCreator, runPluginCreatorSuggestions, type AgentStreamEvent } from './agent/bridge.js';
@@ -49,6 +73,8 @@ import {
   deleteMessage,
   deleteSession,
   deleteSessions,
+  forkSession,
+  revertSession,
   renameSession,
   selectSession,
   sessionList,
@@ -76,29 +102,41 @@ const SESSIONS_FILE = path.join(DATA_ROOT, 'sessions.json');
 const DRAFTS_INDEX_FILE = path.join(DATA_ROOT, 'drafts.json');
 const initialSettings = readSettings(SETTINGS_FILE);
 
+// 旧版全局插件目录/技能目录 → 默认提供商目录；幂等，失败不丢源文件。
+const startupDefaultBaseUrl = (process.env.COMFYUI_BASE_URL || initialSettings.comfyui.baseUrl || DEFAULT_COMFYUI_BASE_URL).replace(/\/+$/, '');
+try {
+  migratePluginLayout({ defaultBaseUrl: startupDefaultBaseUrl });
+} catch (error) {
+  console.error('[provider-migration]', error);
+}
+ensureDefaultProvider(startupDefaultBaseUrl);
+// 旧部署未设置环境变量时，把默认提供商地址同步到全局 Callee（上传等旧路径使用）
+if (!process.env.COMFYUI_BASE_URL) {
+  try {
+    setComfyBaseUrl(getProvider(DEFAULT_PROVIDER_ID)?.baseUrl ?? startupDefaultBaseUrl);
+  } catch {
+    /* 使用默认值 */
+  }
+}
+
 // 将旧版全局 combo 配置一次性迁移到工作流 manifest；后续由节点视图维护。
 // 在创建任务队列前完成，避免启动早期任务读取到旧配置或未迁移的 manifest。
-await migrateLegacyPluginConfig(SETTINGS_FILE, {
-  bundledDir: BUNDLED_WORKFLOWS_DIR,
-  importedDir: IMPORTED_WORKFLOWS_DIR,
-  manifestDir: MANIFESTS_DIR,
-  introspect: async json => {
-    const { introspectWorkflow } = await import('./workflow.js');
-    return introspectWorkflow(json);
-  },
-}).catch(error => {
+await migrateLegacyPluginConfig(SETTINGS_FILE, workflowCatalogOptions(undefined, DEFAULT_PROVIDER_ID)).catch(error => {
   console.error('[workflow-plugin-migration]', error);
 });
 
-// 为每个工作流插件（内置+导入）幂等补齐自动生成的 SKILL.md；
+// 为每个提供商的模型幂等补齐自动生成的 SKILL.md 与 response.json；
 // 缺失才写入，不影响已有文件；失败不阻断启动。
-const startupWorkflowSpecs = await buildSpecsCached();
-await ensurePluginSkills(startupWorkflowSpecs);
-for (const startupSpec of startupWorkflowSpecs) {
-  try {
-    syncPluginResponseProtocol(startupSpec, PLUGIN_SKILLS_DIR);
-  } catch (error) {
-    console.error(`[workflow-response] 生成 ${startupSpec.id} 失败:`, error);
+for (const provider of listProviders()) {
+  const providerSpecs = await buildSpecsCached(provider.id);
+  const providerSkillDir = providerSkillsDir(provider.id);
+  ensurePluginSkills(providerSpecs, providerSkillDir);
+  for (const startupSpec of providerSpecs) {
+    try {
+      syncPluginResponseProtocol(startupSpec, providerSkillDir);
+    } catch (error) {
+      console.error(`[workflow-response] 生成 ${provider.id}/${startupSpec.id} 失败:`, error);
+    }
   }
 }
 
@@ -111,6 +149,16 @@ export const taskQueue = new TaskQueue({
   settingsFile: SETTINGS_FILE,
   sessionsFile: SESSIONS_FILE,
   drafts: draftStore,
+  provider: providerId => {
+    const provider = getProvider(providerId);
+    if (!provider) return undefined;
+    return {
+      baseUrl: providerBaseUrl(providerId) ?? provider.baseUrl,
+      specs: () => buildSpecsCached(providerId),
+      workflowJson: modelId => getWorkflowJson(modelId, providerId),
+      objectInfo: () => getObjectInfo(providerBaseUrl(providerId) ?? provider.baseUrl).catch(() => ({})),
+    };
+  },
 });
 
 /** 启用插件（工作流）过滤：disabled 列表中的插件不参与生成 */
@@ -135,24 +183,29 @@ function taskForResponse(task: TaskItem, policy: PluginResponsePolicy): TaskItem
   };
 }
 
-// 工作流插件导入、映射清单与节点候选 API
+// 模型导入、映射清单、Skill 与节点候选 API（按提供商隔离；/api/plugins 兼容为默认提供商）
 app.use(createWorkflowPluginRouter({
-  catalog: {
-    bundledDir: BUNDLED_WORKFLOWS_DIR,
-    importedDir: IMPORTED_WORKFLOWS_DIR,
-    manifestDir: MANIFESTS_DIR,
-    introspect: async (json) => {
-      const { introspectWorkflow } = await import('./workflow.js');
-      return introspectWorkflow(json);
-    },
-  },
-  dataRoot: WORKFLOW_PLUGIN_DATA_DIR,
-  objectInfo: async () => (await import('./comfyui.js')).getObjectInfo(),
+  catalog: workflowCatalogOptions(undefined, DEFAULT_PROVIDER_ID),
+  dataRoot: providerRoot(DEFAULT_PROVIDER_ID),
+  providerId: DEFAULT_PROVIDER_ID,
+  objectInfo: async () => getObjectInfo(providerBaseUrl(DEFAULT_PROVIDER_ID)),
   isWorkflowEnabled,
   invalidate: invalidateComfyCaches,
   generateSkill: runPluginSkillCreator,
   chatSkill: runPluginSkillChat,
   analyzeLlm: async analysis => runPluginCreatorSuggestions(serializeAnalysisForLlm(analysis)),
+  resolveProvider: providerId => {
+    const provider = getProvider(providerId);
+    if (!provider) return null;
+    return {
+      providerId,
+      catalog: workflowCatalogOptions(undefined, providerId),
+      dataRoot: providerRoot(providerId),
+      skillsDir: providerSkillsDir(providerId),
+      objectInfo: async () => getObjectInfo(providerBaseUrl(providerId) ?? provider.baseUrl),
+      isWorkflowEnabled,
+    };
+  },
 }));
 
 /* ---------------- 会话素材标签解析（兜底 LLM 误传 @imageN/@videoN 标签） ---------------- */
@@ -178,13 +231,74 @@ function registerSessionAssetLabels(sid: string, assets: Array<{ name: string; f
   latestSessionAssetLabels = map;
 }
 
+/** 聚合所有启用提供商的模型（spec 带 providerId），按提供商顺序返回。 */
+export async function listAllProviderModels(): Promise<Array<{ providerId: string; spec: WorkflowSpec }>> {
+  const result: Array<{ providerId: string; spec: WorkflowSpec }> = [];
+  for (const provider of listProviders()) {
+    if (provider.enabled === false) continue;
+    const specs = await buildSpecsCached(provider.id);
+    for (const spec of specs) result.push({ providerId: provider.id, spec: { ...spec, providerId: provider.id } });
+  }
+  return result;
+}
+
+/** 解析裸 modelId 或 provider/model；同名模型跨提供商时报错要求显式指定。 */
+export async function resolveModelReference(
+  ref: string,
+): Promise<{ providerId: string; spec: WorkflowSpec } | null> {
+  const parsed = parseModelRef(ref);
+  if (parsed.providerId) {
+    const provider = getProvider(parsed.providerId);
+    if (!provider) return null;
+    const specs = await buildSpecsCached(parsed.providerId);
+    const spec = specs.find(item => item.id === parsed.modelId);
+    return spec ? { providerId: parsed.providerId, spec: { ...spec, providerId: parsed.providerId } } : null;
+  }
+  const matches = (await listAllProviderModels()).filter(model => model.spec.id === parsed.modelId);
+  if (matches.length === 0) return null;
+  if (matches.length > 1) {
+    throw new Error(`模型 ${parsed.modelId} 存在于多个提供商，请使用 provider/model 形式指定（${matches.map(m => formatModelRef(m.providerId, m.spec.id)).join('、')}）`);
+  }
+  return matches[0]!;
+}
+
 export const activityRegistry = new ActivityRegistry(taskQueue);
 export const mcpServer: McpServerInstance = createDirectorMCPServer(
   taskQueue,
   isWorkflowEnabled,
   () => readSettings(SETTINGS_FILE).agent.pollTaskStatus,
   resolveSessionAssetLabel,
+  {
+    listModels: listAllProviderModels,
+    resolveModel: resolveModelReference,
+    skillsDirFor: providerSkillsDir,
+  },
 );
+
+/**
+ * 把素材上传到所有启用提供商的 ComfyUI input 目录，返回首个提供商的返回结果。
+ * 会话附件在 Agent 选择模型之前上传，只有每个提供商都有同名文件，后续任务才不会因缺文件失败。
+ */
+async function uploadToProviders(
+  kind: 'image' | 'video',
+  filename: string,
+  data: Buffer,
+): Promise<{ name: string; subfolder: string; type: string }> {
+  const providers = listProviders().filter(provider => provider.enabled !== false);
+  if (providers.length === 0) return uploadFile(kind, filename, data);
+  let first: { name: string; subfolder: string; type: string } | null = null;
+  let lastError: unknown;
+  for (const provider of providers) {
+    try {
+      const uploaded = await uploadFile(kind, filename, data, providerBaseUrl(provider.id) ?? provider.baseUrl);
+      if (!first) first = uploaded;
+    } catch (error) {
+      lastError = error;
+    }
+  }
+  if (first) return first;
+  throw lastError instanceof Error ? lastError : new Error('上传素材失败');
+}
 
 /**
  * 把聊天请求携带的图像/视频素材预上传到 ComfyUI input 目录。
@@ -222,7 +336,7 @@ async function uploadChatMedia(
       ? (name.split('.').pop() ?? (kind === 'image' ? 'png' : 'mp4'))
       : (kind === 'image' ? 'png' : 'mp4');
     try {
-      const upRes = await uploadFile(kind, `chat-${Date.now()}-${i}.${ext}`, Buffer.from(parsed[2] ?? '', 'base64'));
+      const upRes = await uploadToProviders(kind, `chat-${Date.now()}-${i}.${ext}`, Buffer.from(parsed[2] ?? '', 'base64'));
       result.push({ name, filename: upRes.subfolder ? `${upRes.subfolder}/${upRes.name}` : upRes.name });
     } catch {
       result.push({ name, filename: name });
@@ -398,6 +512,45 @@ app.post('/api/sessions/:id/messages/last', (req, res) => {
   }
 });
 
+/** 以指定用户消息为起点创建分支会话 */
+app.post('/api/sessions/:id/fork', (req, res) => {
+  try {
+    const index = Number(req.body?.index);
+    const result = forkSession(SESSIONS_FILE, req.params.id, index);
+    const meta = result.file.sessions.map(s => ({ id: s.id, title: s.title, createdAt: s.createdAt, updatedAt: s.updatedAt }));
+    const branch = result.file.sessions.find(s => s.id === result.sessionId);
+    res.json({
+      ok: true,
+      sessionId: result.sessionId,
+      sessions: meta,
+      activeId: result.sessionId,
+      messages: branch?.messages ?? [],
+    });
+  } catch (e) {
+    if (e instanceof SessionError) {
+      res.status(e.code === 'SESSION_NOT_FOUND' ? 404 : 400).json({ error: e.message });
+      return;
+    }
+    throw e;
+  }
+});
+
+/** 回退到指定用户消息之前：移除该消息及其后续消息 */
+app.post('/api/sessions/:id/revert', (req, res) => {
+  try {
+    const index = Number(req.body?.index);
+    const f = revertSession(SESSIONS_FILE, req.params.id, index);
+    const session = f.sessions.find(item => item.id === req.params.id);
+    res.json({ ok: true, messages: session?.messages ?? [] });
+  } catch (e) {
+    if (e instanceof SessionError) {
+      res.status(e.code === 'SESSION_NOT_FOUND' ? 404 : 400).json({ error: e.message });
+      return;
+    }
+    throw e;
+  }
+});
+
 /** 删除一条用户或助手消息；删除后后续 Agent 只使用剩余可见消息重建上下文。 */
 app.delete('/api/sessions/:id/messages/:index', (req, res) => {
   try {
@@ -422,13 +575,14 @@ app.get('/api/generate', (_req, res) => {
 /* ---------------- ComfyUI 对接 ---------------- */
 
 /** ComfyUI 连接状态 + 队列 */
-app.get('/api/comfyui/status', async (_req, res) => {
-  const health = await checkHealth();
+app.get('/api/comfyui/status', async (req, res) => {
+  const providerId = typeof req.query.provider === 'string' && req.query.provider ? req.query.provider : DEFAULT_PROVIDER_ID;
+  const health = await checkHealth(providerBaseUrl(providerId));
   if (!health.connected) {
     res.json({ ...health, queue: null });
     return;
   }
-  const queue = await getQueue();
+  const queue = await getQueue(providerBaseUrl(providerId));
   res.json({
     ...health,
     queue: {
@@ -439,11 +593,19 @@ app.get('/api/comfyui/status', async (_req, res) => {
 });
 
 /** workflow 列表（introspection 自动识别输入/参数/输出，仅启用中的插件） */
-app.get('/api/workflows', async (_req, res) => {
-  const specs = filterEnabledWorkflows(await buildSpecsCached());
+app.get('/api/workflows', async (req, res) => {
+  const providerId = typeof req.query.provider === 'string' && req.query.provider
+    ? req.query.provider
+    : DEFAULT_PROVIDER_ID;
+  if (!getProvider(providerId)) {
+    res.status(404).json({ error: `未找到提供商：${providerId}` });
+    return;
+  }
+  const specs = filterEnabledWorkflows(await buildSpecsCached(providerId));
   res.json(
     specs.map(s => ({
       id: s.id,
+      providerId,
       name: s.name,
       description: s.description,
       inputs: s.inputs,
@@ -522,15 +684,17 @@ app.post('/api/generate/:jobId/cancel', async (req, res) => {
 
 /** 代理 ComfyUI /view（本地/远程统一走这里，避免 CORS） */
 app.get('/comfyui/view', async (req, res) => {
-  const { filename, subfolder = '', type = 'output' } = req.query;
+  const { filename, subfolder = '', type = 'output', provider: providerQuery } = req.query;
   if (typeof filename !== 'string' || !filename) {
     res.status(400).json({ error: 'filename is required' });
     return;
   }
   const p = new URLSearchParams({ filename, type: String(type) });
   if (subfolder) p.set('subfolder', String(subfolder));
+  const providerId = typeof providerQuery === 'string' && providerQuery ? providerQuery : DEFAULT_PROVIDER_ID;
+  const baseUrl = providerBaseUrl(providerId) ?? COMFYUI_BASE_URL;
   try {
-    const upstream = await fetch(`${COMFYUI_BASE_URL}/view?${p.toString()}`);
+    const upstream = await fetch(`${baseUrl}/view?${p.toString()}`);
     if (!upstream.ok) {
       res.status(upstream.status).json({ error: `ComfyUI /view 返回 ${upstream.status}` });
       return;
@@ -564,7 +728,7 @@ if (!process.env.COMFYUI_BASE_URL) {
 app.get('/api/settings', (_req, res) => {
   const current = readSettings(SETTINGS_FILE);
   res.json({
-    comfyui: { baseUrl: COMFYUI_BASE_URL },
+    comfyui: { baseUrl: providerBaseUrl(DEFAULT_PROVIDER_ID) ?? COMFYUI_BASE_URL },
     agent: current.agent,
     imageGen: current.imageGen,
     storage: current.storage,
@@ -609,8 +773,8 @@ app.post('/api/settings/image-gen', (req, res) => {
 app.post('/api/settings/plugins', async (req, res) => {
   try {
     const body = req.body && typeof req.body === 'object' ? req.body : {};
-    const specs = await buildSpecsCached();
-    const known = new Set(specs.map(s => s.id));
+    const models = await listAllProviderModels();
+    const known = new Set(models.map(model => model.spec.id));
 
     const requested: string[] = Array.isArray(body.disabled)
       ? body.disabled.filter((id: unknown): id is string => typeof id === 'string')
@@ -702,14 +866,93 @@ function openFileLocation(filePath: string): void {
 app.post('/api/settings/comfyui', async (req, res) => {
   const baseUrl = typeof req.body?.baseUrl === 'string' ? req.body.baseUrl : '';
   try {
-    const next = setComfyBaseUrl(baseUrl);
+    const provider = getProvider(DEFAULT_PROVIDER_ID);
+    const next = provider ? updateProvider(DEFAULT_PROVIDER_ID, { baseUrl }).baseUrl : setComfyBaseUrl(baseUrl);
+    if (!process.env.COMFYUI_BASE_URL) setComfyBaseUrl(next);
     updateComfyUISettings(SETTINGS_FILE, { baseUrl: next });
     invalidateComfyCaches();
-    const status = await checkHealth();
+    const status = await checkHealth(providerBaseUrl(DEFAULT_PROVIDER_ID));
     res.json({ ok: true, baseUrl: next, connected: status.connected, status });
   } catch (e) {
     res.status(400).json({ ok: false, error: (e as Error).message });
   }
+});
+
+/* ---------------- 提供商与模型管理 ---------------- */
+
+app.get('/api/providers', (_req, res) => {
+  res.json({
+    providers: listProviders().map(provider => ({
+      ...provider,
+      modelCount: undefined,
+    })),
+  });
+});
+
+app.post('/api/providers/test', async (req, res) => {
+  try {
+    const baseUrl = normalizeBaseUrl(typeof req.body?.baseUrl === 'string' ? req.body.baseUrl : '');
+    const health = await checkHealth(baseUrl);
+    res.json({ ok: true, health });
+  } catch (e) {
+    res.status(400).json({ ok: false, error: (e as Error).message });
+  }
+});
+
+app.post('/api/providers', async (req, res) => {
+  try {
+    const provider = createProvider({
+      name: typeof req.body?.name === 'string' ? req.body.name : undefined,
+      baseUrl: typeof req.body?.baseUrl === 'string' ? req.body.baseUrl : '',
+      id: typeof req.body?.id === 'string' && req.body.id.trim() ? req.body.id.trim() : undefined,
+    });
+    invalidateComfyCaches();
+    const health = await checkHealth(providerBaseUrl(provider.id));
+    res.json({ ok: true, provider, health });
+  } catch (e) {
+    res.status(400).json({ ok: false, error: (e as Error).message });
+  }
+});
+
+app.put('/api/providers/:id', async (req, res) => {
+  try {
+    const provider = updateProvider(req.params.id, {
+      name: typeof req.body?.name === 'string' ? req.body.name : undefined,
+      baseUrl: typeof req.body?.baseUrl === 'string' ? req.body.baseUrl : undefined,
+      enabled: typeof req.body?.enabled === 'boolean' ? req.body.enabled : undefined,
+    });
+    invalidateComfyCaches();
+    if (provider.id === DEFAULT_PROVIDER_ID && !process.env.COMFYUI_BASE_URL) {
+      setComfyBaseUrl(provider.baseUrl);
+    }
+    res.json({ ok: true, provider });
+  } catch (e) {
+    res.status(400).json({ ok: false, error: (e as Error).message });
+  }
+});
+
+app.delete('/api/providers/:id', (req, res) => {
+  try {
+    const removed = removeProvider(req.params.id);
+    if (!removed) {
+      res.status(404).json({ ok: false, error: `未找到提供商：${req.params.id}` });
+      return;
+    }
+    invalidateComfyCaches();
+    res.json({ ok: true });
+  } catch (e) {
+    res.status(400).json({ ok: false, error: (e as Error).message });
+  }
+});
+
+app.get('/api/providers/:id/health', async (req, res) => {
+  const provider = getProvider(req.params.id);
+  if (!provider) {
+    res.status(404).json({ ok: false, error: `未找到提供商：${req.params.id}` });
+    return;
+  }
+  const health = await checkHealth(providerBaseUrl(req.params.id) ?? provider.baseUrl);
+  res.json({ ok: true, provider, health });
 });
 
 /* ---------------- MCP HTTP 协议端点 ---------------- */
@@ -921,6 +1164,7 @@ async function generateReply(
     logs.push('任务已加入项目生成队列，等待统一调度…');
     const task = taskQueue.submit({
       workflowId: spec.id,
+      providerId: DEFAULT_PROVIDER_ID,
       prompt: message,
       params: opts.params,
       sessionId: opts.sessionId,
@@ -963,7 +1207,7 @@ app.post('/api/assets/image', async (req, res) => {
     return;
   }
   try {
-    const uploaded = await uploadFile('image', `reference-${Date.now()}.${extensionForMime(parsed.mime)}`, parsed.data);
+    const uploaded = await uploadToProviders('image', `reference-${Date.now()}.${extensionForMime(parsed.mime)}`, parsed.data);
     const filename = uploaded.subfolder ? `${uploaded.subfolder}/${uploaded.name}` : uploaded.name;
     res.json({
       kind: 'image',
@@ -1072,7 +1316,9 @@ app.post('/api/chat', async (req, res) => {
     let responseConnected = true;
     let runFinalized = false;
     let unsubscribeResponse: () => void = () => undefined;
-    const workflowSpecs = await buildSpecsCached();
+    const workflowSpecs = (await listAllProviderModels())
+      .filter(model => isWorkflowEnabled(model.spec.id))
+      .map(model => model.spec);
     activityRegistry.startSession(sid, message.trim(), agentController);
 
     const publishEvent = (type: string, data: Record<string, unknown> = {}) => {
@@ -1167,10 +1413,16 @@ app.post('/api/chat', async (req, res) => {
       const generation = pendingGeneration;
       if (!generation) return;
       const finalWorkflowId = route?.finalWorkflowId || requestedWorkflowId;
-      responsePolicy = finalWorkflowId ? readPluginResponsePolicy(finalWorkflowId) : { ...DEFAULT_PLUGIN_RESPONSE_POLICY };
+      const parsedFinal = finalWorkflowId ? parseModelRef(finalWorkflowId) : undefined;
+      const selectedSpec = parsedFinal
+        ? workflowSpecs.find(spec => spec.id === parsedFinal.modelId && (!parsedFinal.providerId || spec.providerId === parsedFinal.providerId))
+        : undefined;
+      const finalProviderId = route?.providerId ?? selectedSpec?.providerId ?? parsedFinal?.providerId ?? DEFAULT_PROVIDER_ID;
+      const finalModelId = parsedFinal?.modelId ?? finalWorkflowId;
+      const finalSkillsDir = providerSkillsDir(finalProviderId);
+      responsePolicy = finalModelId ? readPluginResponsePolicy(finalModelId, finalSkillsDir) : { ...DEFAULT_PLUGIN_RESPONSE_POLICY };
       responsePolicyActive = true;
-      const selectedSpec = finalWorkflowId ? workflowSpecs.find(spec => spec.id === finalWorkflowId) : undefined;
-      const savedProtocol = finalWorkflowId ? readPluginResponseProtocol(finalWorkflowId, PLUGIN_SKILLS_DIR) : null;
+      const savedProtocol = finalModelId ? readPluginResponseProtocol(finalModelId, finalSkillsDir) : null;
       responseProtocol = selectedSpec && savedProtocol && validatePluginResponseProtocol(savedProtocol, selectedSpec).length === 0
         ? savedProtocol
         : null;
@@ -1318,7 +1570,12 @@ app.post('/api/chat', async (req, res) => {
               pendingGeneration = { tool, record };
               const requestedWorkflowId = tool.args.workflowId;
               if (typeof requestedWorkflowId === 'string') {
-                responsePolicy = readPluginResponsePolicy(requestedWorkflowId);
+                const parsedRequested = parseModelRef(requestedWorkflowId);
+                const requestedSpec = workflowSpecs.find(spec =>
+                  spec.id === parsedRequested.modelId
+                  && (!parsedRequested.providerId || spec.providerId === parsedRequested.providerId));
+                const requestedProvider = parsedRequested.providerId ?? requestedSpec?.providerId ?? DEFAULT_PROVIDER_ID;
+                responsePolicy = readPluginResponsePolicy(parsedRequested.modelId, providerSkillsDir(requestedProvider));
                 responsePolicyActive = true;
                 activityRegistry.setSessionResponsePolicy(sid, responsePolicy);
               }
@@ -1528,10 +1785,13 @@ app.post('/api/chat/mock', (req, res) => {
 });
 
 app.get('/api/health', (_req, res) => {
-  res.json({ ok: true, name: 'minidream', version: '2.0.0', comfyui: COMFYUI_BASE_URL });
+  res.json({ ok: true, name: 'minidream', version: '2.0.0', comfyui: providerBaseUrl(DEFAULT_PROVIDER_ID) ?? COMFYUI_BASE_URL });
 });
 
 app.listen(PORT, () => {
   console.log(`[server] Minidream v2 API listening on http://127.0.0.1:${PORT}`);
-  console.log(`[server] ComfyUI base URL: ${COMFYUI_BASE_URL} (env COMFYUI_BASE_URL 可覆盖)`);
+  const providers = listProviders();
+  for (const provider of providers) {
+    console.log(`[server] 提供商 ${provider.id} (${provider.name}): ${providerBaseUrl(provider.id) ?? provider.baseUrl}`);
+  }
 });

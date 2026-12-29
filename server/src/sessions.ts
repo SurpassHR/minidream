@@ -265,3 +265,54 @@ export function updateLastMessage(file: string, sessionId: string, msg: StoredMe
   s.updatedAt = Date.now();
   return writeSessions(file, f);
 }
+
+/**
+ * 以指定用户消息为起点创建分支会话：新会话保留该消息及之前的历史。
+ * 用于用户想从某条消息换一个方向继续对话，不修改原会话。
+ */
+export function forkSession(file: string, sessionId: string, messageIndex: number): { file: SessionFile; sessionId: string } {
+  const f = readSessions(file);
+  const source = f.sessions.find(x => x.id === sessionId);
+  if (!source) throw new SessionError('SESSION_NOT_FOUND', `会话不存在: ${sessionId}`);
+  const message = source.messages[messageIndex];
+  if (!Number.isInteger(messageIndex) || messageIndex < 0 || !message) {
+    throw new SessionError('MESSAGE_NOT_FOUND', `消息不存在: ${messageIndex}`);
+  }
+  if (message.role !== 'user') {
+    throw new SessionError('MESSAGE_NOT_EDITABLE', '只能从用户消息创建分支');
+  }
+  const now = Date.now();
+  const id = newId();
+  const messages = JSON.parse(JSON.stringify(source.messages.slice(0, messageIndex + 1))) as StoredMessage[];
+  const branch: ChatSession = {
+    id,
+    title: trimTitle(`${source.title} 分支`),
+    createdAt: now,
+    updatedAt: now,
+    contextVersion: 0,
+    messages,
+  };
+  f.sessions.push(branch);
+  f.activeId = id;
+  return { file: writeSessions(file, f), sessionId: id };
+}
+
+/**
+ * 回退到指定用户消息之前：移除该消息及其之后的全部消息，后续对话重建上下文。
+ */
+export function revertSession(file: string, sessionId: string, messageIndex: number): SessionFile {
+  const f = readSessions(file);
+  const s = f.sessions.find(x => x.id === sessionId);
+  if (!s) throw new SessionError('SESSION_NOT_FOUND', `会话不存在: ${sessionId}`);
+  const message = s.messages[messageIndex];
+  if (!Number.isInteger(messageIndex) || messageIndex < 0 || !message) {
+    throw new SessionError('MESSAGE_NOT_FOUND', `消息不存在: ${messageIndex}`);
+  }
+  if (message.role !== 'user') {
+    throw new SessionError('MESSAGE_NOT_EDITABLE', '只能回退到用户消息');
+  }
+  s.messages.splice(messageIndex);
+  s.contextVersion = (s.contextVersion ?? 0) + 1;
+  s.updatedAt = Date.now();
+  return writeSessions(file, f);
+}

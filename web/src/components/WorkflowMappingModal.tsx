@@ -30,6 +30,8 @@ import './WorkflowMappingModal.css';
 
 interface Props {
   manifest: WorkflowManifest;
+  /** 模型所属提供商；默认提供商用旧 /api/plugins，其它提供商走隔离路由 */
+  providerId?: string;
   saving?: boolean;
   error?: string | null;
   /** 返回是否保存成功（成功时不自动关闭，由弹窗闪现“已保存”反馈） */
@@ -65,7 +67,7 @@ function copyManifest(manifest: WorkflowManifest): WorkflowManifest {
   return copy;
 }
 
-export default function WorkflowMappingModal({ manifest, saving, error, onSave, onRedetect, onClose }: Props) {
+export default function WorkflowMappingModal({ manifest, providerId, saving, error, onSave, onRedetect, onClose }: Props) {
   const { t } = useTranslation();
   const [draft, setDraft] = useState(() => copyManifest(manifest));
   // 保存基准快照 + 保存反馈 toast：继承设置弹窗的「脏状态 toast + 确认保存按钮 + 已保存/失败闪现」模式
@@ -112,7 +114,7 @@ export default function WorkflowMappingModal({ manifest, saving, error, onSave, 
     setGraphLoading(true);
     setGraphError(null);
     try {
-      const result = await fetchWorkflowGraph(id);
+      const result = await fetchWorkflowGraph(id, providerId);
       const positions = Object.fromEntries(result.graph.nodes.map(node => [node.nodeId, { x: node.x, y: node.y }])) as WorkflowNodePositions;
       setGraph(result.graph);
       setSavedNodePositions(positions);
@@ -129,7 +131,7 @@ export default function WorkflowMappingModal({ manifest, saving, error, onSave, 
     setSkillLoading(true);
     setSkillError(null);
     try {
-      const content = await fetchPluginSkill(id);
+      const content = await fetchPluginSkill(id, providerId);
       setSkillContent(content);
       setSkillSnapshot(content);
       setSkillLoaded(true);
@@ -145,7 +147,7 @@ export default function WorkflowMappingModal({ manifest, saving, error, onSave, 
     setResponseLoading(true);
     setResponseError(null);
     try {
-      const result = await fetchPluginResponse(id);
+      const result = await fetchPluginResponse(id, providerId);
       const protocol = JSON.parse(JSON.stringify(result.protocol)) as PluginResponseProtocol;
       setResponseProtocol(protocol);
       setResponseSnapshot(structuredClone(protocol));
@@ -163,7 +165,7 @@ export default function WorkflowMappingModal({ manifest, saving, error, onSave, 
     setAnalysisLoading(true);
     setAnalysisError(null);
     try {
-      const result = await analyzePluginConfig(draft.id);
+      const result = await analyzePluginConfig(draft.id, providerId);
       setAnalysis(result.analysis);
       setConfirmedReview(new Set(
         result.analysis.widgets
@@ -223,7 +225,7 @@ export default function WorkflowMappingModal({ manifest, saving, error, onSave, 
     setSkillGenerating(true);
     setSkillError(null);
     try {
-      const res = await generatePluginSkillLlm(id);
+      const res = await generatePluginSkillLlm(id, providerId);
       setSkillContent(res.content);
       setSkillLoaded(true);
     } catch (e) {
@@ -243,7 +245,7 @@ export default function WorkflowMappingModal({ manifest, saving, error, onSave, 
     setSkillChatSending(true);
     setSkillError(null);
     try {
-      const result = await chatPluginSkill(id, message, skillChatMessages, skillContent ?? '');
+      const result = await chatPluginSkill(id, message, skillChatMessages, skillContent ?? '', providerId);
       setSkillContent(result.skill);
       setSkillLoaded(true);
       setSkillChatMessages(current => [...current, { role: 'assistant', content: result.reply }]);
@@ -436,7 +438,7 @@ export default function WorkflowMappingModal({ manifest, saving, error, onSave, 
     setResponseLoading(true);
     setResponseError(null);
     try {
-      const result = await regeneratePluginResponse(id);
+      const result = await regeneratePluginResponse(id, providerId);
       setResponseProtocol(result.protocol);
     } catch (e) {
       setResponseError((e as Error).message);
@@ -514,7 +516,7 @@ export default function WorkflowMappingModal({ manifest, saving, error, onSave, 
     if (skillDirty && skillContent !== null) {
       setSkillSaving(true);
       try {
-        const result = await savePluginSkill(draft.id, skillContent);
+        const result = await savePluginSkill(draft.id, skillContent, providerId);
         setSkillContent(result.content);
         setSkillSnapshot(result.content);
       } catch (e) {
@@ -528,7 +530,7 @@ export default function WorkflowMappingModal({ manifest, saving, error, onSave, 
     if (responseDirty && responseProtocol) {
       setResponseSaving(true);
       try {
-        const result = await savePluginResponse(draft.id, responseProtocol);
+        const result = await savePluginResponse(draft.id, responseProtocol, providerId);
         setResponseProtocol(result.protocol);
         setResponseSnapshot(structuredClone(result.protocol));
       } catch (e) {

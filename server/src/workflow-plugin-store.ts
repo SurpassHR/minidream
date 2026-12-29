@@ -2,11 +2,12 @@ import fs from 'node:fs';
 import path from 'node:path';
 import type { WorkflowSpec } from './workflow.js';
 
-import { DATA_ROOT } from './paths.js';
+import { DEFAULT_PROVIDER_ID, providerModelsDir, providerRoot, providerWorkflowsDir } from './providers.js';
 
-export const WORKFLOW_PLUGIN_DATA_DIR = path.join(DATA_ROOT, 'workflow-plugins');
-export const IMPORTED_WORKFLOWS_DIR = path.join(WORKFLOW_PLUGIN_DATA_DIR, 'workflows');
-export const MANIFESTS_DIR = WORKFLOW_PLUGIN_DATA_DIR;
+/** 默认提供商的模型目录（保留旧导出名以兼容现有测试与调用方） */
+export const WORKFLOW_PLUGIN_DATA_DIR = providerRoot(DEFAULT_PROVIDER_ID);
+export const IMPORTED_WORKFLOWS_DIR = providerWorkflowsDir(DEFAULT_PROVIDER_ID);
+export const MANIFESTS_DIR = providerModelsDir(DEFAULT_PROVIDER_ID);
 
 export type WorkflowManifestSource = NonNullable<WorkflowSpec['source']>;
 export type WorkflowManifestRecord = WorkflowSpec & {

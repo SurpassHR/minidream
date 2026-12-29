@@ -22,7 +22,7 @@ import { getObjectInfo, fileExists, ComfyUIError } from './comfyui.js';
 import type { ImageGenSettings } from './settings.js';
 import type { Resolution } from './resolution.js';
 import { buildCatalogSpecs, getCatalogWorkflowJson, listCatalogSources, type WorkflowCatalogOptions } from './workflow-catalog.js';
-import { IMPORTED_WORKFLOWS_DIR, MANIFESTS_DIR } from './workflow-plugin-store.js';
+import { DEFAULT_PROVIDER_ID, providerBaseUrl, providerBundledDir, providerModelsDir, providerWorkflowsDir } from './providers.js';
 
 import { BUNDLED_WORKFLOWS_DIR } from './paths.js';
 
@@ -166,6 +166,8 @@ export interface WorkflowOutput {
 
 export interface WorkflowSpec {
   id: string; // 文件名（去 .json）
+  /** 所属提供商；旧 manifest 缺失时按 default 处理 */
+  providerId?: string;
   name: string;
   description?: string;
   /** 工作流原始文件来源 */
@@ -278,13 +280,14 @@ function applyPowerLoras(prompt: Record<string, any>, nodeIds: string[], value: 
 
 /* ---------- introspection ---------- */
 
-const objectInfoCache: { at: number; data: Record<string, any> | null } = { at: 0, data: null };
+const objectInfoCache = new Map<string, { at: number; data: Record<string, any> }>();
 
-async function objectInfo(): Promise<Record<string, any>> {
-  if (objectInfoCache.data && Date.now() - objectInfoCache.at < 5 * 60_000) return objectInfoCache.data;
-  const data = await getObjectInfo();
-  objectInfoCache.at = Date.now();
-  objectInfoCache.data = data;
+async function objectInfo(baseUrl?: string): Promise<Record<string, any>> {
+  const key = baseUrl ?? '';
+  const cached = objectInfoCache.get(key);
+  if (cached && Date.now() - cached.at < 5 * 60_000) return cached.data;
+  const data = await getObjectInfo(baseUrl);
+  objectInfoCache.set(key, { at: Date.now(), data });
   return data;
 }
 
@@ -1143,8 +1146,8 @@ function formatWorkflowName(id: string): string {
   return id;
 }
 
-export function loadWorkflowFiles(): WorkflowFile[] {
-  return listCatalogSources(workflowCatalogOptions()).map(source => {
+export function loadWorkflowFiles(providerId: string = DEFAULT_PROVIDER_ID): WorkflowFile[] {
+  return listCatalogSources(workflowCatalogOptions(undefined, providerId)).map(source => {
     const meta = (source.json._meta ?? {}) as { name?: string; description?: string };
     return {
       id: source.id,
@@ -1164,34 +1167,40 @@ const fileProbeCache = new Map<string, { at: number; exists: boolean }>();
  * 模板里 LoadImage 的占位文件名（如 krea_style_reference_image1.png）在用户机器上
  * 通常不存在 → 标记为必传，前端提示上传。缓存 5 分钟。
  */
-async function probeInputFile(filename: string): Promise<boolean> {
-  const cached = fileProbeCache.get(filename);
+async function probeInputFile(filename: string, baseUrl?: string): Promise<boolean> {
+  const key = `${baseUrl ?? ''}|${filename}`;
+  const cached = fileProbeCache.get(key);
   if (cached && Date.now() - cached.at < 5 * 60_000) return cached.exists;
   let exists = true;
   try {
-    exists = await fileExists(filename, 'input');
+    exists = await fileExists(filename, 'input', baseUrl);
   } catch {
     exists = true; // 连不上时不强制上传，按默认值走
   }
-  fileProbeCache.set(filename, { at: Date.now(), exists });
+  fileProbeCache.set(key, { at: Date.now(), exists });
   return exists;
 }
 
-/** catalog 运行时依赖：自动识别仍使用当前 ComfyUI 的 object_info */
-function workflowCatalogOptions(oi?: Record<string, any>): WorkflowCatalogOptions {
+/** catalog 运行时依赖：模型目录按提供商隔离，自动识别使用该提供商的 object_info */
+export function workflowCatalogOptions(
+  oi?: Record<string, any>,
+  providerId: string = DEFAULT_PROVIDER_ID,
+): WorkflowCatalogOptions {
   return {
-    bundledDir: WORKFLOWS_DIR,
-    importedDir: IMPORTED_WORKFLOWS_DIR,
-    manifestDir: MANIFESTS_DIR,
+    bundledDir: providerBundledDir(providerId),
+    importedDir: providerWorkflowsDir(providerId),
+    manifestDir: providerModelsDir(providerId),
     introspect: json => introspectWorkflow(json, oi),
   };
 }
 
-/** 解析全部 workflow 为 spec：manifest 是已编辑插件的事实来源 */
-export async function buildSpecs(): Promise<WorkflowSpec[]> {
-  const oi = await objectInfo().catch(() => undefined);
-  const sources = listCatalogSources(workflowCatalogOptions(oi));
-  const detected = await buildCatalogSpecs(workflowCatalogOptions(oi));
+/** 解析指定提供商的全部模型为 spec：manifest 是已编辑模型的事实来源 */
+export async function buildSpecs(providerId: string = DEFAULT_PROVIDER_ID): Promise<WorkflowSpec[]> {
+  const baseUrl = providerBaseUrl(providerId);
+  const oi = await objectInfo(baseUrl).catch(() => undefined);
+  const catalogOptions = workflowCatalogOptions(oi, providerId);
+  const sources = listCatalogSources(catalogOptions);
+  const detected = await buildCatalogSpecs(catalogOptions);
   const sourceById = new Map(sources.map(source => [source.id, source]));
   const specs: WorkflowSpec[] = [];
   for (const spec of detected) {
@@ -1210,7 +1219,7 @@ export async function buildSpecs(): Promise<WorkflowSpec[]> {
         input.required = true;
         continue;
       }
-      const exists = await probeInputFile(def);
+      const exists = await probeInputFile(def, baseUrl);
       if (!exists) {
         input.required = true;
         input.defaultValue = undefined;
@@ -1221,33 +1230,32 @@ export async function buildSpecs(): Promise<WorkflowSpec[]> {
   return specs;
 }
 
-let specsCache: { at: number; specs: WorkflowSpec[] | null } = { at: 0, specs: null };
+const specsCache = new Map<string, { at: number; specs: WorkflowSpec[] }>();
 
-/** 切换 ComfyUI 实例后清空 introspection / 规格 / 素材探测缓存 */
+/** 切换 ComfyUI 实例/提供商配置后清空 introspection / 规格 / 素材探测缓存 */
 export function invalidateComfyCaches(): void {
-  objectInfoCache.at = 0;
-  objectInfoCache.data = null;
-  specsCache = { at: 0, specs: null };
+  objectInfoCache.clear();
+  specsCache.clear();
   fileProbeCache.clear();
 }
 
-
-/** 带 30s 缓存的 spec 列表（开发期改 workflow 文件 30s 内生效） */
-export async function buildSpecsCached(): Promise<WorkflowSpec[]> {
-  if (specsCache.specs && Date.now() - specsCache.at < 30_000) return specsCache.specs;
-  const specs = await buildSpecs();
-  specsCache = { at: Date.now(), specs };
+/** 带 30s 缓存的 spec 列表（按提供商隔离缓存） */
+export async function buildSpecsCached(providerId: string = DEFAULT_PROVIDER_ID): Promise<WorkflowSpec[]> {
+  const cached = specsCache.get(providerId);
+  if (cached && Date.now() - cached.at < 30_000) return cached.specs;
+  const specs = await buildSpecs(providerId);
+  specsCache.set(providerId, { at: Date.now(), specs });
   return specs;
 }
 
-export async function getSpec(id: string): Promise<WorkflowSpec | null> {
-  const specs = await buildSpecsCached();
+export async function getSpec(id: string, providerId: string = DEFAULT_PROVIDER_ID): Promise<WorkflowSpec | null> {
+  const specs = await buildSpecsCached(providerId);
   return specs.find(s => s.id === id) ?? null;
 }
 
-/** 取 workflow 原始 JSON（构建 prompt 时用，支持内置与导入插件） */
-export function getWorkflowJson(id: string): Record<string, any> | null {
-  return getCatalogWorkflowJson(workflowCatalogOptions(), id);
+/** 取 workflow 原始 JSON（构建 prompt 时用，支持内置与导入模型） */
+export function getWorkflowJson(id: string, providerId: string = DEFAULT_PROVIDER_ID): Record<string, any> | null {
+  return getCatalogWorkflowJson(workflowCatalogOptions(undefined, providerId), id);
 }
 
 /* ---------- prompt 构建（值注入） ---------- */

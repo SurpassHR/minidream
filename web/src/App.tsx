@@ -17,7 +17,8 @@ import {
   createSession,
   deleteSession as apiDeleteSession,
   deleteSessions as apiDeleteSessions,
-  deleteSessionMessage,
+  forkSession,
+  revertSession,
   fetchSessions,
   fetchSessionMessages,
   renameSession as apiRenameSession,
@@ -289,7 +290,7 @@ export default function App() {
   const [input, setInput] = useState('');
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [sending, setSending] = useState(false);
-  const [deletingMessageIndex, setDeletingMessageIndex] = useState<number | null>(null);
+  const [messageActionPending, setMessageActionPending] = useState(false);
   /** Agent 正文回复是否已结束：回复完成后即使生成任务仍在进行，也不再显示打字光标 */
   const [agentReplyDone, setAgentReplyDone] = useState(false);
   const [activity, setActivity] = useState<ActivitySnapshot>({ sessions: [], tasks: [] });
@@ -834,24 +835,37 @@ export default function App() {
     }
   };
 
-  const handleDeleteMessage = async (index: number) => {
-    if (!activeConv || sending || deletingMessageIndex !== null) return;
-    if (!window.confirm(t('app.confirmDeleteMessage'))) return;
-    setDeletingMessageIndex(index);
+  const handleForkMessage = async (index: number) => {
+    if (!activeConv || sending || messageActionPending) return;
+    streamAbortRef.current?.abort();
+    setMessageActionPending(true);
     try {
-      const result = await deleteSessionMessage(activeConv, index);
+      const result = await forkSession(activeConv, index);
+      activeConvRef.current = result.sessionId;
+      setConversations(result.sessions);
+      setActiveConv(result.sessionId);
+      setLoadedConv(result.sessionId);
+      setMessages(result.messages);
+      setPendingAssets([]);
+    } catch {
+      /* ignore */
+    } finally {
+      setMessageActionPending(false);
+    }
+  };
+
+  const handleRevertMessage = async (index: number) => {
+    if (!activeConv || sending || messageActionPending) return;
+    if (!window.confirm(t('app.confirmRevertMessage'))) return;
+    setMessageActionPending(true);
+    try {
+      const result = await revertSession(activeConv, index);
       setMessages(result.messages);
     } catch {
       /* ignore */
     } finally {
-      setDeletingMessageIndex(null);
+      setMessageActionPending(false);
     }
-  };
-
-  const handleEditMessage = async (index: number, content: string) => {
-    if (!activeConv || sending) return;
-    const assets = await attachMentionedAssets(content);
-    void handleSend(content, assets, index);
   };
 
   const handleCancelTask = async (taskId: string) => {
@@ -1134,10 +1148,9 @@ export default function App() {
                   onCancelTask={handleCancelTask}
                   onActionCard={handleActionCard}
                   sessionAssets={sessionAssets}
-                  onDeleteMessage={handleDeleteMessage}
-                  onEditMessage={handleEditMessage}
-                  deleteDisabled={sending || deletingMessageIndex !== null}
-                  editDisabled={sending || deletingMessageIndex !== null}
+                  onForkMessage={handleForkMessage}
+                  onRevertMessage={handleRevertMessage}
+                  actionsDisabled={sending || messageActionPending}
                 />
               </div>
             )

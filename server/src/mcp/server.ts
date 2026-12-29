@@ -1,9 +1,10 @@
 import http from 'node:http';
 import type { AddressInfo } from 'node:net';
 import type { TaskQueue } from '../tasks/queue.js';
-import { buildSpecsCached } from '../workflow.js';
+import { buildSpecsCached, type WorkflowSpec } from '../workflow.js';
 import { summarizeWorkflowsForLlm } from '../workflow-plugin-api.js';
 import { PLUGIN_SKILLS_DIR, generatePluginSkill, readPluginSkill } from '../workflow-skill.js';
+import { parseModelRef } from '../providers.js';
 import type { JsonRpcRequest, JsonRpcResponse, McpCallToolResult, McpToolDescriptor } from './types.js';
 
 export type WorkflowRouteIntent = 'text_to_image' | 'image_to_image' | 'image_upscale' | 'text_to_video' | 'image_to_video' | 'unknown';
@@ -11,6 +12,7 @@ export type WorkflowRouteIntent = 'text_to_image' | 'image_to_image' | 'image_up
 export interface WorkflowRoute {
   requestedWorkflowId: string;
   finalWorkflowId: string;
+  providerId?: string;
   intent: WorkflowRouteIntent;
   referenceImageCount: number;
   referenceVideoCount: number;
@@ -27,8 +29,17 @@ export interface McpServerOptions {
   isWorkflowEnabled?: (id: string) => boolean;
   /** Agent 是否可轮询生成状态：返回 false 时从工具列表移除 generation.status（进度改由 SSE 推送） */
   isStatusPollingEnabled?: () => boolean;
-  /** 插件 Skill 文件目录；用于读取自定义 Skill，默认仓库 .pi/skills */
+  /** 插件 Skill 文件目录；用于读取自定义 Skill，默认仓库默认提供商 Skill 目录 */
   skillsDir?: string;
+  /** 按提供商解析 Skill 目录（多提供商场景覆盖 skillsDir） */
+  skillsDirFor?: (providerId: string) => string;
+  /** 聚合所有提供商的模型；未配置时仅返回默认提供商 */
+  listModels?: () => Promise<Array<{ providerId: string; spec: WorkflowSpec }>>;
+  /**
+   * 把 workflowId（裸 modelId 或 provider/model）解析为明确提供商与模型。
+   * 裸 id 在多个提供商存在同名模型时应抛错要求指明提供商。
+   */
+  resolveModel?: (ref: string) => Promise<{ providerId: string; spec: WorkflowSpec } | null>;
   /**
    * 会话素材标签解析：把 LLM 误传的 `@imageN`/`imageN`/`@videoN`/`videoN` 标签
    * 解析为已上传到 ComfyUI 的真实文件名；返回 undefined 时保留原值。
@@ -144,14 +155,23 @@ export function createDirectorMCPServer(
   isWorkflowEnabled?: (id: string) => boolean,
   isStatusPollingEnabled?: () => boolean,
   sessionAssetResolver?: (sessionId: string | undefined, label: string) => string | undefined,
+  extra?: Partial<McpServerOptions>,
 ): McpServerInstance {
-  return createMcpServer({ taskQueue, isWorkflowEnabled, isStatusPollingEnabled, sessionAssetResolver });
+  return createMcpServer({ taskQueue, isWorkflowEnabled, isStatusPollingEnabled, sessionAssetResolver, ...extra });
 }
 
 export function createMcpServer(options: McpServerOptions): McpServerInstance {
   const { taskQueue, onActivity, isWorkflowEnabled, isStatusPollingEnabled } = options;
   const skillsDir = options.skillsDir ?? PLUGIN_SKILLS_DIR;
+  const skillsDirOf = (providerId: string): string => options.skillsDirFor?.(providerId) ?? skillsDir;
   const workflowEnabled = isWorkflowEnabled ?? (() => true);
+  const resolveModel = async (ref: string): Promise<{ providerId: string; spec: WorkflowSpec } | null> => {
+    if (options.resolveModel) return options.resolveModel(ref);
+    const parsed = parseModelRef(ref);
+    if (parsed.providerId && parsed.providerId !== 'default') return null;
+    const spec = (await buildSpecsCached()).find(s => s.id === parsed.modelId);
+    return spec ? { providerId: 'default', spec } : null;
+  };
   const statusPollingEnabled = isStatusPollingEnabled ?? (() => true);
   let server: http.Server | null = null;
   let serverUrl: string | undefined;
@@ -165,8 +185,10 @@ export function createMcpServer(options: McpServerOptions): McpServerInstance {
 
     switch (name) {
       case 'workflow.list': {
-        const specs = (await buildSpecsCached()).filter(s => workflowEnabled(s.id));
-        const summary = summarizeWorkflowsForLlm(specs);
+        const models = options.listModels
+          ? (await options.listModels()).filter(model => workflowEnabled(model.spec.id))
+          : (await buildSpecsCached()).filter(s => workflowEnabled(s.id)).map(spec => ({ providerId: 'default', spec }));
+        const summary = models.flatMap(model => summarizeWorkflowsForLlm([model.spec], model.providerId));
         return {
           content: [{ type: 'text', text: JSON.stringify(summary, null, 2) }],
         };
@@ -179,13 +201,35 @@ export function createMcpServer(options: McpServerOptions): McpServerInstance {
             isError: true,
           };
         }
-        const spec = (await buildSpecsCached()).find(s => s.id === args.workflowId);
-        if (!spec) {
+        // 已有落盘 Skill 时直接按 provider/model 读取，避免为读取技能触发整份模型清单探测
+        const quickRef = parseModelRef(String(args.workflowId));
+        const quickProvider = quickRef.providerId ?? 'default';
+        const quickSkill = readPluginSkill(quickRef.modelId, skillsDirOf(quickProvider));
+        if (quickSkill) {
+          if (!workflowEnabled(quickRef.modelId)) {
+            return {
+              content: [{ type: 'text', text: `插件「${quickRef.modelId}」未启用，无法获取其 Skill` }],
+              isError: true,
+            };
+          }
+          return { content: [{ type: 'text', text: quickSkill }] };
+        }
+        let resolved: { providerId: string; spec: WorkflowSpec } | null = null;
+        try {
+          resolved = await resolveModel(args.workflowId);
+        } catch (error) {
+          return {
+            content: [{ type: 'text', text: (error as Error).message }],
+            isError: true,
+          };
+        }
+        if (!resolved) {
           return {
             content: [{ type: 'text', text: `未找到工作流: ${args.workflowId}` }],
             isError: true,
           };
         }
+        const { providerId, spec } = resolved;
         if (!workflowEnabled(spec.id)) {
           return {
             content: [{ type: 'text', text: `插件「${spec.id}」未启用，无法获取其 Skill` }],
@@ -193,7 +237,7 @@ export function createMcpServer(options: McpServerOptions): McpServerInstance {
           };
         }
         return {
-          content: [{ type: 'text', text: readPluginSkill(spec.id, skillsDir) ?? generatePluginSkill(spec) }],
+          content: [{ type: 'text', text: readPluginSkill(spec.id, skillsDirOf(providerId)) ?? generatePluginSkill(spec) }],
         };
       }
 
@@ -205,7 +249,23 @@ export function createMcpServer(options: McpServerOptions): McpServerInstance {
           };
         }
         const requestedWorkflowId = String(args.workflowId);
-        let workflowId = requestedWorkflowId;
+        let resolvedModel: { providerId: string; spec: WorkflowSpec } | null = null;
+        try {
+          resolvedModel = await resolveModel(requestedWorkflowId);
+        } catch (error) {
+          return {
+            content: [{ type: 'text', text: `错误: ${(error as Error).message}` }],
+            isError: true,
+          };
+        }
+        if (!resolvedModel) {
+          return {
+            content: [{ type: 'text', text: `未找到工作流: ${requestedWorkflowId}` }],
+            isError: true,
+          };
+        }
+        let providerId = resolvedModel.providerId;
+        let workflowId = resolvedModel.spec.id;
         const promptText = String(args.prompt || '');
         const hasImages = Array.isArray(args.images) && args.images.length > 0;
         const hasVideos = Array.isArray(args.videos) && args.videos.length > 0;
@@ -221,15 +281,22 @@ export function createMcpServer(options: McpServerOptions): McpServerInstance {
           !hasVideos &&
           UPSCALE_INTENT.test(promptText) &&
           workflowId !== 'image_seedvr2_upscale';
-        if (routed) workflowId = 'image_seedvr2_upscale';
+        if (routed) {
+          const upscale = await resolveModel('image_seedvr2_upscale').catch(() => null);
+          if (upscale) {
+            providerId = upscale.providerId;
+            workflowId = upscale.spec.id;
+          }
+        }
         console.log(
-          `[generation.submit] workflowId=${requestedWorkflowId}${routed ? ` -> ${workflowId}` : ''} ` +
+          `[generation.submit] provider=${providerId} workflowId=${requestedWorkflowId}${routed ? ` -> ${workflowId}` : ''} ` +
             `intent=${intent} images=${hasImages ? args.images.length : 0} videos=${hasVideos ? args.videos.length : 0} ` +
             `prompt=${promptText.slice(0, 300)}`,
         );
         const route: WorkflowRoute = {
           requestedWorkflowId,
           finalWorkflowId: workflowId,
+          providerId,
           intent,
           referenceImageCount: hasImages ? args.images.length : 0,
           referenceVideoCount: hasVideos ? args.videos.length : 0,
@@ -258,6 +325,7 @@ export function createMcpServer(options: McpServerOptions): McpServerInstance {
         };
         const task = taskQueue.submit({
           workflowId,
+          providerId,
           prompt: String(args.prompt),
           images: Array.isArray(args.images) ? args.images.map(v => resolveAssetLabel(String(v))) : undefined,
           videos: Array.isArray(args.videos) ? args.videos.map(v => resolveAssetLabel(String(v))) : undefined,
@@ -277,6 +345,7 @@ export function createMcpServer(options: McpServerOptions): McpServerInstance {
                 taskId: task.id,
                 status: task.status,
                 workflowId: task.workflowId,
+                providerId: task.providerId,
                 route: routedResult,
                 message: routed
                   ? '任务已提交（检测到图像放大意图，已自动路由到 SeedVR2 图像放大工作流）'
@@ -313,6 +382,7 @@ export function createMcpServer(options: McpServerOptions): McpServerInstance {
           type: task.type,
           status: task.status,
           workflowId: task.workflowId,
+          providerId: task.providerId,
           prompt: task.prompt,
           error: task.error,
           stages: task.stages,

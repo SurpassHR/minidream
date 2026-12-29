@@ -57,6 +57,8 @@ const Composer = forwardRef<ComposerHandle, {
   const [previewAsset, setPreviewAsset] = useState<SessionAsset | null>(null);
   const [draggingImage, setDraggingImage] = useState(false);
   const [uploadError, setUploadError] = useState<string | null>(null);
+  // 输入法组合态：用不透明高亮层盖住浏览器给组合文本涂的系统高亮背景
+  const [composing, setComposing] = useState(false);
   const uploadedAssetsRef = useRef<SessionAsset[]>([]);
   const taRef = useRef<HTMLTextAreaElement>(null);
   const highlightRef = useRef<HTMLDivElement>(null);
@@ -377,7 +379,7 @@ const Composer = forwardRef<ComposerHandle, {
         )}
         {uploadError && <div className="composer-drop-error">{uploadError}</div>}
         <div
-          className={`composer-rich-input${draggingImage ? ' is-dragging-image' : ''}`}
+          className={`composer-rich-input${draggingImage ? ' is-dragging-image' : ''}${composing ? ' is-composing' : ''}`}
           onDragEnter={event => {
             if (Array.from(event.dataTransfer.items).some(item => item.kind === 'file' && item.type.startsWith('image/'))) setDraggingImage(true);
           }}
@@ -414,6 +416,8 @@ const Composer = forwardRef<ComposerHandle, {
           placeholder={t('composer.placeholder')}
           value={value}
           onChange={onInputChange}
+          onCompositionStart={() => setComposing(true)}
+          onCompositionEnd={() => setComposing(false)}
           onPaste={handlePaste}
           onScroll={event => {
             if (highlightRef.current) {

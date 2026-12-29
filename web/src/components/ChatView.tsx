@@ -585,6 +585,7 @@ function AssistantMessageBody({
       {/* 底部操作区（重新生成） */}
       {!live && (
         <div className="chat-done-actions">
+          <CopyMessageButton text={message.content} />
           <Button variant="ghost" size="sm" className="chat-regenerate" onClick={() => onRegenerate?.(index)}>
             <svg width="14" height="14" viewBox="0 0 14 14" fill="none">
               <path d="M12 7a5 5 0 1 1-1.46-3.54M12 2.5V6H8.5" stroke="currentColor" strokeWidth="1.3" strokeLinecap="round" strokeLinejoin="round" />
@@ -624,43 +625,100 @@ function extractOutputs(message: ChatMessage): GenerationOutput[] {
   return outputs;
 }
 
-/* ==================== 消息删除 ==================== */
+/* ==================== 消息操作 ==================== */
 
-function MessageDeleteButton({ onDelete, disabled }: { onDelete: () => void; disabled?: boolean }) {
+function CopyMessageButton({ text, disabled, className = 'chat-message-copy' }: {
+  text: string;
+  disabled?: boolean;
+  className?: string;
+}) {
+  const [copied, setCopied] = useState(false);
+  const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  useEffect(() => () => {
+    if (timerRef.current) clearTimeout(timerRef.current);
+  }, []);
+  const copy = async () => {
+    try {
+      await navigator.clipboard.writeText(text);
+    } catch {
+      const textarea = document.createElement('textarea');
+      textarea.value = text;
+      textarea.style.position = 'fixed';
+      textarea.style.opacity = '0';
+      document.body.appendChild(textarea);
+      textarea.select();
+      document.execCommand('copy');
+      textarea.remove();
+    }
+    setCopied(true);
+    if (timerRef.current) clearTimeout(timerRef.current);
+    timerRef.current = setTimeout(() => setCopied(false), 1500);
+  };
+  const label = copied ? i18n.t('chat.copied') : i18n.t('chat.copyMessage');
   return (
     <Button
       type="button"
-      className="chat-message-delete"
-      title={i18n.t('chat.deleteMessage')}
-      aria-label={i18n.t('chat.deleteMessage')}
+      className={className}
+      title={label}
+      aria-label={label}
       disabled={disabled}
       onClick={event => {
         event.stopPropagation();
-        onDelete();
+        void copy();
+      }}
+    >
+      {copied ? (
+        <svg width="14" height="14" viewBox="0 0 14 14" fill="none" aria-hidden="true">
+          <path d="m2.5 7.2 3 3 6-6.4" stroke="currentColor" strokeWidth="1.3" strokeLinecap="round" strokeLinejoin="round" />
+        </svg>
+      ) : (
+        <svg width="14" height="14" viewBox="0 0 14 14" fill="none" aria-hidden="true">
+          <rect x="5" y="5" width="7.2" height="7.2" rx="1.4" stroke="currentColor" strokeWidth="1.2" />
+          <path d="M9 5V3.2A1.2 1.2 0 0 0 7.8 2H3.2A1.2 1.2 0 0 0 2 3.2v4.6A1.2 1.2 0 0 0 3.2 9H5" stroke="currentColor" strokeWidth="1.2" strokeLinecap="round" />
+        </svg>
+      )}
+    </Button>
+  );
+}
+
+function ForkMessageButton({ onFork, disabled }: { onFork: () => void; disabled?: boolean }) {
+  return (
+    <Button
+      type="button"
+      className="chat-message-fork"
+      title={i18n.t('chat.forkMessage')}
+      aria-label={i18n.t('chat.forkMessage')}
+      disabled={disabled}
+      onClick={event => {
+        event.stopPropagation();
+        onFork();
       }}
     >
       <svg width="14" height="14" viewBox="0 0 14 14" fill="none" aria-hidden="true">
-        <path d="M3 4.5h8M6 2.5h2M4.5 4.5l.5 7h4l.5-7M6 6.5v3M8 6.5v3" stroke="currentColor" strokeWidth="1.2" strokeLinecap="round" />
+        <circle cx="3.6" cy="2.8" r="1.25" stroke="currentColor" strokeWidth="1.1" />
+        <circle cx="10.4" cy="2.8" r="1.25" stroke="currentColor" strokeWidth="1.1" />
+        <circle cx="3.6" cy="11.2" r="1.25" stroke="currentColor" strokeWidth="1.1" />
+        <path d="M3.6 4.05v5.9M10.4 4.05c0 2.6-6.8 1.4-6.8 4.35" stroke="currentColor" strokeWidth="1.15" strokeLinecap="round" />
       </svg>
     </Button>
   );
 }
 
-function MessageEditButton({ onEdit, disabled }: { onEdit: () => void; disabled?: boolean }) {
+function RevertMessageButton({ onRevert, disabled }: { onRevert: () => void; disabled?: boolean }) {
   return (
     <Button
       type="button"
-      className="chat-message-edit"
-      title={i18n.t('chat.editMessage')}
-      aria-label={i18n.t('chat.editMessage')}
+      className="chat-message-revert"
+      title={i18n.t('chat.revertMessage')}
+      aria-label={i18n.t('chat.revertMessage')}
       disabled={disabled}
       onClick={event => {
         event.stopPropagation();
-        onEdit();
+        onRevert();
       }}
     >
       <svg width="14" height="14" viewBox="0 0 14 14" fill="none" aria-hidden="true">
-        <path d="m8.8 2.3 2.9 2.9M9.6 1.5a1.4 1.4 0 0 1 2 2L4 11.1 1.5 12l.9-2.5 7.2-8Z" stroke="currentColor" strokeWidth="1.2" strokeLinejoin="round" />
+        <path d="M5.4 3.2 2.6 6l2.8 2.8M2.8 6h5.6a3 3 0 0 1 3 3v2" stroke="currentColor" strokeWidth="1.2" strokeLinecap="round" strokeLinejoin="round" />
       </svg>
     </Button>
   );
@@ -669,60 +727,23 @@ function MessageEditButton({ onEdit, disabled }: { onEdit: () => void; disabled?
 function UserMessageBubble({
   message,
   index,
-  onEdit,
-  onDelete,
+  onFork,
+  onRevert,
   assets,
   onOpenAsset,
   disabled,
 }: {
   message: ChatMessage;
   index: number;
-  onEdit?: (index: number, content: string) => void;
-  onDelete?: (index: number) => void;
+  onFork?: (index: number) => void;
+  onRevert?: (index: number) => void;
   assets?: SessionAsset[];
   onOpenAsset?: (asset: SessionAsset) => void;
   disabled?: boolean;
 }) {
-  const [editing, setEditing] = useState(false);
-  const [draft, setDraft] = useState(message.content);
-
-  useEffect(() => {
-    if (!editing) setDraft(message.content);
-  }, [editing, message.content]);
-
-  const save = () => {
-    const content = draft.trim();
-    if (!content) return;
-    setEditing(false);
-    if (content !== message.content.trim()) onEdit?.(index, content);
-  };
-
   return (
     <div className="chat-user-message-wrap">
       <div className="chat-bubble user">
-      {editing ? (
-        <div className="chat-message-editor">
-          <textarea
-            className="chat-message-editor-input"
-            value={draft}
-            autoFocus
-            rows={Math.min(8, Math.max(2, draft.split('\n').length))}
-            onChange={event => setDraft(event.target.value)}
-            onKeyDown={event => {
-              if ((event.metaKey || event.ctrlKey) && event.key === 'Enter') save();
-              if (event.key === 'Escape') setEditing(false);
-            }}
-          />
-          <div className="chat-message-editor-actions">
-            <Button type="button" className="chat-message-editor-cancel" onClick={() => setEditing(false)}>
-              {i18n.t('chat.cancelEdit')}
-            </Button>
-            <Button type="button" className="chat-message-editor-save" disabled={!draft.trim()} onClick={save}>
-              {i18n.t('chat.saveMessage')}
-            </Button>
-          </div>
-        </div>
-      ) : (
         <div className="bubble-content">
           <MentionText
             value={message.content}
@@ -731,14 +752,12 @@ function UserMessageBubble({
             tokenClassName="chat-mention-token"
           />
         </div>
-      )}
       </div>
-      {!editing && (
-        <div className="chat-message-actions">
-          {onEdit && <MessageEditButton onEdit={() => setEditing(true)} disabled={disabled} />}
-          {onDelete && <MessageDeleteButton onDelete={() => onDelete(index)} disabled={disabled} />}
-        </div>
-      )}
+      <div className="chat-message-actions">
+        <CopyMessageButton text={message.content} disabled={disabled} />
+        {onFork && <ForkMessageButton onFork={() => onFork(index)} disabled={disabled} />}
+        {onRevert && <RevertMessageButton onRevert={() => onRevert(index)} disabled={disabled} />}
+      </div>
     </div>
   );
 }
@@ -752,11 +771,10 @@ export default function ChatView({
   onCancelJob,
   onCancelTask,
   onActionCard,
-  onDeleteMessage,
-  onEditMessage,
+  onForkMessage,
+  onRevertMessage,
   sessionAssets = [],
-  deleteDisabled,
-  editDisabled,
+  actionsDisabled,
 }: {
   messages: ChatMessage[];
   liveIndex?: number | null;
@@ -764,11 +782,10 @@ export default function ChatView({
   onCancelJob?: (jobId: string) => void;
   onCancelTask?: (taskId: string) => void;
   onActionCard?: (card: ActionCardData) => void;
-  onDeleteMessage?: (index: number) => void;
-  onEditMessage?: (index: number, content: string) => void;
+  onForkMessage?: (index: number) => void;
+  onRevertMessage?: (index: number) => void;
   sessionAssets?: SessionAsset[];
-  deleteDisabled?: boolean;
-  editDisabled?: boolean;
+  actionsDisabled?: boolean;
 }) {
   const bottomRef = useRef<HTMLDivElement>(null);
   const [lightbox, setLightbox] = useState<LightboxImage | null>(null);
@@ -800,11 +817,11 @@ export default function ChatView({
             <UserMessageBubble
               message={m}
               index={i}
-              onEdit={onEditMessage}
-              onDelete={onDeleteMessage}
+              onFork={onForkMessage}
+              onRevert={onRevertMessage}
               assets={sessionAssets}
               onOpenAsset={setMentionPreview}
-              disabled={editDisabled || deleteDisabled}
+              disabled={actionsDisabled}
             />
           </div>
         ) : (
@@ -824,7 +841,6 @@ export default function ChatView({
                   index={i}
                 />
                 </div>
-                {onDeleteMessage && <MessageDeleteButton onDelete={() => onDeleteMessage(i)} disabled={deleteDisabled} />}
               </div>
 
               {/* 气泡下方的任务媒体区域：生成中渐变动画 → 完成后过渡到图像 */}

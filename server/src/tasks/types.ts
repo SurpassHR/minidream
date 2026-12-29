@@ -55,6 +55,8 @@ export interface TaskItem {
   type: TaskType;
   status: TaskStatus;
   workflowId: string;
+  /** 模型所属提供商；旧任务缺失时按 default 处理 */
+  providerId?: string;
   prompt: string;
   images?: string[];
   videos?: string[];
@@ -81,6 +83,8 @@ export interface TaskItem {
 export interface TaskSubmitInput {
   type?: TaskType;
   workflowId: string;
+  /** 模型所属提供商；缺省为 default */
+  providerId?: string;
   prompt: string;
   images?: string[];
   videos?: string[];

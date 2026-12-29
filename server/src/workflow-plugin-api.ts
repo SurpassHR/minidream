@@ -34,9 +34,19 @@ export interface WorkflowNodeCandidate {
   fields: Array<{ field: string; type: string; connected: boolean }>;
 }
 
+export interface WorkflowPluginContext {
+  providerId?: string;
+  catalog: WorkflowCatalogOptions;
+  dataRoot: string;
+  skillsDir?: string;
+  objectInfo?: () => Promise<Record<string, any>>;
+  isWorkflowEnabled?: (id: string) => boolean;
+}
+
 export interface WorkflowPluginApiOptions {
   catalog: WorkflowCatalogOptions;
   dataRoot: string;
+  providerId?: string;
   objectInfo?: () => Promise<Record<string, any>>;
   isWorkflowEnabled?: (id: string) => boolean;
   invalidate: () => void;
@@ -53,6 +63,8 @@ export interface WorkflowPluginApiOptions {
   ) => Promise<PluginSkillChatResult>;
   /** 用 plugin-creator 生成配置语义建议的调用方；返回非法结构时由路由层丢弃并回退基础分析 */
   analyzeLlm?: (analysis: PluginAnalysis) => Promise<PluginCreatorSuggestions>;
+  /** 多提供商解析：按 providerId 返回该提供商的目录/技能/object_info 上下文 */
+  resolveProvider?: (providerId: string) => WorkflowPluginContext | null;
 }
 
 function jsonError(res: Response, status: number, message: string): void {
@@ -386,9 +398,11 @@ export function serializeWorkflowForLlm(spec: WorkflowSpec): Record<string, any>
  * 以及每个映射的 description（用户为 LLM 填写的用途说明，类似 skill 的 description）。
  * 不含 default/min/max/step/options 等细节，避免 Agent 上下文被 JSON 细节淹没、误把原始 JSON 回贴给用户。
  */
-export function summarizeWorkflowsForLlm(specs: WorkflowSpec[]): Record<string, any>[] {
+export function summarizeWorkflowsForLlm(specs: WorkflowSpec[], providerId: string = 'default'): Record<string, any>[] {
   return specs.map(spec => ({
-    id: spec.id,
+    // 默认提供商保持裸 ID 兼容旧 Agent 提示；其它提供商必须用 provider/model 消除同名歧义
+    id: providerId === 'default' ? spec.id : `${providerId}/${spec.id}`,
+    ...(providerId === 'default' ? {} : { providerId, modelId: spec.id }),
     name: spec.name,
     description: spec.description,
     inputs: (spec.inputs ?? []).filter(item => !item.hidden).map(item => ({
@@ -423,6 +437,8 @@ async function pluginList(options: WorkflowPluginApiOptions): Promise<Record<str
     const read = readManifest(options.catalog.manifestDir, source.id);
     return {
       ...(spec ?? { id: source.id, name: source.id, inputs: [], params: [], outputs: [] }),
+      providerId: options.providerId ?? 'default',
+      modelId: source.id,
       source: source.source,
       hasManifest: read.status === 'valid',
       editable: true,
@@ -433,13 +449,50 @@ async function pluginList(options: WorkflowPluginApiOptions): Promise<Record<str
   });
 }
 
-export function createWorkflowPluginRouter(options: WorkflowPluginApiOptions): (req: Request, res: Response, next: () => void) => void {
-  const skillsDir = options.skillsDir ?? PLUGIN_SKILLS_DIR;
-  const skillSpec = async (id: string): Promise<WorkflowSpec | null> =>
-    (await buildCatalogSpecs(options.catalog)).find(spec => spec.id === id) ?? null;
+export function createWorkflowPluginRouter(legacyOptions: WorkflowPluginApiOptions): (req: Request, res: Response, next: () => void) => void {
+  const legacyContext: WorkflowPluginContext = {
+    providerId: legacyOptions.providerId ?? 'default',
+    catalog: legacyOptions.catalog,
+    dataRoot: legacyOptions.dataRoot,
+    skillsDir: legacyOptions.skillsDir,
+    objectInfo: legacyOptions.objectInfo,
+    isWorkflowEnabled: legacyOptions.isWorkflowEnabled,
+  };
   return async (req, res, next) => {
     try {
-      if (req.method === 'POST' && req.path === '/api/plugins/import') {
+      // 兼容旧 /api/plugins（默认提供商）与 /api/providers/:providerId/models（按提供商隔离）
+      const providerMatch = req.path.match(/^\/api\/providers\/([^/]+)\/models(\/.*)?$/);
+      let providerId = 'default';
+      let subPath = req.path;
+      let context: WorkflowPluginContext | null | undefined;
+      if (providerMatch) {
+        providerId = decodeURIComponent(providerMatch[1]!);
+        subPath = providerMatch[2] ?? '';
+        context = legacyOptions.resolveProvider?.(providerId) ?? null;
+        if (!context) {
+          jsonError(res, 404, `未找到提供商：${providerId}`);
+          return;
+        }
+      } else if (req.path === '/api/plugins' || req.path.startsWith('/api/plugins/')) {
+        subPath = req.path.slice('/api/plugins'.length);
+        context = legacyOptions.resolveProvider?.('default') ?? legacyContext;
+      } else {
+        next();
+        return;
+      }
+      const options: WorkflowPluginApiOptions = {
+        ...legacyOptions,
+        providerId,
+        catalog: context.catalog,
+        dataRoot: context.dataRoot,
+        skillsDir: context.skillsDir ?? legacyOptions.skillsDir,
+        objectInfo: context.objectInfo ?? legacyOptions.objectInfo,
+        isWorkflowEnabled: context.isWorkflowEnabled ?? legacyOptions.isWorkflowEnabled,
+      };
+      const skillsDir = options.skillsDir ?? PLUGIN_SKILLS_DIR;
+      const skillSpec = async (id: string): Promise<WorkflowSpec | null> =>
+        (await buildCatalogSpecs(options.catalog)).find(spec => spec.id === id) ?? null;
+      if (req.method === 'POST' && subPath === '/import') {
         const body = req.body ?? {};
         const raw = validateWorkflowJson(body.workflow);
         const filename = typeof body.filename === 'string' ? body.filename : '';
@@ -463,6 +516,7 @@ export function createWorkflowPluginRouter(options: WorkflowPluginApiOptions): (
           name: typeof body.name === 'string' && body.name.trim() ? body.name.trim() : detected.name || id,
           description: detected.description,
           source: source.source,
+          providerId: options.providerId ?? 'default',
           hasManifest: true,
           editable: true,
         };          // 初次导入只建立自动识别候选，输入/输出默认隐藏；用户完成接口选择后再要求至少一个输出。
@@ -484,7 +538,7 @@ export function createWorkflowPluginRouter(options: WorkflowPluginApiOptions): (
         return;
       }
 
-      const responseMatch = req.path.match(/^\/api\/plugins\/([^/]+)\/response(?:\/(regenerate))?$/);
+      const responseMatch = subPath.match(/^\/([^/]+)\/response(?:\/(regenerate))?$/);
       if (responseMatch) {
         const id = decodeURIComponent(responseMatch[1]!);
         const spec = await skillSpec(id);
@@ -516,7 +570,7 @@ export function createWorkflowPluginRouter(options: WorkflowPluginApiOptions): (
         }
       }
 
-      const skillMatch = req.path.match(/^\/api\/plugins\/([^/]+)\/skill(?:\/(regenerate|generate|chat))?$/);
+      const skillMatch = subPath.match(/^\/([^/]+)\/skill(?:\/(regenerate|generate|chat))?$/);
       if (skillMatch) {
         const id = decodeURIComponent(skillMatch[1]!);
         const spec = await skillSpec(id);
@@ -544,12 +598,12 @@ export function createWorkflowPluginRouter(options: WorkflowPluginApiOptions): (
           res.json({ ok: true, content });
           return;
         }
-        if (req.method === 'POST' && req.path.endsWith('/skill/regenerate')) {
+        if (req.method === 'POST' && subPath.endsWith('/skill/regenerate')) {
           writePluginSkill(spec, skillsDir);
           res.json({ ok: true });
           return;
         }
-        if (req.method === 'POST' && req.path.endsWith('/skill/generate')) {
+        if (req.method === 'POST' && subPath.endsWith('/skill/generate')) {
           if (!options.generateSkill) {
             res.status(501).json({ ok: false, error: '未配置 plugin-creator 生成器' });
             return;
@@ -559,7 +613,7 @@ export function createWorkflowPluginRouter(options: WorkflowPluginApiOptions): (
           res.json({ ok: true, content });
           return;
         }
-        if (req.method === 'POST' && req.path.endsWith('/skill/chat')) {
+        if (req.method === 'POST' && subPath.endsWith('/skill/chat')) {
           if (!options.chatSkill) {
             res.status(501).json({ ok: false, error: '未配置 Skill 对话生成器' });
             return;
@@ -590,7 +644,7 @@ export function createWorkflowPluginRouter(options: WorkflowPluginApiOptions): (
         }
       }
 
-      const match = req.path.match(/^\/api\/plugins\/([^/]+)(?:\/(nodes|graph|interface-candidates|redetect|analyze|configure))?$/);
+      const match = subPath.match(/^\/([^/]+)(?:\/(nodes|graph|interface-candidates|redetect|analyze|configure))?$/);
       if (match) {
         const id = decodeURIComponent(match[1]!);
         const action = match[2];
@@ -691,7 +745,7 @@ export function createWorkflowPluginRouter(options: WorkflowPluginApiOptions): (
             jsonError(res, 400, manifestError);
             return;
           }
-          const normalized: WorkflowManifestRecord = { ...cleanedManifest, source: sourceFor(source), hasManifest: true, editable: true };
+          const normalized: WorkflowManifestRecord = { ...cleanedManifest, source: sourceFor(source), providerId: options.providerId ?? 'default', hasManifest: true, editable: true };
           await validateConfiguredWorkflow(normalized, source.json, objectInfoData);
 
           // 预生成阶段：LLM Skill 或默认协议的任何失败都发生在写盘之前
@@ -768,7 +822,7 @@ export function createWorkflowPluginRouter(options: WorkflowPluginApiOptions): (
             jsonError(res, 400, error);
             return;
           }
-          const normalized = { ...cleanedManifest, source: sourceFor(source), hasManifest: true, editable: true };
+          const normalized = { ...cleanedManifest, source: sourceFor(source), providerId: options.providerId ?? 'default', hasManifest: true, editable: true };
           await validateConfiguredWorkflow(normalized, source.json, objectInfoData);
           writeManifest(options.catalog.manifestDir, normalized);
           if (isUiFormat(source.json)) {
@@ -801,15 +855,8 @@ export function createWorkflowPluginRouter(options: WorkflowPluginApiOptions): (
         }
       }
 
-      if (req.method === 'GET' && req.path === '/api/plugins') {
+      if (req.method === 'GET' && subPath === '') {
         res.json(await pluginList(options));
-        return;
-      }
-      if (req.method === 'GET' && req.path === '/api/workflows') {
-        const specs = await buildCatalogSpecs(options.catalog);
-        res.json(specs
-          .filter(spec => options.isWorkflowEnabled?.(spec.id) ?? true)
-          .map(spec => ({ ...spec, enabled: true })));
         return;
       }
       next();

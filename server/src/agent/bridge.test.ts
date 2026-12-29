@@ -12,6 +12,7 @@ import {
   buildAgentInput,
   generateConversationTitle,
   handlePiJsonEvent,
+  normalizePiToolName,
   parsePiModelList,
   toolCallFingerprint,
   runAgentStream,
@@ -621,6 +622,20 @@ description: 测试
     child.stdout.write(JSON.stringify({ type: 'agent_end' }) + '\n');
     await resultPromise;
     expect(existsSync(extensionPath)).toBe(false);
+  });
+
+  it('新版 Pi 的 mcp__director__ 工具名归一化为项目工具名', () => {
+    expect(normalizePiToolName('mcp__director__workflow_list')).toBe('workflow.list');
+    expect(normalizePiToolName('mcp__director__generation_submit')).toBe('generation.submit');
+    expect(normalizePiToolName('other_tool')).toBe('other_tool');
+    const events: AgentStreamEvent[] = [];
+    handlePiJsonEvent({
+      type: 'tool_execution_start',
+      toolCallId: 'call-1',
+      toolName: 'mcp__director__workflow_list',
+      args: {},
+    }, event => events.push(event));
+    expect(events[0]).toMatchObject({ type: 'tool_call', tool: { name: 'workflow.list', args: {} } });
   });
 
   it('显式模型配置会透传给 Pi', async () => {

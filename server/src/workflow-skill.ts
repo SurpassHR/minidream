@@ -3,8 +3,11 @@ import path from 'node:path';
 import type { WorkflowSpec } from './workflow.js';
 
 import { SKILLS_ROOT } from './paths.js';
+import { DEFAULT_PROVIDER_ID, providerSkillsDir } from './providers.js';
 
-export const PLUGIN_SKILLS_DIR = SKILLS_ROOT;
+/** 默认提供商的模型 Skill 根目录；全局 skill（director-copilot/plugin-creator）仍在 SKILLS_ROOT。 */
+export const PLUGIN_SKILLS_DIR = providerSkillsDir(DEFAULT_PROVIDER_ID);
+export const GLOBAL_SKILLS_DIR = SKILLS_ROOT;
 
 const ID_RE = /^[a-z0-9][a-z0-9_-]{0,63}$/;
 

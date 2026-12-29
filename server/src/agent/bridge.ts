@@ -1,4 +1,5 @@
-import { spawn, type ChildProcess } from 'node:child_process';
+import { spawn, spawnSync, type ChildProcess } from 'node:child_process';
+import os from 'node:os';
 import { createInterface } from 'node:readline';
 import path from 'node:path';
 import fs from 'node:fs';
@@ -891,6 +892,62 @@ export async function runPluginCreatorSuggestions(
 /**
  * 启动 Pi CLI 子进程并以流式方式处理 JSON 事件流
  */
+
+/** 探测当前 Pi CLI 是否支持新版独立 agent 目录（1.12+ 移除了 --mcp-config）。 */
+let agentDirMcpSupported: boolean | null = null;
+function supportsAgentDirMcp(): boolean {
+  if (agentDirMcpSupported !== null) return agentDirMcpSupported;
+  try {
+    const res = spawnSync('pi', ['--help'], { encoding: 'utf8', timeout: 5000 });
+    const help = `${res.stdout ?? ''}\n${res.stderr ?? ''}`;
+    agentDirMcpSupported = help.includes('--agent-dir');
+  } catch {
+    agentDirMcpSupported = false;
+  }
+  return agentDirMcpSupported;
+}
+
+/**
+ * 新版 Pi 通过 agent-dir/mcp.json 加载 MCP；创建临时 agent 目录，
+ * 用符号链接复用原 agent 目录中的 auth/models/settings/sessions，仅 mcp.json 使用本次项目服务器。
+ */
+function createIsolatedAgentDir(mcpServerUrl: string): string {
+  const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'minidream-pi-agent-'));
+  const sourceDir = process.env.PI_CODING_AGENT_DIR?.trim() || path.join(os.homedir(), '.pi', 'agent');
+  if (fs.existsSync(sourceDir)) {
+    for (const entry of fs.readdirSync(sourceDir, { withFileTypes: true })) {
+      if (entry.name === 'mcp.json') continue;
+      const source = path.join(sourceDir, entry.name);
+      const target = path.join(tempDir, entry.name);
+      try {
+        fs.symlinkSync(source, target, entry.isDirectory() ? 'dir' : 'file');
+      } catch {
+        // 个别平台/文件不支持符号链接时跳过，不阻断 Agent 启动
+      }
+    }
+  }
+  fs.writeFileSync(path.join(tempDir, 'mcp.json'), JSON.stringify({
+    mcpServers: {
+      director: {
+        url: mcpServerUrl,
+        exposure: 'direct',
+      },
+    },
+  }, null, 2), 'utf8');
+  return tempDir;
+}
+
+/** 把新版 Pi 的 mcp__<server>__<tool> 工具名归一化为项目协议中的 workflow.list / generation.submit。 */
+export function normalizePiToolName(name: string): string {
+  if (!name.startsWith('mcp__')) return name;
+  const parts = name.split('__');
+  if (parts.length < 3) return name;
+  const server = parts[1];
+  const tool = parts.slice(2).join('__');
+  if (server !== 'director') return name;
+  return tool.replace(/_/g, '.');
+}
+
 export async function runAgentStream(
   prompt: string,
   onEventOrOptions: ((event: AgentStreamEvent) => void) | RunAgentOptions,
@@ -940,19 +997,26 @@ export async function runAgentStream(
   }
 
   let mcpConfigFile: string | null = null;
+  let isolatedAgentDir: string | null = null;
   if (options.mcpServerUrl) {
-    // 写入临时的独立 MCP 配置文件，并使用 --mcp-config 显式指定，彻底隔离用户全局 ~/.pi/mcp.json（如 openreel/codegraph 等）
-    const tmpDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../data/.mcp-tmp');
-    fs.mkdirSync(tmpDir, { recursive: true });
-    mcpConfigFile = path.resolve(tmpDir, `mcp-${Date.now()}-${Math.random().toString(36).slice(2, 8)}.json`);
-    fs.writeFileSync(mcpConfigFile, JSON.stringify({
-      mcpServers: {
-        director: {
-          url: options.mcpServerUrl,
+    if (supportsAgentDirMcp()) {
+      // Pi 1.12+ 已无 --mcp-config；独立 agent 目录 + mcp.json 隔离全局 MCP 配置
+      isolatedAgentDir = createIsolatedAgentDir(options.mcpServerUrl);
+      args.push('--agent-dir', isolatedAgentDir);
+    } else {
+      // 兼容旧版 Pi：写入临时 --mcp-config 文件，替换用户全局 MCP 配置
+      const tmpDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../data/.mcp-tmp');
+      fs.mkdirSync(tmpDir, { recursive: true });
+      mcpConfigFile = path.resolve(tmpDir, `mcp-${Date.now()}-${Math.random().toString(36).slice(2, 8)}.json`);
+      fs.writeFileSync(mcpConfigFile, JSON.stringify({
+        mcpServers: {
+          director: {
+            url: options.mcpServerUrl,
+          },
         },
-      },
-    }, null, 2), 'utf8');
-    args.push('--mcp-config', mcpConfigFile);
+      }, null, 2), 'utf8');
+      args.push('--mcp-config', mcpConfigFile);
+    }
   }
 
   // 虚构对话历史：构建为真实交替 user/assistant 消息，经动态生成的 Pi 扩展
@@ -982,6 +1046,14 @@ export async function runAgentStream(
         // 清理失败不应覆盖 Agent 的原始结果
       }
       mcpConfigFile = null;
+    }
+    if (isolatedAgentDir) {
+      try {
+        fs.rmSync(isolatedAgentDir, { recursive: true, force: true });
+      } catch {
+        // 清理失败不应覆盖 Agent 的原始结果
+      }
+      isolatedAgentDir = null;
     }
     if (seedExtensionFile) {
       try {
@@ -1042,22 +1114,31 @@ export async function runAgentStream(
       crlfDelay: Infinity,
     });
 
+    let stderrBuffer = '';
+    let emittedError = false;
+    let sawOutput = false;
+    const emitTracked = (event: AgentStreamEvent) => {
+      if (event.type === 'error') emittedError = true;
+      if (event.type === 'text' || event.type === 'thinking' || event.type === 'tool_call' || event.type === 'tool_result') sawOutput = true;
+      emitEvent(event);
+    };
+
     rl.on('line', (line) => {
       const trimmed = line.trim();
       if (!trimmed) return;
       resetIdleTimer();
       try {
         const json = JSON.parse(trimmed);
-        if (handlePiJsonEvent(json, emitEvent)) {
+        if (handlePiJsonEvent(json, emitTracked)) {
           child.kill('SIGTERM');
         }
       } catch {
         // 非 JSON 行降级为 text delta
-        emitEvent({ type: 'text', delta: line + '\n' });
+        sawOutput = true;
+        emitTracked({ type: 'text', delta: line + '\n' });
       }
     });
 
-    let stderrBuffer = '';
     child.stderr?.on('data', (d: Buffer) => {
       stderrBuffer += d.toString();
     });
@@ -1067,10 +1148,18 @@ export async function runAgentStream(
       settled = true;
       if (idleTimer) clearTimeout(idleTimer);
       cleanupMcpConfig();
+      const stderrText = stderrBuffer.trim();
+      if (!emittedError) {
+        if (code !== 0 && stderrText) {
+          emitEvent({ type: 'error', error: stderrText });
+        } else if (code === 0 && !sawOutput && stderrText) {
+          emitEvent({ type: 'error', error: stderrText });
+        }
+      }
       emitEvent({ type: 'end' });
       resolve({
         exitCode: code,
-        error: code !== 0 && stderrBuffer ? stderrBuffer : undefined,
+        error: code !== 0 && stderrText ? stderrText : undefined,
       });
     });
 
@@ -1171,7 +1260,7 @@ export function handlePiJsonEvent(json: Record<string, unknown>, onEvent: (event
       : undefined;
     const normalizedName = wrappedTool
       ? wrappedTool.replace(/^director_/, '').replace(/_/g, '.')
-      : rawName;
+      : normalizePiToolName(rawName);
     const normalizedArgs = wrappedTool ? normalizeToolArgs(rawArgs.args) : rawArgs;
     onEvent({
       type: 'tool_call',
@@ -1189,7 +1278,7 @@ export function handlePiJsonEvent(json: Record<string, unknown>, onEvent: (event
       type: 'tool_result',
       result: {
         id: (json.toolCallId || json.id || '') as string,
-        name: (json.toolName || json.name || json.tool) as string,
+        name: normalizePiToolName(String(json.toolName || json.name || json.tool || '')),
         content: json.result ?? json.content,
       },
     });

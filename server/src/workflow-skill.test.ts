@@ -232,6 +232,6 @@ describe('skill 文件读写', () => {
   });
 });
 
-it('PLUGIN_SKILLS_DIR 指向仓库 .pi/skills', () => {
-  expect(PLUGIN_SKILLS_DIR).toMatch(/\.pi\/skills$/);
+it('PLUGIN_SKILLS_DIR 指向仓库默认提供商的 Skill 目录', () => {
+  expect(PLUGIN_SKILLS_DIR).toMatch(/\.pi\/skills\/providers\/default$/);
 });

@@ -3,8 +3,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import {
-  appendMessage, createSession, deleteMessage, deleteSession, deleteSessions, readSessions, renameSession,
-  selectSession, sessionList, sessionMessages, truncateMessages, updateLastMessage,
+  appendMessage, createSession, deleteMessage, deleteSession, deleteSessions, forkSession, readSessions, renameSession,
+  revertSession, selectSession, sessionList, sessionMessages, truncateMessages, updateLastMessage,
 } from './sessions.js';
 
 let dir: string;
@@ -237,5 +237,35 @@ describe('sessionList', () => {
       updatedAt: expect.any(Number),
     });
     expect(l.activeId).toBe(r.sessionId);
+  });
+});
+
+describe('forkSession / revertSession', () => {
+  it('fork 保留所选用户消息及之前历史并切换 activeId', () => {
+    const r = appendMessage(file, null, userMsg('你好'));
+    const sid = r.sessionId;
+    appendMessage(file, sid, { role: 'assistant', content: '回复一' });
+    appendMessage(file, sid, userMsg('第二问'));
+    appendMessage(file, sid, { role: 'assistant', content: '回复二' });
+
+    const forked = forkSession(file, sid, 2);
+    expect(forked.sessionId).not.toBe(sid);
+    expect(sessionMessages(file, forked.sessionId).map(m => m.content)).toEqual(['你好', '回复一', '第二问']);
+    expect(readSessions(file).activeId).toBe(forked.sessionId);
+    // 原会话不受影响
+    expect(sessionMessages(file, sid)).toHaveLength(4);
+  });
+
+  it('revert 删除所选用户消息及其后续并提升上下文版本', () => {
+    const r = appendMessage(file, null, userMsg('你好'));
+    const sid = r.sessionId;
+    appendMessage(file, sid, { role: 'assistant', content: '回复一' });
+    appendMessage(file, sid, userMsg('第二问'));
+    appendMessage(file, sid, { role: 'assistant', content: '回复二' });
+
+    const after = revertSession(file, sid, 2);
+    const session = after.sessions.find(s => s.id === sid)!;
+    expect(session.messages.map(m => m.content)).toEqual(['你好', '回复一']);
+    expect(session.contextVersion).toBe(1);
   });
 });
