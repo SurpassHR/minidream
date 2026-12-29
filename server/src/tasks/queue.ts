@@ -260,6 +260,7 @@ export class TaskQueue extends EventEmitter {
       videoUploads: input.videoUploads,
       params: input.params,
       inputValues: input.inputValues,
+      uploaded: input.uploaded,
       sessionId: input.sessionId,
       promptGraph: input.promptGraph,
       ratio: input.ratio,
@@ -518,7 +519,7 @@ export class TaskQueue extends EventEmitter {
     );
 
     // 1. 上传任务携带的素材（上传也属于队列执行生命周期）
-    const uploaded: Record<string, string> = {};
+    const uploaded: Record<string, string> = { ...(task.uploaded ?? {}) };
     const imageInputs = spec.inputs.filter(i => i.kind === 'image' && !bypassNodeIds.has(i.nodeId));
     const videoInputs = spec.inputs.filter(i => i.kind === 'video' && !bypassNodeIds.has(i.nodeId));
     for (let i = 0; i < (task.imageUploads?.length ?? 0) && i < imageInputs.length; i++) {

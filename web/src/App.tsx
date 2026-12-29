@@ -46,6 +46,7 @@ import Composer, { type ComposerSubmitOpts } from './components/Composer';
 import ChatView from './components/ChatView';
 import DraftsView from './components/DraftsView';
 import AssetsView from './components/AssetsView';
+import CanvasView from './components/canvas/CanvasView';
 import SessionAssetsPanel from './components/SessionAssetsPanel';
 import { extractSessionAssets, findMentionedSessionAssets, type SessionAsset } from './sessionAssets';
 import './App.css';
@@ -1220,6 +1221,8 @@ export default function App() {
             <DraftsView />
           ) : activeNav === 'assets' ? (
             <AssetsView />
+          ) : activeNav === 'canvas' ? (
+            <CanvasView workflows={workflows} />
           ) : activeNav === 'generate' ? (
             isEmpty ? (
               <div className="generate-empty">

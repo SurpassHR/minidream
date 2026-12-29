@@ -1343,3 +1343,141 @@ export function openJobEvents(jobId: string, onEvent: (evt: JobEvent) => void): 
   es.onerror = () => es.close();
   return () => es.close();
 }
+
+/* ---------------- 画布持久化与真实生成 API ---------------- */
+
+export interface CanvasViewportData {
+  x: number;
+  y: number;
+  scale: number;
+}
+
+export interface CanvasDocument {
+  id: string;
+  title: string;
+  version: 1;
+  nodes: unknown[];
+  edges: unknown[];
+  viewport: CanvasViewportData;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface CanvasSummary {
+  id: string;
+  title: string;
+  nodeCount: number;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface CanvasGenerateMediaInput {
+  kind: 'image' | 'video';
+  draftId?: string;
+  url?: string;
+  dataUrl?: string;
+  filename?: string;
+}
+
+export interface CanvasGeneratePayload {
+  providerId?: string;
+  workflowId: string;
+  prompt?: string;
+  textInputs?: Record<string, string>;
+  params?: Record<string, unknown>;
+  ratio?: string;
+  mediaInputs?: Record<string, CanvasGenerateMediaInput>;
+}
+
+export async function fetchCanvases(): Promise<{ canvases: CanvasSummary[] }> {
+  return http('/api/canvases');
+}
+
+export async function fetchCanvas(id: string): Promise<{ canvas: CanvasDocument } | null> {
+  const res = await fetch(`/api/canvases/${encodeURIComponent(id)}`);
+  if (res.status === 404) return null;
+  if (!res.ok) {
+    throw new Error(`HTTP ${res.status}: ${res.statusText}`);
+  }
+  return res.json() as Promise<{ canvas: CanvasDocument }>;
+}
+
+export async function saveCanvas(
+  id: string,
+  payload: {
+    title?: string;
+    nodes: unknown[];
+    edges: unknown[];
+    viewport: CanvasViewportData;
+  },
+): Promise<{ ok: boolean; canvas: CanvasDocument }> {
+  return http(`/api/canvases/${encodeURIComponent(id)}`, {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+}
+
+export async function deleteCanvas(id: string): Promise<{ ok: boolean }> {
+  return http(`/api/canvases/${encodeURIComponent(id)}`, {
+    method: 'DELETE',
+  });
+}
+
+export interface CanvasPromptOptimizePayload {
+  providerId?: string;
+  workflowId?: string;
+  inputId?: string;
+  prompt: string;
+  fieldLabel?: string;
+  references?: Array<{ title: string; kind: 'image' | 'video'; slotLabel?: string }>;
+}
+
+export async function optimizeCanvasPrompt(
+  payload: CanvasPromptOptimizePayload,
+): Promise<{ ok: boolean; prompt: string }> {
+  return http('/api/canvas/optimize-prompt', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+}
+
+export async function submitCanvasGeneration(
+  payload: CanvasGeneratePayload,
+): Promise<{ ok: boolean; task: TaskItem }> {
+  return http('/api/canvas/generate', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+}
+
+/** 订阅单个统一任务的独立 SSE 事件流 */
+export function openTaskEvents(
+  taskId: string,
+  onEvent: (type: 'snapshot' | 'updated' | 'completed' | 'failed' | 'canceled', task: TaskItem) => void,
+  onError?: () => void,
+): () => void {
+  const es = new EventSource(`/api/tasks/${encodeURIComponent(taskId)}/events`);
+  const bind = (eventName: string, type: 'snapshot' | 'updated' | 'completed' | 'failed' | 'canceled') => {
+    es.addEventListener(eventName, event => {
+      try {
+        const data = JSON.parse((event as MessageEvent).data) as TaskItem;
+        onEvent(type, data);
+      } catch {
+        /* ignore malformed payload */
+      }
+    });
+  };
+  bind('task:snapshot', 'snapshot');
+  bind('task:updated', 'updated');
+  bind('task:completed', 'completed');
+  bind('task:failed', 'failed');
+  bind('task:canceled', 'canceled');
+  es.onerror = () => {
+    onError?.();
+    es.close();
+  };
+  return () => es.close();
+}

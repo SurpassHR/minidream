@@ -596,6 +596,161 @@ export async function runPluginSkillCreator(
   throw new Error('plugin-creator 未返回有效 SKILL.md 内容');
 }
 
+export interface CanvasPromptOptimizeOptions {
+  prompt: string;
+  inputId?: string;
+  fieldLabel?: string;
+  workflowName?: string;
+  workflowDescription?: string;
+  skillPath?: string;
+  skillContent?: string;
+  references?: Array<{ title: string; kind: 'image' | 'video'; slotLabel?: string }>;
+  model?: string;
+  timeoutMs?: number;
+}
+
+const CANVAS_PROMPT_OPTIMIZER_SYSTEM_PROMPT = [
+  '你是 ComfyUI 工作流节点的提示词优化助手。',
+  '请严格遵循已加载的工作流 Skill 中的提示词规范（语言、结构、标签风格、镜头/光影/主体描述要求；若是负向提示词字段，则按负向规则优化）。',
+  '保留用户的核心主体与创作意图，补足具体且高质量的视觉与画面细节。',
+  '只输出优化后的最终提示词正文，不要输出 Markdown 代码块、引号、前缀说明或任何解释。',
+].join('\n');
+
+function sanitizeOptimizedPrompt(raw: string): string {
+  let text = raw.trim();
+  const fenced = /^```(?:[\w-]+)?\s*\n([\s\S]*?)\n```$/m.exec(text);
+  if (fenced?.[1]) {
+    text = fenced[1].trim();
+  }
+  if (
+    (text.startsWith('"') && text.endsWith('"')) ||
+    (text.startsWith('“') && text.endsWith('”'))
+  ) {
+    text = text.slice(1, -1).trim();
+  }
+  return text;
+}
+
+/**
+ * 使用指定工作流的 Skill 优化单条提示词（无工具、无会话的轻量 pi 调用）。
+ */
+export async function runCanvasPromptOptimizer(
+  opts: CanvasPromptOptimizeOptions,
+): Promise<string> {
+  const timeoutMs = opts.timeoutMs ?? 60_000;
+  const args: string[] = ['--mode', 'json', '--no-tools', '--no-session', '--thinking', 'off'];
+  appendSkillIsolationArgs(args, false);
+  args.push('--no-context-files');
+  if (opts.model?.trim()) {
+    args.push('--model', opts.model.trim());
+  }
+  const resolvedSkill =
+    opts.skillContent?.trim() ||
+    (opts.skillPath && fs.existsSync(opts.skillPath) ? fs.readFileSync(opts.skillPath, 'utf8').trim() : '');
+  const systemPrompt = resolvedSkill
+    ? `${CANVAS_PROMPT_OPTIMIZER_SYSTEM_PROMPT}\n\n## 当前工作流 Skill 规范（必须严格遵守）\n\n${resolvedSkill}`
+    : CANVAS_PROMPT_OPTIMIZER_SYSTEM_PROMPT;
+  args.push('--append-system-prompt', systemPrompt);
+
+  const lines: string[] = [];
+  if (opts.workflowName) lines.push(`目标工作流：${opts.workflowName}`);
+  if (opts.workflowDescription) lines.push(`工作流说明：${opts.workflowDescription}`);
+  if (opts.inputId) lines.push(`目标字段 ID：${opts.inputId}`);
+  if (opts.fieldLabel) lines.push(`目标字段：${opts.fieldLabel}`);
+  if (opts.references && opts.references.length > 0) {
+    const refText = opts.references
+      .map(ref => `${ref.slotLabel ? `[${ref.slotLabel}] ` : ''}${ref.kind === 'video' ? '视频' : '图片'}「${ref.title}」`)
+      .join('、');
+    lines.push(`已连接参考素材：${refText}`);
+  }
+  lines.push('', '原始提示词：', opts.prompt.trim());
+  const input = lines.join('\n');
+
+  return new Promise((resolve, reject) => {
+    let child: ChildProcess;
+    try {
+      child = spawn('pi', args, { stdio: ['pipe', 'pipe', 'pipe'] });
+    } catch (err) {
+      reject(err instanceof Error ? err : new Error(String(err)));
+      return;
+    }
+    let text = '';
+    let stderr = '';
+    let settled = false;
+    let timer: NodeJS.Timeout | null = null;
+    const finish = (error?: Error) => {
+      if (settled) return;
+      settled = true;
+      if (timer) clearTimeout(timer);
+      if (error) {
+        reject(error);
+        return;
+      }
+      const cleaned = sanitizeOptimizedPrompt(text);
+      if (!cleaned) {
+        reject(new Error(stderr.trim() || '提示词优化未返回有效内容'));
+        return;
+      }
+      resolve(cleaned);
+    };
+
+    timer = setTimeout(() => {
+      child.kill('SIGTERM');
+      setTimeout(() => {
+        if (child.exitCode === null) child.kill('SIGKILL');
+      }, 3000).unref();
+      finish(new Error('提示词优化超时'));
+    }, timeoutMs);
+
+    const rl = createInterface({ input: child.stdout!, crlfDelay: Infinity });
+    rl.on('line', line => {
+      const trimmed = line.trim();
+      if (!trimmed) return;
+      let json: Record<string, any>;
+      try {
+        json = JSON.parse(trimmed);
+      } catch {
+        return;
+      }
+      if (json.type === 'agent_end') {
+        child.kill('SIGTERM');
+        finish();
+        return;
+      }
+      if (json.type === 'message_update') {
+        const ame = json.assistantMessageEvent as { type?: string; delta?: string } | undefined;
+        if (ame?.type === 'text_delta' && typeof ame.delta === 'string') {
+          text += ame.delta;
+        }
+        return;
+      }
+      if (json.type === 'message') {
+        const message = (json.message && typeof json.message === 'object' ? json.message : json) as { content?: unknown };
+        const content = message.content;
+        if (Array.isArray(content)) {
+          for (const block of content) {
+            if (block && typeof block === 'object' && (block as { type?: string }).type === 'text' && typeof (block as { text?: string }).text === 'string') {
+              text += (block as { text: string }).text;
+            }
+          }
+        } else if (typeof content === 'string') {
+          text += content;
+        }
+        return;
+      }
+      if (json.type === 'error') {
+        finish(new Error(String(json.error ?? json.message ?? 'Agent 错误')));
+      }
+    });
+
+    child.stderr?.on('data', (chunk: Buffer | string) => { stderr += chunk.toString(); });
+    child.once('error', (err: Error) => finish(err));
+    child.once('close', () => finish());
+    child.stdin?.write(input);
+    child.stdin?.end();
+  });
+}
+
 export interface PluginSkillChatMessage {
   role: 'user' | 'assistant';
   content: string;

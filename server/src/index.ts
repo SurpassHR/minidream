@@ -1,6 +1,6 @@
 import express from 'express';
 import path from 'node:path';
-import { createReadStream, existsSync } from 'node:fs';
+import { createReadStream, existsSync, readFileSync } from 'node:fs';
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { generateData, mockReply } from './mock.js';
@@ -8,6 +8,7 @@ import {
   COMFYUI_BASE_URL,
   DEFAULT_COMFYUI_BASE_URL,
   checkHealth,
+  downloadOutput,
   getObjectInfo,
   getQueue,
   setComfyBaseUrl,
@@ -35,6 +36,7 @@ import {
 import { cancelJob, subscribeJob, getJob, jobSnapshot } from './jobs.js';
 import { ActivityRegistry } from './activity.js';
 import { DraftStore, inferMimeType } from './drafts.js';
+import { CanvasStore } from './canvas-store.js';
 import { TaskQueue } from './tasks/queue.js';
 import type { TaskItem } from './tasks/types.js';
 import { createDirectorMCPServer, type McpServerInstance, type WorkflowRoute } from './mcp/server.js';
@@ -62,9 +64,9 @@ import {
   type ProviderRecord,
 } from './providers.js';
 import { migratePluginLayout } from './provider-migration.js';
-import { ensurePluginSkills, DEFAULT_PLUGIN_RESPONSE_POLICY, filterPluginGenerationArgs, pluginResponseAllows, readPluginResponsePolicy, PLUGIN_SKILLS_DIR, type PluginResponsePolicy } from './workflow-skill.js';
+import { ensurePluginSkills, DEFAULT_PLUGIN_RESPONSE_POLICY, filterPluginGenerationArgs, generatePluginSkill, pluginResponseAllows, readPluginResponsePolicy, readPluginSkill, PLUGIN_SKILLS_DIR, type PluginResponsePolicy } from './workflow-skill.js';
 import { readPluginResponseProtocol, renderResponseBlocks, responseProtocolAllowsPrompt, syncPluginResponseProtocol, validatePluginResponseProtocol, type PluginResponseContext, type PluginResponseProtocol, type RenderedResponseBlock, type ResponseTiming } from './workflow-response.js';
-import { listAgentModels, runAgentStream, buildAgentInput, generateConversationTitle, toolCallFingerprint, runPluginSkillChat, runPluginSkillCreator, runPluginCreatorSuggestions, type AgentStreamEvent } from './agent/bridge.js';
+import { listAgentModels, runAgentStream, buildAgentInput, generateConversationTitle, toolCallFingerprint, runCanvasPromptOptimizer, runPluginSkillChat, runPluginSkillCreator, runPluginCreatorSuggestions, type AgentStreamEvent } from './agent/bridge.js';
 import { serializeAnalysisForLlm } from './plugin-creator.js';
 import {
   SessionError,
@@ -149,6 +151,7 @@ export const draftStore = new DraftStore({
   indexFile: DRAFTS_INDEX_FILE,
   outputDir: initialSettings.storage.outputDir,
 });
+export const canvasStore = new CanvasStore(path.join(DATA_ROOT, 'canvases'));
 export const taskQueue = new TaskQueue({
   dataFile: TASKS_FILE,
   settingsFile: SETTINGS_FILE,
@@ -1101,6 +1104,252 @@ app.get('/api/tasks/:id/events', (req, res) => {
   });
 });
 
+
+/* ---------------- 画布持久化与真实生成 API (/api/canvases, /api/canvas/generate) ---------------- */
+
+function canvasMediaExt(mime: string, kind: 'image' | 'video'): string {
+  const normalized = mime.toLowerCase().split(';', 1)[0] ?? '';
+  if (normalized === 'video/webm') return 'webm';
+  if (normalized === 'video/quicktime') return 'mov';
+  if (normalized === 'video/mp4' || kind === 'video') return 'mp4';
+  return extensionForMime(normalized);
+}
+
+app.get('/api/canvases', (_req, res) => {
+  res.json({ canvases: canvasStore.list() });
+});
+
+app.get('/api/canvases/:id', (req, res) => {
+  try {
+    const canvas = canvasStore.get(req.params.id);
+    if (!canvas) {
+      res.status(404).json({ error: 'Canvas not found' });
+      return;
+    }
+    res.json({ canvas });
+  } catch (error) {
+    res.status(400).json({ error: (error as Error).message });
+  }
+});
+
+app.put('/api/canvases/:id', (req, res) => {
+  const body = req.body as Record<string, unknown> | undefined;
+  const nodes = body?.nodes;
+  const edges = body?.edges;
+  const viewport = body?.viewport as { x?: unknown; y?: unknown; scale?: unknown } | undefined;
+  if (
+    !Array.isArray(nodes) ||
+    !Array.isArray(edges) ||
+    !viewport ||
+    typeof viewport.x !== 'number' ||
+    typeof viewport.y !== 'number' ||
+    typeof viewport.scale !== 'number'
+  ) {
+    res.status(400).json({ error: 'Invalid canvas payload: nodes, edges, and viewport are required' });
+    return;
+  }
+  try {
+    const canvas = canvasStore.save(req.params.id, {
+      title: typeof body?.title === 'string' ? body.title : undefined,
+      nodes,
+      edges,
+      viewport: { x: viewport.x, y: viewport.y, scale: viewport.scale },
+    });
+    res.json({ ok: true, canvas });
+  } catch (error) {
+    res.status(400).json({ error: (error as Error).message });
+  }
+});
+
+app.delete('/api/canvases/:id', (req, res) => {
+  try {
+    const removed = canvasStore.remove(req.params.id);
+    if (!removed) {
+      res.status(404).json({ error: 'Canvas not found' });
+      return;
+    }
+    res.json({ ok: true });
+  } catch (error) {
+    res.status(400).json({ error: (error as Error).message });
+  }
+});
+
+app.post('/api/canvas/optimize-prompt', async (req, res) => {
+  const body = (req.body ?? {}) as Record<string, unknown>;
+  const rawPrompt = typeof body.prompt === 'string' ? body.prompt.trim() : '';
+  if (!rawPrompt) {
+    res.status(400).json({ error: 'prompt is required' });
+    return;
+  }
+
+  const requestedProvider = typeof body.providerId === 'string' && body.providerId.trim()
+    ? body.providerId.trim()
+    : DEFAULT_PROVIDER_ID;
+  const rawWorkflowId = typeof body.workflowId === 'string' ? body.workflowId.trim() : '';
+  const ref = rawWorkflowId ? parseModelRef(rawWorkflowId) : null;
+  const providerId = ref?.providerId ?? requestedProvider;
+  const modelId = ref?.modelId ?? rawWorkflowId;
+  const inputId = typeof body.inputId === 'string' && body.inputId.trim() ? body.inputId.trim() : undefined;
+  const fieldLabel = typeof body.fieldLabel === 'string' && body.fieldLabel.trim() ? body.fieldLabel.trim() : undefined;
+  const references = Array.isArray(body.references)
+    ? body.references
+        .filter((item): item is { title: string; kind: 'image' | 'video'; slotLabel?: string } =>
+          Boolean(item && typeof item === 'object' && typeof (item as { title?: unknown }).title === 'string'),
+        )
+        .map(item => ({
+          title: item.title,
+          kind: item.kind === 'video' ? ('video' as const) : ('image' as const),
+          slotLabel: typeof item.slotLabel === 'string' ? item.slotLabel : undefined,
+        }))
+    : undefined;
+
+  let skillPath: string | undefined;
+  let skillContent: string | undefined;
+  let workflowName: string | undefined;
+  let workflowDescription: string | undefined;
+
+  if (modelId) {
+    const skillsDir = providerSkillsDir(providerId);
+    const candidatePath = path.join(skillsDir, modelId, 'SKILL.md');
+    if (existsSync(candidatePath)) {
+      skillPath = candidatePath;
+    }
+    skillContent = readPluginSkill(modelId, skillsDir) ?? undefined;
+    try {
+      const specs = await buildSpecsCached(providerId);
+      const matched = specs.find(spec => spec.id === modelId);
+      if (matched) {
+        workflowName = matched.name;
+        workflowDescription = matched.description;
+        if (!skillContent) {
+          skillContent = generatePluginSkill(matched);
+        }
+      }
+    } catch {
+      /* ComfyUI offline: proceed with disk skill if present */
+    }
+  }
+
+  console.log(`[canvas:optimize-prompt] provider=${providerId} model=${modelId || '-'} inputId=${inputId ?? '-'} skillChars=${skillContent?.length ?? 0}`);
+  const agentModel = readSettings(SETTINGS_FILE).agent?.model;
+  try {
+    const optimized = await runCanvasPromptOptimizer({
+      prompt: rawPrompt,
+      inputId,
+      fieldLabel,
+      workflowName,
+      workflowDescription,
+      skillPath,
+      skillContent,
+      references,
+      model: agentModel,
+    });
+    res.json({ ok: true, prompt: optimized });
+  } catch (error) {
+    res.status(502).json({ error: (error as Error).message });
+  }
+});
+
+app.post('/api/canvas/generate', async (req, res) => {
+  const body = (req.body ?? {}) as Record<string, unknown>;
+  const workflowId = typeof body.workflowId === 'string' ? body.workflowId.trim() : '';
+  if (!workflowId) {
+    res.status(400).json({ error: 'workflowId is required' });
+    return;
+  }
+
+  const providerId = typeof body.providerId === 'string' && body.providerId.trim()
+    ? body.providerId.trim()
+    : DEFAULT_PROVIDER_ID;
+  const baseUrl = providerBaseUrl(providerId);
+  if (!baseUrl) {
+    res.status(404).json({ error: `Provider not found: ${providerId}` });
+    return;
+  }
+
+  const inputValues: Record<string, unknown> = {};
+  if (body.textInputs && typeof body.textInputs === 'object' && !Array.isArray(body.textInputs)) {
+    for (const [key, value] of Object.entries(body.textInputs as Record<string, unknown>)) {
+      if (typeof value === 'string') inputValues[key] = value;
+    }
+  }
+
+  const uploaded: Record<string, string> = {};
+  const mediaInputs = body.mediaInputs && typeof body.mediaInputs === 'object' && !Array.isArray(body.mediaInputs)
+    ? (body.mediaInputs as Record<string, { kind?: string; draftId?: string; url?: string; dataUrl?: string; filename?: string }>)
+    : {};
+
+  try {
+    for (const [inputId, media] of Object.entries(mediaInputs)) {
+      if (!media || typeof media !== 'object') continue;
+      const kind: 'image' | 'video' = media.kind === 'video' ? 'video' : 'image';
+      const draftMatch = typeof media.url === 'string' ? /^\/api\/drafts\/([\w-]+)\/file$/.exec(media.url) : null;
+      const draftId = (typeof media.draftId === 'string' && media.draftId.trim()) ? media.draftId.trim() : draftMatch?.[1];
+
+      if (draftId) {
+        const filePath = draftStore.filePath(draftId);
+        if (!filePath || !existsSync(filePath)) {
+          res.status(400).json({ error: `Draft file not found: ${draftId}` });
+          return;
+        }
+        const buf = readFileSync(filePath);
+        const safeName = (typeof media.filename === 'string' && media.filename.trim())
+          ? media.filename.trim()
+          : `canvas-${Date.now()}.${kind === 'video' ? 'mp4' : 'png'}`;
+        const up = await uploadFile(kind, safeName, buf, baseUrl);
+        uploaded[inputId] = up.subfolder ? `${up.subfolder}/${up.name}` : up.name;
+        continue;
+      }
+
+      if (typeof media.dataUrl === 'string' && media.dataUrl.trim()) {
+        const parsed = parseDataUrl(media.dataUrl);
+        if (!parsed) {
+          res.status(400).json({ error: `Invalid media dataUrl for input: ${inputId}` });
+          return;
+        }
+        const ext = canvasMediaExt(parsed.mime, kind);
+        const safeName = (typeof media.filename === 'string' && media.filename.trim() && media.filename.includes('.'))
+          ? media.filename.trim()
+          : `canvas-${Date.now()}.${ext}`;
+        const up = await uploadFile(kind, safeName, parsed.data, baseUrl);
+        uploaded[inputId] = up.subfolder ? `${up.subfolder}/${up.name}` : up.name;
+        continue;
+      }
+
+      if (typeof media.url === 'string' && media.url.startsWith('/api/comfyui/view?')) {
+        const parsedUrl = new URL(media.url, 'http://localhost');
+        const filename = parsedUrl.searchParams.get('filename') ?? '';
+        const subfolder = parsedUrl.searchParams.get('subfolder') ?? '';
+        const type = parsedUrl.searchParams.get('type') ?? 'output';
+        if (!filename) continue;
+        if (type === 'input') {
+          uploaded[inputId] = subfolder ? `${subfolder}/${filename}` : filename;
+        } else {
+          const downloaded = await downloadOutput(filename, subfolder, type, baseUrl);
+          const up = await uploadFile(kind, filename, downloaded.data, baseUrl);
+          uploaded[inputId] = up.subfolder ? `${up.subfolder}/${up.name}` : up.name;
+        }
+      }
+    }
+
+    const params = body.params && typeof body.params === 'object' && !Array.isArray(body.params)
+      ? (body.params as Record<string, unknown>)
+      : undefined;
+
+    const task = taskQueue.submit({
+      workflowId,
+      providerId,
+      prompt: typeof body.prompt === 'string' ? body.prompt : '',
+      params,
+      inputValues,
+      uploaded,
+      ratio: typeof body.ratio === 'string' ? body.ratio : undefined,
+    });
+    res.json({ ok: true, task });
+  } catch (error) {
+    res.status(502).json({ error: (error as Error).message });
+  }
+});
 
 /* ---------------- 生成对话（对接 ComfyUI 的 /api/chat） ---------------- */
 

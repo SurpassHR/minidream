@@ -1,0 +1,937 @@
+import { memo, useEffect, useMemo, useRef, useState } from 'react';
+import { useTranslation } from 'react-i18next';
+import type { ProviderRecord, WorkflowParam, WorkflowSpec } from '../../api';
+import Button from '../Button';
+import { VideoPreview } from '../VideoPreview';
+import type {
+  CanvasNode,
+  GeneratorCanvasNode,
+  ResizeCorner,
+  TextNoteTone,
+} from './canvasTypes';
+import { extractWorkflowSchema } from './canvasWorkflowSchema';
+
+const FALLBACK_MODELS = [
+  { id: 'demo-flux', name: 'Flux Demo (Mock)' },
+  { id: 'demo-sdxl', name: 'SDXL Demo (Mock)' },
+  { id: 'demo-video', name: 'Video Demo (Mock)' },
+];
+
+const RATIO_OPTIONS = ['1:1', '16:9', '9:16', '4:3', '3:4'];
+const NOTE_TONES: TextNoteTone[] = ['neutral', 'blue', 'amber', 'green'];
+const RESIZE_CORNERS: ResizeCorner[] = ['nw', 'ne', 'sw', 'se'];
+
+export interface ConnectedReferenceItem {
+  edgeId: string;
+  targetInputId?: string;
+  node: CanvasNode;
+}
+
+interface CanvasNodeCardProps {
+  node: CanvasNode;
+  selected: boolean;
+  showResizeHandles: boolean;
+  isConnectionTarget: boolean;
+  isConnectionSource: boolean;
+  hoveredInputId?: string | null;
+  references: ConnectedReferenceItem[];
+  providers: ProviderRecord[];
+  workflowSpec?: WorkflowSpec;
+  providerWorkflows: WorkflowSpec[];
+  loadingWorkflows?: boolean;
+  optimizingInputIds?: string[];
+  onNodePointerDown: (e: React.PointerEvent<HTMLElement>, nodeId: string) => void;
+  onStartResize: (e: React.PointerEvent<HTMLButtonElement>, nodeId: string, corner: ResizeCorner) => void;
+  onStartConnect: (e: React.PointerEvent<HTMLButtonElement>, nodeId: string) => void;
+  onCompleteConnectSlot: (e: React.PointerEvent<HTMLElement>, targetId: string, inputId?: string) => void;
+  onHoverConnectSlot: (targetId: string | null, inputId: string | null) => void;
+  onChangeProvider: (nodeId: string, providerId: string) => void;
+  onChangeWorkflow: (nodeId: string, workflowId: string) => void;
+  onOptimizePrompt: (nodeId: string, inputId: string, currentText: string, fieldLabel?: string, isPrimary?: boolean) => void;
+  onCopyPrompt?: () => void;
+  onNodeAutoHeight?: (nodeId: string, height: number) => void;
+  onNodeContextMenu?: (e: React.MouseEvent<HTMLElement>, nodeId: string) => void;
+  onUpdateNode: (nodeId: string, patch: Partial<CanvasNode>, recordHistory?: boolean) => void;
+  onPreview: (node: CanvasNode) => void;
+  onUnlinkEdge: (edgeId: string) => void;
+  onGenerate: (nodeId: string) => void;
+  onCancelGenerate: (nodeId: string) => void;
+  onMediaNaturalSize: (nodeId: string, width: number, height: number) => void;
+}
+
+function formatParamSummary(params: WorkflowParam[], values: Record<string, unknown>): string {
+  const parts: string[] = [];
+  for (const p of params) {
+    const val = values[p.id] ?? p.default;
+    if (val === undefined || val === null || val === '') continue;
+    if (Array.isArray(val)) {
+      if (val.length > 0) parts.push(`${p.label}:${val.length}`);
+    } else if (typeof val === 'boolean') {
+      if (val) parts.push(p.label);
+    } else {
+      const text = String(val);
+      parts.push(text.length > 10 ? `${text.slice(0, 10)}…` : text);
+    }
+    if (parts.length >= 2) break;
+  }
+  return parts.join(' · ');
+}
+
+function asStringArray(value: unknown): string[] {
+  if (!Array.isArray(value)) return [];
+  return value.flatMap(item => {
+    if (typeof item === 'string') return [item];
+    if (item && typeof item === 'object' && typeof (item as { name?: unknown }).name === 'string') {
+      return [(item as { name: string }).name];
+    }
+    return [];
+  });
+}
+
+function CanvasNodeCard({
+  node,
+  selected,
+  showResizeHandles,
+  isConnectionTarget,
+  isConnectionSource,
+  hoveredInputId,
+  references,
+  providers,
+  workflowSpec,
+  providerWorkflows,
+  loadingWorkflows,
+  optimizingInputIds,
+  onNodePointerDown,
+  onStartResize,
+  onStartConnect,
+  onCompleteConnectSlot,
+  onHoverConnectSlot,
+  onChangeProvider,
+  onChangeWorkflow,
+  onOptimizePrompt,
+  onCopyPrompt,
+  onNodeAutoHeight,
+  onNodeContextMenu,
+  onUpdateNode,
+  onPreview,
+  onUnlinkEdge,
+  onGenerate,
+  onCancelGenerate,
+  onMediaNaturalSize,
+}: CanvasNodeCardProps) {
+  const { t } = useTranslation();
+  const articleRef = useRef<HTMLElement>(null);
+
+  useEffect(() => {
+    if (node.kind !== 'generator' || !onNodeAutoHeight) return;
+    const el = articleRef.current;
+    if (!el) return;
+    const report = () => {
+      const measured = Math.ceil(el.offsetHeight);
+      if (measured > 0 && Math.abs(measured - node.height) > 1) {
+        onNodeAutoHeight(node.id, measured);
+      }
+    };
+    report();
+    const ro = new ResizeObserver(report);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [node.kind, node.id, node.height, onNodeAutoHeight]);
+
+  const hasOutputPort = node.kind === 'image' || node.kind === 'video' || node.kind === 'generator';
+
+  const renderKindIcon = () => {
+    switch (node.kind) {
+      case 'image':
+        return (
+          <svg width="12" height="12" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+            <rect x="2" y="2.6" width="12" height="10.8" rx="2" stroke="currentColor" strokeWidth="1.4" />
+            <circle cx="5.6" cy="6.1" r="1.1" fill="currentColor" />
+            <path d="m3 11.4 2.8-2.8 2.1 2.1 2-2 3.1 2.7" stroke="currentColor" strokeWidth="1.3" strokeLinecap="round" strokeLinejoin="round" />
+          </svg>
+        );
+      case 'video':
+        return (
+          <svg width="12" height="12" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+            <rect x="1.8" y="3.2" width="9.2" height="9.6" rx="1.8" stroke="currentColor" strokeWidth="1.4" />
+            <path d="m11 6.5 3.2-1.8v6.6L11 9.5" stroke="currentColor" strokeWidth="1.35" strokeLinejoin="round" />
+          </svg>
+        );
+      case 'text':
+        return (
+          <svg width="12" height="12" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+            <path d="M3 3.5h10M8 3.5v9M5.8 12.5h4.4" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" />
+          </svg>
+        );
+      case 'generator':
+        return (
+          <svg width="12" height="12" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+            <path d="M8 1.8 9.6 6.4 14.2 8l-4.6 1.6L8 14.2 6.4 9.6 1.8 8l4.6-1.6L8 1.8Z" stroke="currentColor" strokeWidth="1.35" strokeLinejoin="round" />
+          </svg>
+        );
+    }
+  };
+
+  const renderBadge = () => {
+    if (node.kind === 'image' || node.kind === 'video') {
+      const w = node.naturalWidth ?? Math.round(node.width);
+      const h = node.naturalHeight ?? Math.round(node.height);
+      return `${w}×${h}`;
+    }
+    if (node.kind === 'generator') {
+      if (node.status === 'queued') return t('canvas.gen.statusQueued');
+      if (node.status === 'running') return `${Math.round(node.progress)}%`;
+      if (node.status === 'done') return t('canvas.gen.statusDone');
+      return t('canvas.gen.statusIdle');
+    }
+    return t('canvas.kind.text');
+  };
+
+  const isGenerating = node.kind === 'generator' && (node.status === 'queued' || node.status === 'running');
+
+  return (
+    <article
+      ref={articleRef}
+      data-canvas-node-id={node.id}
+      className={[
+        'canvas-node',
+        `is-${node.kind}`,
+        node.kind === 'text' ? `tone-${node.tone}` : '',
+        selected ? 'is-selected' : '',
+        isConnectionTarget ? 'is-connect-target' : '',
+        isConnectionSource ? 'is-connect-source' : '',
+      ].filter(Boolean).join(' ')}
+      style={{
+        left: node.x,
+        top: node.y,
+        width: node.width,
+        ...(node.kind === 'generator' ? {} : { height: node.height }),
+        zIndex: selected ? node.zIndex + 2000 : node.zIndex,
+      }}
+      onPointerDown={e => onNodePointerDown(e, node.id)}
+      onContextMenu={e => {
+        const target = e.target as HTMLElement | null;
+        if (target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.tagName === 'SELECT')) {
+          return;
+        }
+        e.preventDefault();
+        e.stopPropagation();
+        onNodeContextMenu?.(e, node.id);
+      }}
+      onPointerEnter={() => {
+        if (node.kind === 'generator') onHoverConnectSlot(node.id, null);
+      }}
+      onPointerLeave={() => {
+        if (node.kind === 'generator') onHoverConnectSlot(null, null);
+      }}
+      onPointerUp={e => {
+        if (node.kind === 'generator') onCompleteConnectSlot(e, node.id);
+      }}
+    >
+      <header className="canvas-node-head">
+        <span className="canvas-node-kind">
+          {renderKindIcon()}
+        </span>
+        <span className="canvas-node-title" title={node.title}>
+          {node.title}
+        </span>
+        {node.kind === 'text' && selected && (
+          <div className="canvas-note-tones" onPointerDown={e => { if (e.button !== 1) e.stopPropagation(); }}>
+            {NOTE_TONES.map(tone => (
+              <button
+                key={tone}
+                type="button"
+                className={`canvas-tone-dot tone-${tone}${node.tone === tone ? ' is-active' : ''}`}
+                aria-label={t(`canvas.note.tone.${tone}`)}
+                title={t(`canvas.note.tone.${tone}`)}
+                onClick={() => onUpdateNode(node.id, { tone }, true)}
+              />
+            ))}
+          </div>
+        )}
+        {(node.kind === 'image' || node.kind === 'video') && (
+          <button
+            type="button"
+            className="canvas-node-preview-btn"
+            title={t('canvas.media.openPreview')}
+            aria-label={t('canvas.media.openPreview')}
+            onPointerDown={e => { if (e.button !== 1) e.stopPropagation(); }}
+            onClick={e => {
+              e.stopPropagation();
+              onPreview(node);
+            }}
+          >
+            <svg width="12" height="12" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+              <path d="M9.5 2.5h4v4M6.5 13.5h-4v-4M13.5 2.5 9 7M2.5 13.5 7 9" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" />
+            </svg>
+          </button>
+        )}
+        <span className="canvas-node-badge">{renderBadge()}</span>
+      </header>
+
+      <div className="canvas-node-body">
+        {node.kind === 'image' && (
+          <div
+            className="canvas-media-frame"
+            onDoubleClick={e => {
+              e.stopPropagation();
+              onPreview(node);
+            }}
+            title={t('canvas.media.doubleClickPreview')}
+          >
+            <img
+              src={node.url}
+              alt={node.title}
+              draggable={false}
+              onLoad={e => {
+                const img = e.currentTarget;
+                if (img.naturalWidth > 0 && img.naturalHeight > 0 && !node.naturalWidth) {
+                  onMediaNaturalSize(node.id, img.naturalWidth, img.naturalHeight);
+                }
+              }}
+            />
+          </div>
+        )}
+
+        {node.kind === 'video' && (
+          <div
+            className="canvas-media-frame"
+            onDoubleClick={e => {
+              e.stopPropagation();
+              onPreview(node);
+            }}
+            title={t('canvas.media.doubleClickPreview')}
+          >
+            <VideoPreview
+              src={node.url}
+              className="canvas-video-el"
+              onMediaRatio={(w, h) => {
+                if (!node.naturalWidth) {
+                  onMediaNaturalSize(node.id, w, h);
+                }
+              }}
+            />
+          </div>
+        )}
+
+        {node.kind === 'text' && (
+          <textarea
+            className="canvas-note-textarea"
+            value={node.content}
+            placeholder={t('canvas.note.placeholder')}
+            onChange={e => onUpdateNode(node.id, { content: e.target.value }, false)}
+            onPointerDown={e => { if (e.button !== 1) e.stopPropagation(); }}
+            onWheel={e => e.stopPropagation()}
+            onKeyDown={e => e.stopPropagation()}
+          />
+        )}
+
+        {node.kind === 'generator' && (
+          <GeneratorNodeBody
+            node={node}
+            references={references}
+            providers={providers}
+            workflowSpec={workflowSpec}
+            providerWorkflows={providerWorkflows}
+            loadingWorkflows={loadingWorkflows}
+            hoveredInputId={isConnectionTarget ? hoveredInputId : null}
+            isGenerating={isGenerating}
+            optimizingInputIds={optimizingInputIds}
+            onChangeProvider={providerId => onChangeProvider(node.id, providerId)}
+            onChangeWorkflow={workflowId => onChangeWorkflow(node.id, workflowId)}
+            onHoverConnectSlot={inputId => onHoverConnectSlot(node.id, inputId)}
+            onCompleteConnectSlot={(e, inputId) => onCompleteConnectSlot(e, node.id, inputId)}
+            onOptimizePrompt={(inputId, text, fieldLabel, isPrimary) => onOptimizePrompt(node.id, inputId, text, fieldLabel, isPrimary)}
+            onCopyPrompt={onCopyPrompt}
+            onUpdate={patch => onUpdateNode(node.id, patch, false)}
+            onUnlinkEdge={onUnlinkEdge}
+            onGenerate={() => onGenerate(node.id)}
+            onCancelGenerate={() => onCancelGenerate(node.id)}
+          />
+        )}
+      </div>
+
+      {hasOutputPort && (
+        <button
+          type="button"
+          className="canvas-port canvas-port--output"
+          aria-label={t('canvas.port.outputAria')}
+          title={t('canvas.port.outputHint')}
+          onPointerDown={e => onStartConnect(e, node.id)}
+        />
+      )}
+
+      {showResizeHandles && RESIZE_CORNERS.map(corner => (
+        <button
+          key={corner}
+          type="button"
+          className={`canvas-resize-handle is-${corner}`}
+          aria-label={t('canvas.resizeAria')}
+          onPointerDown={e => onStartResize(e, node.id, corner)}
+        />
+      ))}
+    </article>
+  );
+}
+
+function GeneratorNodeBody({
+  node,
+  references,
+  providers,
+  workflowSpec,
+  providerWorkflows,
+  loadingWorkflows,
+  hoveredInputId,
+  isGenerating,
+  optimizingInputIds,
+  onChangeProvider,
+  onChangeWorkflow,
+  onHoverConnectSlot,
+  onCompleteConnectSlot,
+  onOptimizePrompt,
+  onCopyPrompt,
+  onUpdate,
+  onUnlinkEdge,
+  onGenerate,
+  onCancelGenerate,
+}: {
+  node: GeneratorCanvasNode;
+  references: ConnectedReferenceItem[];
+  providers: ProviderRecord[];
+  workflowSpec?: WorkflowSpec;
+  providerWorkflows: WorkflowSpec[];
+  loadingWorkflows?: boolean;
+  hoveredInputId?: string | null;
+  isGenerating: boolean;
+  optimizingInputIds?: string[];
+  onChangeProvider: (providerId: string) => void;
+  onChangeWorkflow: (workflowId: string) => void;
+  onHoverConnectSlot: (inputId: string | null) => void;
+  onCompleteConnectSlot: (e: React.PointerEvent<HTMLElement>, inputId: string) => void;
+  onOptimizePrompt: (inputId: string, text: string, fieldLabel?: string, isPrimary?: boolean) => void;
+  onCopyPrompt?: () => void;
+  onUpdate: (patch: Partial<GeneratorCanvasNode>) => void;
+  onUnlinkEdge: (edgeId: string) => void;
+  onGenerate: () => void;
+  onCancelGenerate: () => void;
+}) {
+  const { t } = useTranslation();
+  const schema = useMemo(() => extractWorkflowSchema(workflowSpec), [workflowSpec]);
+
+  const providerList = providers.length > 0
+    ? providers
+    : [{ id: 'default', name: t('canvas.gen.defaultProvider'), baseUrl: '' }];
+  const hasCurrentProvider = providerList.some(p => p.id === node.providerId);
+  const currentProviderOptions = hasCurrentProvider
+    ? providerList
+    : [{ id: node.providerId, name: node.providerId, baseUrl: '' }, ...providerList];
+  const currentProvider = currentProviderOptions.find(p => p.id === node.providerId);
+
+  const workflowOptions = providerWorkflows.length > 0
+    ? providerWorkflows.map(wf => {
+        const hasVideoOut = wf.outputs.some(o => !o.hidden && o.kind === 'video');
+        const prefix = hasVideoOut ? t('canvas.gen.videoPrefix') : t('canvas.gen.imagePrefix');
+        return { id: wf.id, name: `${prefix} ${wf.name}` };
+      })
+    : FALLBACK_MODELS;
+  const hasCurrentWorkflow = workflowOptions.some(w => w.id === node.workflowId);
+  const currentWorkflowOptions = hasCurrentWorkflow
+    ? workflowOptions
+    : [{ id: node.workflowId, name: node.workflowId }, ...workflowOptions];
+
+  const paramSummary = useMemo(
+    () => formatParamSummary(schema.params, node.paramValues),
+    [schema.params, node.paramValues],
+  );
+
+  const updateTextInput = (inputId: string, value: string, isPrimary: boolean) => {
+    const nextTextInputs = { ...node.textInputs, [inputId]: value };
+    onUpdate(isPrimary ? { textInputs: nextTextInputs, prompt: value } : { textInputs: nextTextInputs });
+  };
+
+  const updateParamValue = (paramId: string, value: unknown) => {
+    onUpdate({ paramValues: { ...node.paramValues, [paramId]: value } });
+  };
+
+  const toggleParamsExpanded = () => {
+    onUpdate({ paramsExpanded: !node.paramsExpanded });
+  };
+
+  return (
+    <div
+      className="canvas-gen-body"
+      onPointerDown={e => { if (e.button !== 1) e.stopPropagation(); }}
+      onWheel={e => e.stopPropagation()}
+      onKeyDown={e => e.stopPropagation()}
+    >
+      <div className="canvas-gen-provider-row">
+        <select
+          className="canvas-gen-select is-provider"
+          value={node.providerId}
+          aria-label={t('canvas.gen.providerAria')}
+          title={currentProvider?.baseUrl || currentProvider?.name || node.providerId}
+          onChange={e => onChangeProvider(e.target.value)}
+        >
+          {currentProviderOptions.map(provider => (
+            <option key={provider.id} value={provider.id} title={provider.baseUrl}>
+              {provider.name}
+            </option>
+          ))}
+        </select>
+        <select
+          className="canvas-gen-select is-workflow"
+          value={node.workflowId}
+          aria-label={t('canvas.gen.modelAria')}
+          disabled={loadingWorkflows}
+          onChange={e => onChangeWorkflow(e.target.value)}
+        >
+          {loadingWorkflows ? (
+            <option value={node.workflowId}>{t('canvas.gen.loadingWorkflows')}</option>
+          ) : (
+            currentWorkflowOptions.map(opt => (
+              <option key={opt.id} value={opt.id}>{opt.name}</option>
+            ))
+          )}
+        </select>
+      </div>
+
+      <div className="canvas-gen-slots">
+        {schema.mediaInputs.length === 0 ? (
+          <div className="canvas-gen-slots-empty">{t('canvas.gen.noMediaInputs')}</div>
+        ) : (
+          schema.mediaInputs.map((input, idx) => {
+            const matched =
+              references.find(ref => ref.targetInputId === input.id) ??
+              (idx === 0 ? references.find(ref => !ref.targetInputId) : undefined);
+            const isSlotHovered = hoveredInputId === input.id;
+            return (
+              <div
+                key={input.id}
+                className={`canvas-gen-slot-row${isSlotHovered ? ' is-active' : ''}${matched ? ' is-connected' : ''}`}
+                onPointerEnter={() => onHoverConnectSlot(input.id)}
+                onPointerLeave={() => onHoverConnectSlot(null)}
+                onPointerUp={e => onCompleteConnectSlot(e, input.id)}
+              >
+                <button
+                  type="button"
+                  className={`canvas-slot-port${isSlotHovered ? ' is-active' : ''}${matched ? ' is-linked' : ''}`}
+                  aria-label={t('canvas.port.inputAria')}
+                  title={`${input.label} (${input.kind})`}
+                  onPointerDown={e => { if (e.button !== 1) e.stopPropagation(); }}
+                  onPointerUp={e => onCompleteConnectSlot(e, input.id)}
+                />
+                <span className="canvas-gen-slot-label" title={input.description || input.label}>
+                  {input.label}
+                  {input.required && <em className="canvas-gen-slot-req">*</em>}
+                  <small className="canvas-gen-slot-kind">{input.kind === 'video' ? t('canvas.kind.video') : t('canvas.kind.image')}</small>
+                </span>
+                {matched ? (
+                  <span className="canvas-gen-ref-chip" title={matched.node.title}>
+                    {matched.node.kind === 'image' && (
+                      <img src={matched.node.url} alt={matched.node.title} draggable={false} />
+                    )}
+                    <span className="canvas-gen-ref-label">{matched.node.title}</span>
+                    <button
+                      type="button"
+                      className="canvas-gen-ref-remove"
+                      aria-label={t('canvas.gen.unlinkRef')}
+                      onClick={() => onUnlinkEdge(matched.edgeId)}
+                    >
+                      ×
+                    </button>
+                  </span>
+                ) : (
+                  <span className="canvas-gen-slot-hint">{t('canvas.gen.slotDropHint')}</span>
+                )}
+              </div>
+            );
+          })
+        )}
+      </div>
+
+      <div className="canvas-gen-scroll">
+        {schema.textInputs.length === 0 ? (
+          <PromptTextareaWithActions
+            inputId="prompt"
+            value={node.prompt}
+            placeholder={t('canvas.gen.promptPlaceholder')}
+            className="canvas-gen-prompt"
+            optimizing={Boolean(optimizingInputIds?.includes('prompt'))}
+            onChange={val => onUpdate({ prompt: val })}
+            onOptimize={() => onOptimizePrompt('prompt', node.prompt, 'Prompt', true)}
+            onCopy={onCopyPrompt}
+          />
+        ) : (
+          schema.textInputs.map((input, idx) => {
+            const isPrimary = idx === 0;
+            const value = node.textInputs[input.id] ?? (isPrimary ? node.prompt : (typeof input.defaultValue === 'string' ? input.defaultValue : ''));
+            return (
+              <div key={input.id} className={`canvas-gen-text-field${isPrimary ? ' is-primary' : ''}`}>
+                {schema.textInputs.length > 1 && (
+                  <label className="canvas-gen-text-label">
+                    {input.label}
+                    {input.required && <em className="canvas-gen-slot-req">*</em>}
+                  </label>
+                )}
+                <PromptTextareaWithActions
+                  inputId={input.id}
+                  value={value}
+                  placeholder={input.description || input.label || t('canvas.gen.promptPlaceholder')}
+                  className={`canvas-gen-prompt${isPrimary ? '' : ' is-secondary'}`}
+                  optimizing={Boolean(optimizingInputIds?.includes(input.id))}
+                  onChange={val => updateTextInput(input.id, val, isPrimary)}
+                  onOptimize={() => onOptimizePrompt(input.id, value, input.label, isPrimary)}
+                  onCopy={onCopyPrompt}
+                />
+              </div>
+            );
+          })
+        )}
+
+        {schema.isFallback ? (
+          <div className="canvas-gen-fallback-row">
+            <div className="canvas-gen-modes" role="tablist">
+              <button
+                type="button"
+                role="tab"
+                aria-selected={node.mode === 'image'}
+                className={`canvas-gen-mode-btn${node.mode === 'image' ? ' is-active' : ''}`}
+                onClick={() => onUpdate({ mode: 'image' })}
+              >
+                {t('canvas.kind.image')}
+              </button>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={node.mode === 'video'}
+                className={`canvas-gen-mode-btn${node.mode === 'video' ? ' is-active' : ''}`}
+                onClick={() => onUpdate({ mode: 'video' })}
+              >
+                {t('canvas.kind.video')}
+              </button>
+            </div>
+            <select
+              className="canvas-gen-select is-ratio"
+              value={node.ratio}
+              aria-label={t('canvas.gen.ratioAria')}
+              onChange={e => onUpdate({ ratio: e.target.value })}
+            >
+              {RATIO_OPTIONS.map(ratio => (
+                <option key={ratio} value={ratio}>{ratio}</option>
+              ))}
+            </select>
+            <span className="canvas-gen-demo-tag">{t('canvas.gen.demoTag')}</span>
+          </div>
+        ) : schema.params.length > 0 ? (
+          <div className="canvas-gen-params-section">
+            <button
+              type="button"
+              className="canvas-gen-params-toggle"
+              aria-expanded={Boolean(node.paramsExpanded)}
+              onClick={toggleParamsExpanded}
+            >
+              <span className="canvas-gen-params-title">
+                <span className={`canvas-gen-chevron${node.paramsExpanded ? ' is-open' : ''}`}>▸</span>
+                {t('canvas.gen.paramsTitle', { count: schema.params.length })}
+              </span>
+              {!node.paramsExpanded && paramSummary && (
+                <span className="canvas-gen-params-summary" title={paramSummary}>{paramSummary}</span>
+              )}
+              <span className={`canvas-gen-demo-tag${schema.isFallback ? '' : ' is-live'}`}>
+                {schema.isFallback ? t('canvas.gen.demoTag') : t('canvas.gen.comfyTag')}
+              </span>
+            </button>
+
+            {node.paramsExpanded && (
+              <div className="canvas-gen-params-list">
+                {schema.params.map(param => (
+                  <GeneratorParamRow
+                    key={param.id}
+                    param={param}
+                    value={node.paramValues[param.id] !== undefined ? node.paramValues[param.id] : param.default}
+                    onChange={val => updateParamValue(param.id, val)}
+                  />
+                ))}
+              </div>
+            )}
+          </div>
+        ) : (
+          <div className="canvas-gen-meta-row">
+            <span className="canvas-gen-refs-empty">{t('canvas.gen.noParams')}</span>
+            <span className={`canvas-gen-demo-tag${schema.isFallback ? '' : ' is-live'}`}>
+              {schema.isFallback ? t('canvas.gen.demoTag') : t('canvas.gen.comfyTag')}
+            </span>
+          </div>
+        )}
+      </div>
+
+      {node.error && !isGenerating && (
+        <div className="canvas-gen-error" role="alert" title={node.error}>
+          {node.error}
+        </div>
+      )}
+
+      {isGenerating && (
+        <div className="canvas-gen-progress" aria-label={t('canvas.gen.generating')}>
+          <div className="canvas-gen-progress-fill" style={{ width: `${Math.max(4, Math.min(100, node.progress))}%` }} />
+        </div>
+      )}
+
+      <div className="canvas-gen-footer">
+        {isGenerating ? (
+          <Button
+            type="button"
+            variant="raised"
+            size="sm"
+            block
+            onClick={onCancelGenerate}
+          >
+            {t('canvas.gen.cancel')}
+          </Button>
+        ) : (
+          <Button
+            type="button"
+            variant="primary"
+            size="sm"
+            block
+            onClick={onGenerate}
+          >
+            {schema.isFallback ? t('canvas.gen.runMock') : t('canvas.gen.run')}
+          </Button>
+        )}
+      </div>
+    </div>
+  );
+}
+
+function PromptTextareaWithActions({
+  value,
+  placeholder,
+  className,
+  optimizing,
+  onChange,
+  onOptimize,
+  onCopy,
+}: {
+  inputId: string;
+  value: string;
+  placeholder: string;
+  className: string;
+  optimizing: boolean;
+  onChange: (value: string) => void;
+  onOptimize: () => void;
+  onCopy?: () => void;
+}) {
+  const { t } = useTranslation();
+  const [copied, setCopied] = useState(false);
+  const timerRef = useRef<number | null>(null);
+
+  useEffect(() => () => {
+    if (timerRef.current) window.clearTimeout(timerRef.current);
+  }, []);
+
+  const handleCopy = async () => {
+    if (!value.trim()) return;
+    try {
+      await navigator.clipboard.writeText(value);
+      setCopied(true);
+      onCopy?.();
+      if (timerRef.current) window.clearTimeout(timerRef.current);
+      timerRef.current = window.setTimeout(() => setCopied(false), 1500);
+    } catch {
+      /* ignore clipboard permission failure */
+    }
+  };
+
+  return (
+    <div className="canvas-gen-prompt-wrap">
+      <textarea
+        className={className}
+        value={value}
+        placeholder={placeholder}
+        onChange={e => onChange(e.target.value)}
+      />
+      <div className="canvas-gen-prompt-actions" onPointerDown={e => { if (e.button !== 1) e.stopPropagation(); }}>
+        <button
+          type="button"
+          className={`canvas-gen-prompt-btn is-optimize${optimizing ? ' is-loading' : ''}`}
+          disabled={optimizing || !value.trim()}
+          title={optimizing ? t('canvas.gen.optimizingPrompt') : t('canvas.gen.optimizePrompt')}
+          aria-label={optimizing ? t('canvas.gen.optimizingPrompt') : t('canvas.gen.optimizePrompt')}
+          onClick={onOptimize}
+        >
+          {optimizing ? (
+            <svg width="13" height="13" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+              <circle cx="8" cy="8" r="5.5" stroke="currentColor" strokeOpacity="0.28" strokeWidth="1.5" />
+              <path d="M8 2.5a5.5 5.5 0 0 1 5.5 5.5" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" />
+            </svg>
+          ) : (
+            <svg width="13" height="13" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+              <path d="M8 1.8 9.35 5.65 13.2 7l-3.85 1.35L8 12.2 6.65 8.35 2.8 7l3.85-1.35L8 1.8ZM12.8 10.6l.55 1.55 1.55.55-1.55.55-.55 1.55-.55-1.55-1.55-.55 1.55-.55.55-1.55Z" stroke="currentColor" strokeWidth="1.25" strokeLinejoin="round" />
+            </svg>
+          )}
+        </button>
+        <button
+          type="button"
+          className={`canvas-gen-prompt-btn is-copy${copied ? ' is-copied' : ''}`}
+          disabled={!value.trim()}
+          title={copied ? t('canvas.gen.copiedPrompt') : t('canvas.gen.copyPrompt')}
+          aria-label={copied ? t('canvas.gen.copiedPrompt') : t('canvas.gen.copyPrompt')}
+          onClick={() => void handleCopy()}
+        >
+          {copied ? (
+            <svg width="13" height="13" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+              <path d="m3.5 8.3 3 3 6-6.2" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" />
+            </svg>
+          ) : (
+            <svg width="13" height="13" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+              <rect x="5.4" y="5.4" width="7.8" height="7.8" rx="1.6" stroke="currentColor" strokeWidth="1.3" />
+              <path d="M10.4 5.4V4.2a1.4 1.4 0 0 0-1.4-1.4H4.2a1.4 1.4 0 0 0-1.4 1.4V9a1.4 1.4 0 0 0 1.4 1.4h1.2" stroke="currentColor" strokeWidth="1.3" />
+            </svg>
+          )}
+        </button>
+      </div>
+    </div>
+  );
+}
+
+function GeneratorParamRow({
+  param,
+  value,
+  onChange,
+}: {
+  param: WorkflowParam;
+  value: unknown;
+  onChange: (value: unknown) => void;
+}) {
+  const { t } = useTranslation();
+
+  if (param.type === 'BOOLEAN') {
+    return (
+      <label className="canvas-gen-param-row is-boolean" title={param.description || param.label}>
+        <span className="canvas-gen-param-label">{param.label}</span>
+        <input
+          type="checkbox"
+          checked={Boolean(value)}
+          onChange={e => onChange(e.target.checked)}
+        />
+      </label>
+    );
+  }
+
+  if (param.type === 'combo') {
+    const options = param.options ?? [];
+    if (param.multiple) {
+      const selected = new Set(asStringArray(value));
+      return (
+        <div className="canvas-gen-param-row is-multi" title={param.description || param.label}>
+          <span className="canvas-gen-param-label">{param.label}</span>
+          <div className="canvas-gen-multi-pills">
+            {options.length === 0 ? (
+              <span className="canvas-gen-refs-empty">—</span>
+            ) : (
+              options.slice(0, 12).map(opt => {
+                const active = selected.has(opt);
+                return (
+                  <button
+                    key={opt}
+                    type="button"
+                    className={`canvas-gen-multi-pill${active ? ' is-active' : ''}`}
+                    onClick={() => {
+                      const next = new Set(selected);
+                      if (active) next.delete(opt);
+                      else next.add(opt);
+                      onChange(Array.from(next));
+                    }}
+                  >
+                    {opt}
+                  </button>
+                );
+              })
+            )}
+          </div>
+        </div>
+      );
+    }
+
+    const strVal = typeof value === 'string' ? value : String(value ?? '');
+    return (
+      <div className="canvas-gen-param-row" title={param.description || param.label}>
+        <span className="canvas-gen-param-label">{param.label}</span>
+        <select
+          className="canvas-gen-param-input"
+          value={strVal}
+          onChange={e => onChange(e.target.value)}
+        >
+          {strVal && !options.includes(strVal) && (
+            <option value={strVal}>{strVal}</option>
+          )}
+          {options.map(opt => (
+            <option key={opt} value={opt}>{opt}</option>
+          ))}
+        </select>
+      </div>
+    );
+  }
+
+  if (param.type === 'SEED') {
+    return (
+      <div className="canvas-gen-param-row" title={param.description || param.label}>
+        <span className="canvas-gen-param-label">{param.label}</span>
+        <div className="canvas-gen-seed-wrap">
+          <input
+            type="number"
+            className="canvas-gen-param-input"
+            value={typeof value === 'number' ? value : Number(value ?? 0)}
+            onChange={e => onChange(e.target.value === '' ? 0 : Number(e.target.value))}
+          />
+          <button
+            type="button"
+            className="canvas-gen-seed-btn"
+            title={t('canvas.gen.randomSeed')}
+            aria-label={t('canvas.gen.randomSeed')}
+            onClick={() => onChange(Math.floor(Math.random() * 2147483647))}
+          >
+            ↻
+          </button>
+        </div>
+      </div>
+    );
+  }
+
+  if (param.type === 'INT' || param.type === 'FLOAT') {
+    return (
+      <div className="canvas-gen-param-row" title={param.description || param.label}>
+        <span className="canvas-gen-param-label">{param.label}</span>
+        <input
+          type="number"
+          className="canvas-gen-param-input"
+          min={param.min}
+          max={param.max}
+          step={param.step ?? (param.type === 'FLOAT' ? 0.1 : 1)}
+          value={typeof value === 'number' ? value : Number(value ?? 0)}
+          onChange={e => {
+            const raw = e.target.value;
+            if (raw === '') return;
+            const parsed = param.type === 'INT' ? parseInt(raw, 10) : parseFloat(raw);
+            if (Number.isFinite(parsed)) onChange(parsed);
+          }}
+        />
+      </div>
+    );
+  }
+
+  return (
+    <div className="canvas-gen-param-row" title={param.description || param.label}>
+      <span className="canvas-gen-param-label">{param.label}</span>
+      <input
+        type="text"
+        className="canvas-gen-param-input"
+        value={typeof value === 'string' ? value : String(value ?? '')}
+        onChange={e => onChange(e.target.value)}
+      />
+    </div>
+  );
+}
+
+export default memo(CanvasNodeCard);
