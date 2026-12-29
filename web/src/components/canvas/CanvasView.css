@@ -207,11 +207,12 @@
 }
 
 .canvas-node.is-generator .canvas-node-body {
+  display: flex;
+  flex-direction: column;
   overflow: visible;
 }
 
 .canvas-node.is-generator {
-  height: auto !important;
   min-height: 260px;
 }
 
@@ -312,6 +313,7 @@
 .canvas-gen-body {
   display: flex;
   flex-direction: column;
+  flex: 1;
   gap: 8px;
   height: auto;
   padding: 10px;
@@ -443,7 +445,7 @@
   display: flex;
   flex-direction: column;
   gap: 7px;
-  flex: none;
+  flex: 1;
   overflow: visible;
 }
 
@@ -591,13 +593,25 @@
   width: 100%;
   min-width: 0;
   height: 24px;
+  box-sizing: border-box;
   padding: 0 6px;
   border: 1px solid var(--border);
   border-radius: 6px;
   background: var(--raised-bg);
   color: var(--text-primary);
   font-size: 11px;
+  line-height: 22px;
   outline: none;
+}
+
+select.canvas-gen-param-input {
+  appearance: none;
+  -webkit-appearance: none;
+  padding-right: 22px;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='10' height='10' viewBox='0 0 12 12' fill='none'%3E%3Cpath d='M3 4.5 6 7.5 9 4.5' stroke='%238c8d98' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");
+  background-repeat: no-repeat;
+  background-position: right 6px center;
+  cursor: pointer;
 }
 
 .canvas-gen-param-input:focus {
@@ -796,7 +810,8 @@
   flex: 1;
   width: 100%;
   min-height: 84px;
-  padding: 8px 10px 34px;
+  box-sizing: border-box;
+  padding: 8px 10px 36px;
   border: 1px solid var(--border);
   border-radius: 8px;
   resize: none;
@@ -887,13 +902,21 @@
   flex: 1;
   min-width: 0;
   height: 28px;
-  padding: 0 8px;
+  box-sizing: border-box;
+  padding: 0 24px 0 8px;
   border: 1px solid var(--border);
   border-radius: 7px;
-  background: var(--shell-surface);
+  background-color: var(--shell-surface);
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='10' height='10' viewBox='0 0 12 12' fill='none'%3E%3Cpath d='M3 4.5 6 7.5 9 4.5' stroke='%238c8d98' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");
+  background-repeat: no-repeat;
+  background-position: right 8px center;
+  appearance: none;
+  -webkit-appearance: none;
   color: var(--text-primary);
   font-size: 11.5px;
+  line-height: 26px;
   outline: none;
+  cursor: pointer;
 }
 
 .canvas-gen-select.is-ratio {

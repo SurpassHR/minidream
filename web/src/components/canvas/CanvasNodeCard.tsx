@@ -1,4 +1,4 @@
-import { memo, useEffect, useMemo, useRef, useState } from 'react';
+import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import type { ProviderRecord, WorkflowParam, WorkflowSpec } from '../../api';
 import Button from '../Button';
@@ -205,7 +205,7 @@ function CanvasNodeCard({
         left: node.x,
         top: node.y,
         width: node.width,
-        ...(node.kind === 'generator' ? {} : { height: node.height }),
+        ...(node.kind === 'generator' ? { minHeight: node.height } : { height: node.height }),
         zIndex: selected ? node.zIndex + 2000 : node.zIndex,
       }}
       onPointerDown={e => onNodePointerDown(e, node.id)}
@@ -454,7 +454,11 @@ function GeneratorNodeBody({
   };
 
   const toggleParamsExpanded = () => {
-    onUpdate({ paramsExpanded: !node.paramsExpanded });
+    if (node.paramsExpanded) {
+      onUpdate({ paramsExpanded: false, height: 260 });
+    } else {
+      onUpdate({ paramsExpanded: true });
+    }
   };
 
   return (
@@ -554,6 +558,7 @@ function GeneratorNodeBody({
           <PromptTextareaWithActions
             inputId="prompt"
             value={node.prompt}
+            nodeWidth={node.width}
             placeholder={t('canvas.gen.promptPlaceholder')}
             className="canvas-gen-prompt"
             optimizing={Boolean(optimizingInputIds?.includes('prompt'))}
@@ -576,6 +581,7 @@ function GeneratorNodeBody({
                 <PromptTextareaWithActions
                   inputId={input.id}
                   value={value}
+                  nodeWidth={node.width}
                   placeholder={input.description || input.label || t('canvas.gen.promptPlaceholder')}
                   className={`canvas-gen-prompt${isPrimary ? '' : ' is-secondary'}`}
                   optimizing={Boolean(optimizingInputIds?.includes(input.id))}
@@ -706,6 +712,7 @@ function GeneratorNodeBody({
 
 function PromptTextareaWithActions({
   value,
+  nodeWidth,
   placeholder,
   className,
   optimizing,
@@ -715,6 +722,7 @@ function PromptTextareaWithActions({
 }: {
   inputId: string;
   value: string;
+  nodeWidth: number;
   placeholder: string;
   className: string;
   optimizing: boolean;
@@ -725,6 +733,15 @@ function PromptTextareaWithActions({
   const { t } = useTranslation();
   const [copied, setCopied] = useState(false);
   const timerRef = useRef<number | null>(null);
+  const textareaRef = useRef<HTMLTextAreaElement>(null);
+
+  useLayoutEffect(() => {
+    const el = textareaRef.current;
+    if (!el) return;
+    el.style.height = 'auto';
+    const next = Math.max(84, Math.min(360, el.scrollHeight + 2));
+    el.style.height = `${next}px`;
+  }, [value, nodeWidth]);
 
   useEffect(() => () => {
     if (timerRef.current) window.clearTimeout(timerRef.current);
@@ -746,6 +763,7 @@ function PromptTextareaWithActions({
   return (
     <div className="canvas-gen-prompt-wrap">
       <textarea
+        ref={textareaRef}
         className={className}
         value={value}
         placeholder={placeholder}
