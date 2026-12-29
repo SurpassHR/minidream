@@ -3971,3 +3971,186 @@
   .assets-header { flex-direction: column; align-items: flex-start; }
   .assets-grid { grid-template-columns: repeat(auto-fill, minmax(160px, 1fr)); gap: 10px; }
 }
+
+/* 草稿媒体筛选与添加到资产 */
+.drafts-header-actions {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-shrink: 0;
+}
+.draft-add-asset.ui-btn {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  width: calc(100% - 20px);
+  height: 28px;
+  margin: 8px 10px 10px;
+  padding: 0 8px;
+  border: 1px solid var(--border-soft);
+  border-radius: 7px;
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: 11.5px;
+  line-height: 1;
+  transition: color 0.15s, background-color 0.15s, border-color 0.15s;
+}
+.draft-add-asset.ui-btn:hover:not(:disabled) {
+  color: var(--brand-deep);
+  border-color: color-mix(in srgb, var(--brand) 36%, var(--border-soft));
+  background: var(--brand-soft);
+}
+.draft-add-asset.ui-btn.added,
+.draft-add-asset.ui-btn:disabled {
+  color: var(--text-tertiary);
+  background: var(--surface-2);
+  opacity: 1;
+  cursor: default;
+}
+@media (max-width: 760px) {
+  .drafts-header { flex-direction: column; align-items: flex-start; gap: 12px; }
+  .drafts-header-actions { width: 100%; justify-content: space-between; }
+}
+
+/* 防止首次挂载帧网格按内容宽度收缩导致首图变大居中闪烁 */
+.assets-view,
+.drafts-view {
+  width: 100%;
+  align-self: stretch;
+}
+.assets-grid,
+.drafts-grid {
+  width: 100%;
+}
+
+/* 资产/草稿网格不参与任何过渡，避免 reduced-motion 全局 transition-duration 触发单帧尺寸过渡 */
+.assets-grid,
+.drafts-grid {
+  transition: none !important;
+}
+
+/* 资产/草稿页面与卡片网格统一布局参数 */
+.assets-view,
+.drafts-view {
+  width: 100%;
+  padding: 30px 34px 42px;
+}
+.assets-header,
+.drafts-header {
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 18px;
+  max-width: 1120px;
+  margin: 0 auto 22px;
+}
+.assets-grid,
+.drafts-grid {
+  display: grid;
+  width: 100%;
+  max-width: 1120px;
+  margin: 0 auto;
+  grid-template-columns: repeat(auto-fill, minmax(230px, 1fr));
+  gap: 14px;
+}
+@media (max-width: 760px) {
+  .assets-view,
+  .drafts-view {
+    padding: 22px 16px 32px;
+  }
+  .assets-header,
+  .drafts-header {
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 12px;
+  }
+  .assets-grid,
+  .drafts-grid {
+    grid-template-columns: repeat(auto-fill, minmax(160px, 1fr));
+    gap: 10px;
+  }
+}
+
+/* 资产/草稿共享的媒体库页面头部与网格 */
+.library-view {
+  flex: 1;
+  width: 100%;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 30px 34px 42px;
+}
+.library-header {
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 18px;
+  max-width: 1120px;
+  margin: 0 auto 22px;
+}
+.library-header-copy {
+  min-width: 0;
+}
+.library-kicker {
+  display: block;
+  color: var(--text-tertiary);
+  font-size: 11px;
+  line-height: 1.4;
+}
+.library-header h1 {
+  margin: 5px 0 6px;
+  color: var(--text-primary);
+  font-size: 23px;
+  font-weight: 480;
+  letter-spacing: -0.02em;
+  line-height: 1.25;
+}
+.library-header p {
+  max-width: 560px;
+  margin: 0;
+  color: var(--text-secondary);
+  font-size: 12.5px;
+  line-height: 1.6;
+}
+.library-header-actions {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-shrink: 0;
+}
+.library-refresh.ui-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 34px;
+  height: 34px;
+  padding: 0;
+  border-radius: 9px;
+  color: var(--text-secondary);
+}
+.library-refresh.ui-btn:hover {
+  color: var(--text-primary);
+}
+.media-grid {
+  display: grid;
+  width: 100%;
+  max-width: 1120px;
+  margin: 0 auto;
+  grid-template-columns: repeat(auto-fill, minmax(230px, 1fr));
+  gap: 14px;
+  transition: none !important;
+}
+@media (max-width: 760px) {
+  .library-view {
+    padding: 22px 16px 32px;
+  }
+  .library-header {
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 12px;
+  }
+  .media-grid {
+    grid-template-columns: repeat(auto-fill, minmax(160px, 1fr));
+    gap: 10px;
+  }
+}

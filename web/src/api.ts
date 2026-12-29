@@ -419,8 +419,38 @@ async function http<T>(url: string, init?: RequestInit): Promise<T> {
   return res.json() as Promise<T>;
 }
 
-export async function fetchDrafts(): Promise<{ drafts: DraftRecord[] }> {
-  return http('/api/drafts');
+export interface DraftRecord {
+  id: string;
+  taskId?: string;
+  kind: 'image' | 'video' | 'text';
+  filename: string;
+  mime?: string;
+  size: number;
+  createdAt: number;
+  generation?: {
+    taskId?: string;
+    workflowId?: string;
+    prompt?: string;
+    params?: Record<string, unknown>;
+    ratio?: string;
+    size?: number;
+    createdAt?: number;
+  };
+  /** 是否已加入资产库 */
+  inAssets?: boolean;
+  assetAddedAt?: number;
+}
+
+export async function fetchDrafts(scope: 'all' | 'assets' = 'all'): Promise<{ drafts: DraftRecord[] }> {
+  return http(scope === 'assets' ? '/api/drafts?scope=assets' : '/api/drafts');
+}
+
+export async function addDraftToAssets(id: string): Promise<{ ok: boolean; draft: DraftRecord }> {
+  return http(`/api/drafts/${encodeURIComponent(id)}/asset`, { method: 'POST' });
+}
+
+export async function removeDraftFromAssets(id: string): Promise<{ ok: boolean; draft: DraftRecord }> {
+  return http(`/api/drafts/${encodeURIComponent(id)}/asset`, { method: 'DELETE' });
 }
 
 export async function deleteDraft(id: string): Promise<{ ok: boolean }> {

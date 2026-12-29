@@ -93,3 +93,22 @@ describe('DraftStore', () => {
     expect(store.delete(record.id)).toBe(false);
   });
 });
+
+describe('DraftStore assets membership', () => {
+  it('新草稿默认不在资产库，可加入与移出；旧记录缺省视为已在资产库', async () => {
+    const indexFile = join(dir, 'drafts.json');
+    const outputDir = join(dir, 'out');
+    mkdirSync(outputDir, { recursive: true });
+    const store = new DraftStore({ indexFile, outputDir });
+    const saved = await store.saveFromBuffer({ kind: 'image', sourceName: 'a.png', data: Buffer.from('x') });
+    expect(saved.inAssets).toBe(false);
+    expect(store.addToAssets(saved.id)?.inAssets).toBe(true);
+    expect(store.removeFromAssets(saved.id)?.inAssets).toBe(false);
+
+    writeFileSync(indexFile, JSON.stringify([{
+      id: 'draft-legacy', kind: 'image', filename: 'draft-legacy.png', path: join(outputDir, 'draft-legacy.png'), size: 1, createdAt: 1,
+    }]));
+    const legacy = new DraftStore({ indexFile, outputDir });
+    expect(legacy.get('draft-legacy')?.inAssets).toBe(true);
+  });
+});

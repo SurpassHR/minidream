@@ -64,3 +64,12 @@
 - Skill 视图（映射弹窗第三个 tab）可编辑保存（`PUT /api/plugins/:id/skill`）、用 `plugin-creator` 重新生成（`POST /api/plugins/:id/skill/generate`）、或回退自动版（`POST .../skill/regenerate`）。Skill 编辑器下方提供对话调整区（`POST /api/plugins/:id/skill/chat`），上下文包含当前 widget 契约、Skill 和最近对话；返回的新 Skill 只更新前端预览，必须点击保存才落盘。
 - LLM 生成/手工编辑的 skill 属于自定义版本：导入与启动只做 `syncPluginSkill`（缺失或自动版才重写）；manifest 保存不自动生成或同步 Skill，只为显式 Skill 生成提供最新上下文，不会覆盖自定义内容。
 - `plugin-creator`（`.pi/skills/plugin-creator/SKILL.md`）是项目级 skill：由 `runPluginSkillCreator`（`server/src/agent/bridge.ts`）以无工具 pi 子进程加载，接收插件 manifest JSON 产出 SKILL.md；它约束生成内容只含 `!hidden && llm !== false` 参数、保留用户 description，并禁止输出 `response` frontmatter 与 `## 回复协议`。修改它的生成规则时同步更新 `serializeSpecForSkillCreator` 的入参结构和格式校验。
+
+## 组件化开发要求
+
+- **先复用，再新增**：实现界面前先搜索 `web/src/components/` 是否已有通用组件（如 `MediaCard`、`MediaFilterBar`、`ImageLightbox`、`Button`）。同类交互和同一类信息卡片必须复用同一个组件，禁止按页面复制一份相似组件。
+- **差异通过 props 表达**：不同页面的差异（按钮、筛选、操作回调、标签文案）用 props/slot/children 配置，不在新页面重新拼一份相同 DOM 和 CSS。
+- **样式与组件绑定**：通用组件的样式类名放在 `theme.css`，页面私有布局只写页面容器布局；不要为每个页面新造一套卡片/按钮/筛选样式。
+- **抽公共逻辑**：日期/体积格式化、媒体类型解析、筛选/计数等重复逻辑抽成函数或 hook；发现两处以上重复就立即抽离，不在各页面各写一份。
+- **改动通用组件要回归所有使用方**：修改 `MediaCard`、`MediaFilterBar`、`ImageLightbox` 等共享组件后，检查所有引用页面（至少资产页、草稿页、对话页）是否一致正常。
+- **保持小而完整**：组件文件只负责自己的渲染与交互，避免在页面组件里堆叠大段可复用的 JSX 片段和复制粘贴代码。

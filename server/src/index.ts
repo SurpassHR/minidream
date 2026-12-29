@@ -825,11 +825,13 @@ app.post('/api/settings/storage', (req, res) => {
 });
 
 /** 当前草稿列表 */
-app.get('/api/drafts', (_req, res) => {
+app.get('/api/drafts', (req, res) => {
   // 旧草稿记录没有保存 generation，从已完成任务产物中回填，保证资产页查看器与对话内一致
   const tasks = taskQueue.list();
+  const scope = req.query.scope === 'assets' ? 'assets' : 'all';
+  const records = draftStore.list().filter(draft => scope === 'all' || draft.inAssets !== false);
   res.json({
-    drafts: draftStore.list().map(({ path: _path, ...draft }) => {
+    drafts: records.map(({ path: _path, ...draft }) => {
       if (draft.generation) return draft;
       const task = draft.taskId ? tasks.find(item => item.id === draft.taskId) : undefined;
       const output = task?.outputs?.find(item =>
@@ -858,6 +860,28 @@ app.get('/api/drafts/:id/file', (req, res) => {
   res.setHeader('Content-Type', draftStore.contentType(draft.id) ?? 'application/octet-stream');
   res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
   createReadStream(file).pipe(res);
+});
+
+/** 把草稿添加到资产库 */
+app.post('/api/drafts/:id/asset', (req, res) => {
+  const draft = draftStore.addToAssets(req.params.id);
+  if (!draft) {
+    res.status(404).json({ error: 'draft not found' });
+    return;
+  }
+  const { path: _path, ...safe } = draft;
+  res.json({ ok: true, draft: safe });
+});
+
+/** 从资产库移除（保留草稿文件） */
+app.delete('/api/drafts/:id/asset', (req, res) => {
+  const draft = draftStore.removeFromAssets(req.params.id);
+  if (!draft) {
+    res.status(404).json({ error: 'draft not found' });
+    return;
+  }
+  const { path: _path, ...safe } = draft;
+  res.json({ ok: true, draft: safe });
 });
 
 /** 删除草稿 */

@@ -23,6 +23,9 @@ export interface DraftRecord {
   createdAt: number;
   /** 生成元数据，供资产页/查看器复用与对话图一致的信息面板 */
   generation?: DraftGeneration;
+  /** 是否已加入资产库；旧草稿记录缺省视为已加入，避免升级后资产页变空 */
+  inAssets?: boolean;
+  assetAddedAt?: number;
 }
 
 export interface DraftStoreOptions {
@@ -119,6 +122,7 @@ export class DraftStore {
       size: input.data.byteLength,
       createdAt: Date.now(),
       ...(input.generation ? { generation: input.generation } : {}),
+      inAssets: false,
     };
     this.records.push(record);
     this.persist();
@@ -167,6 +171,28 @@ export class DraftStore {
     return true;
   }
 
+  public addToAssets(id: string): DraftRecord | undefined {
+    const record = this.records.find(item => item.id === id);
+    if (!record) return undefined;
+    if (!record.inAssets) {
+      record.inAssets = true;
+      record.assetAddedAt = Date.now();
+      this.persist();
+    }
+    return record;
+  }
+
+  public removeFromAssets(id: string): DraftRecord | undefined {
+    const record = this.records.find(item => item.id === id);
+    if (!record) return undefined;
+    if (record.inAssets) {
+      record.inAssets = false;
+      delete record.assetAddedAt;
+      this.persist();
+    }
+    return record;
+  }
+
   private readIndex(): DraftRecord[] {
     if (!existsSync(this.indexFile)) return [];
     try {
@@ -182,7 +208,11 @@ export class DraftStore {
               : record.mime?.startsWith('image/') || inferred?.startsWith('image/')
                 ? 'image'
                 : record.kind;
-            return { ...record, kind } as DraftRecord;
+            return {
+              ...record,
+              kind,
+              inAssets: typeof record.inAssets === 'boolean' ? record.inAssets : true,
+            } as DraftRecord;
           })
         : [];
     } catch {
