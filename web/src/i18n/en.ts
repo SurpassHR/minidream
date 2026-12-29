@@ -129,6 +129,8 @@ const en: DeepStringify<typeof zh> = {
     copyMessage: 'Copy message',
     forkMessage: 'Branch from this message',
     revertMessage: 'Revert to here',
+    previousVersion: 'Previous version',
+    nextVersion: 'Next version',
     saveMessage: 'Save and resend',
     cancelEdit: 'Cancel',
     routeTitle: 'Workflow route',
@@ -218,7 +220,8 @@ const en: DeepStringify<typeof zh> = {
     closeVideoPreview: 'Close video preview',
   },
   lightbox: {
-    ariaLabel: 'Image preview',
+        preview: 'Image preview',
+ariaLabel: 'Image preview',
     zoomOut: 'Zoom out',
     zoomIn: 'Zoom in',
     fit: 'Fit to window',

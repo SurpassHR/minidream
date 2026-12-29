@@ -76,6 +76,15 @@ export async function checkHealth(baseUrl?: string): Promise<HealthStatus> {
   }
 }
 
+/** POST /free — 卸载模型并释放 ComfyUI 显存（用于 CUDA OOM 恢复） */
+export async function freeComfyMemory(baseUrl?: string): Promise<void> {
+  await request('/free', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ unload_models: true, free_memory: true }),
+  }, baseUrl);
+}
+
 /** GET /object_info — 全部节点类型的输入/输出定义（introspection 的依据） */
 export async function getObjectInfo(baseUrl?: string): Promise<Record<string, any>> {
   return request('/object_info', undefined, baseUrl);

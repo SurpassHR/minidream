@@ -4,14 +4,15 @@ import { dirname } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import type { TaskItem, TaskOutput, TaskOutputCandidate, TaskStage, TaskStatus, TaskSubmitInput, TaskType } from './types.js';
 import { inferMimeType, type DraftStore } from '../drafts.js';
-import { buildPrompt, buildSpecsCached, getWorkflowJson, type WorkflowSpec } from '../workflow.js';
+import { buildPrompt, buildSpecsCached, getWorkflowJson, injectResolution, type WorkflowSpec } from '../workflow.js';
 import { extractHistoryOutputs } from './history-outputs.js';
-import { computeResolution } from '../resolution.js';
+import { computeResolution, type Resolution } from '../resolution.js';
 import {
   cancelPrompt,
   deleteOutput,
   downloadOutput,
   fileExists,
+  freeComfyMemory,
   COMFYUI_BASE_URL,
   getHistory,
   submitPrompt,
@@ -118,6 +119,34 @@ export function extractHistoryError(history: Record<string, any> | undefined): s
     : '';
   console.error('[comfyui] 执行错误详情:', JSON.stringify(data, null, 2));
   return `ComfyUI 执行出错：${exception}${node}`;
+}
+
+const OOM_ERROR_RE = /CUDA out of memory|OutOfMemoryError|out of memory/i;
+
+/** 识别 ComfyUI 执行失败的 CUDA OOM 错误 */
+export function isOomError(error: unknown): boolean {
+  const message = error instanceof Error ? error.message : String(error ?? '');
+  return OOM_ERROR_RE.test(message);
+}
+
+/** 从 prompt 节点中探测当前宽高，作为显存不足时降分辨率的基准 */
+function probePromptResolution(prompt: Record<string, any>): Resolution {
+  for (const node of Object.values(prompt)) {
+    const inputs = (node as any)?.inputs;
+    if (!inputs || typeof inputs !== 'object') continue;
+    const width = inputs.width;
+    const height = inputs.height;
+    if (typeof width === 'number' && typeof height === 'number' && width > 0 && height > 0) {
+      return { width, height };
+    }
+  }
+  return { width: 1024, height: 1024 };
+}
+
+/** 按比例缩小分辨率并保持 64 对齐、最小 256（ComfyUI latent 友好） */
+export function scaleResolution(resolution: Resolution, scale: number): Resolution {
+  const align = (value: number) => Math.max(256, Math.round((value * scale) / 64) * 64);
+  return { width: align(resolution.width), height: align(resolution.height) };
 }
 
 export class TaskQueue extends EventEmitter {
@@ -604,7 +633,7 @@ export class TaskQueue extends EventEmitter {
         .map(param => [param.id, param.default]),
     );
     const objectInfoData = runtime ? await runtime.objectInfo() : undefined;
-    const prompt = task.promptGraph ?? await buildPrompt(spec, workflowJson, {
+    let prompt = task.promptGraph ?? await buildPrompt(spec, workflowJson, {
       objectInfoData,
       prompt: task.prompt,
       uploaded,
@@ -619,171 +648,226 @@ export class TaskQueue extends EventEmitter {
       console.log(`  - ${nid}: ${n?.class_type}${n?._meta?.title ? ` (${n._meta.title})` : ''}`);
     }
 
-    const effectiveParams: Record<string, unknown> = {};
-    for (const node of Object.values(prompt)) {
-      const inputs = (node as any)?.inputs;
-      if (!inputs || typeof inputs !== 'object') continue;
-      for (const field of ['seed', 'noise_seed', 'steps', 'cfg', 'denoise', 'sampler_name', 'scheduler', 'width', 'height', 'batch_size']) {
-        const value = (inputs as Record<string, unknown>)[field];
-        if (value !== undefined && value !== null && typeof value !== 'object' && effectiveParams[field] === undefined) {
-          effectiveParams[field] = value;
+    const recordGenerationParams = (p: Record<string, any>, res: Resolution | null) => {
+      const effectiveParams: Record<string, unknown> = {};
+      for (const node of Object.values(p)) {
+        const inputs = (node as any)?.inputs;
+        if (!inputs || typeof inputs !== 'object') continue;
+        for (const field of ['seed', 'noise_seed', 'steps', 'cfg', 'denoise', 'sampler_name', 'scheduler', 'width', 'height', 'batch_size']) {
+          const value = (inputs as Record<string, unknown>)[field];
+          if (value !== undefined && value !== null && typeof value !== 'object' && effectiveParams[field] === undefined) {
+            effectiveParams[field] = value;
+          }
         }
       }
-    }
-    this.updateTask(task.id, current => {
-      current.generationParams = {
-        ...effectiveParams,
-        ...(resolution ? { width: resolution.width, height: resolution.height } : {}),
-      };
-    });
+      this.updateTask(task.id, current => {
+        current.generationParams = {
+          ...effectiveParams,
+          ...(res ? { width: res.width, height: res.height } : {}),
+        };
+      });
+    };
+    recordGenerationParams(prompt, resolution);
 
-    if (signal.aborted) return;
+    const recordLog = (text: string) => {
+      this.updateTask(task.id, t => {
+        const stage = t.stages.find(s => s.status === 'active') ?? t.stages[t.stages.length - 1];
+        stage?.logs.push(text);
+      });
+    };
 
-    // 4. 连接 WebSocket 监听执行状态（进度 + 完成信号 + 心跳）
-    const clientId = `task-client-${randomUUID().slice(0, 8)}`;
-    let stopWatch: (() => void) | undefined;
-    let activePromptId: string | undefined;
-    let wsLive = false; // WebSocket 已连接且未断开
-    let wsFinished = false; // 已收到本 prompt 执行完成的信号（executing node=null）
-    let lastActivity = Date.now();
-    // ws 在线时以心跳判断任务是否存活，不再设固定超时；以下仅作异常兜底：
-    const WS_QUIET_TIMEOUT = 5 * 60 * 1000; // 心跳静默阈值（模型加载/VAE 解码等阶段可能长时间无事件）
-    const ABSOLUTE_CAP = 3 * 60 * 60 * 1000; // ws 在线时的绝对等待上限，防止任务永久占用队列
-    const FALLBACK_TIMEOUT = (isVideo ? 30 : 10) * 60 * 1000; // ws 不可用时的轮询超时
+    const rebuildPrompt = async (targetResolution: Resolution): Promise<Record<string, any>> => {
+      if (task.promptGraph) {
+        const cloned = JSON.parse(JSON.stringify(task.promptGraph)) as Record<string, any>;
+        injectResolution(cloned, targetResolution);
+        return cloned;
+      }
+      return buildPrompt(spec, workflowJson, {
+        objectInfoData,
+        prompt: task.prompt,
+        uploaded,
+        inputValues: task.inputValues,
+        params: { ...defaultParams, ...task.params },
+        settings,
+        resolution: targetResolution,
+      });
+    };
 
-    try {
-      stopWatch = watchComfyUI(
-        clientId,
-        (msg: WsMessage) => {
-          lastActivity = Date.now();
-          if (msg.type === 'progress' && msg.data) {
-            const value = Number(msg.data.value);
-            const max = Number(msg.data.max);
-            if (max > 0) {
-              this.handleProgress(task.id, {
-                stage: '采样计算',
-                step: value,
-                totalSteps: max,
-                progress: Math.round((value / max) * 100),
-              });
+    const baseResolution = resolution ?? probePromptResolution(prompt);
+    // 错误处理策略：OOM → 释放 ComfyUI 显存并原分辨率重试 → 仍 OOM 降低分辨率重试
+    const attemptPlans: Array<{ free: boolean; scale: number; message: string }> = [
+      { free: false, scale: 1, message: '' },
+      { free: true, scale: 1, message: '检测到显存不足，已释放 ComfyUI 显存后重试' },
+      { free: true, scale: 0.75, message: '显存仍不足，降低分辨率后重试' },
+      { free: true, scale: 0.5, message: '显存仍不足，进一步降低分辨率后重试' },
+    ];
+    let lastOomError: unknown;
+
+    for (let attempt = 0; attempt < attemptPlans.length; attempt++) {
+      const plan = attemptPlans[attempt]!;
+      if (attempt > 0) {
+        if (plan.free) {
+          await freeComfyMemory(baseUrl).catch(() => undefined);
+          await new Promise(r => setTimeout(r, 300));
+        }
+        if (plan.scale < 1) {
+          const reduced = scaleResolution(baseResolution, plan.scale);
+          prompt = await rebuildPrompt(reduced);
+          recordGenerationParams(prompt, reduced);
+          recordLog(`${plan.message}（${reduced.width}×${reduced.height}）`);
+        } else {
+          recordLog(plan.message);
+        }
+      }
+      if (signal.aborted) return;
+
+      // 4. 连接 WebSocket 监听执行状态（进度 + 完成信号 + 心跳）
+      const clientId = `task-client-${randomUUID().slice(0, 8)}`;
+      let stopWatch: (() => void) | undefined;
+      let activePromptId: string | undefined;
+      let wsLive = false; // WebSocket 已连接且未断开
+      let wsFinished = false; // 已收到本 prompt 执行完成的信号（executing node=null）
+      let lastActivity = Date.now();
+      const WS_QUIET_TIMEOUT = 5 * 60 * 1000;
+      const ABSOLUTE_CAP = 3 * 60 * 60 * 1000;
+      const FALLBACK_TIMEOUT = (isVideo ? 30 : 10) * 60 * 1000;
+
+      try {
+        stopWatch = watchComfyUI(
+          clientId,
+          (msg: WsMessage) => {
+            lastActivity = Date.now();
+            if (msg.type === 'progress' && msg.data) {
+              const value = Number(msg.data.value);
+              const max = Number(msg.data.max);
+              if (max > 0) {
+                this.handleProgress(task.id, {
+                  stage: '采样计算',
+                  step: value,
+                  totalSteps: max,
+                  progress: Math.round((value / max) * 100),
+                });
+              }
             }
-          }
-          if (msg.type === 'executing' && msg.data?.prompt_id === activePromptId) {
-            // node 为 null 表示该 prompt 的所有节点已执行完毕
-            if (msg.data.node === null || msg.data.node === undefined) {
-              wsFinished = true;
+            if (msg.type === 'executing' && msg.data?.prompt_id === activePromptId) {
+              if (msg.data.node === null || msg.data.node === undefined) {
+                wsFinished = true;
+              }
             }
-          }
-        },
-        () => {
-          wsLive = false; // 连接断开
-        },
-        () => {
-          wsLive = true; // 连接建立
-        },
-        baseUrl,
-      );
-    } catch {
-      // 忽略 ws 连接失败（转轮询兜底）
-      wsLive = false;
-    }
-
-    // 5. 提交给 ComfyUI 执行
-    this.updateTask(task.id, t => {
-      if (t.stages[1]) t.stages[1].status = 'completed';
-      if (t.stages[2]) t.stages[2].status = 'active';
-    });
-
-    this.currentProviderBaseUrl = baseUrl;
-    try {
-      console.log(`[task:${task.id}] 提交到 ComfyUI（${baseUrl ?? COMFYUI_BASE_URL}）...`);
-      const subRes = await submitPrompt(prompt, clientId, baseUrl);
-      this.currentComfyPromptId = subRes.prompt_id;
-      activePromptId = subRes.prompt_id;
-      console.log(`[task:${task.id}] 已提交，prompt_id=${subRes.prompt_id}`);
-
-      if (signal.aborted) {
-        await cancelPrompt(subRes.prompt_id, baseUrl).catch(() => {});
-        return;
+          },
+          () => {
+            wsLive = false;
+          },
+          () => {
+            wsLive = true;
+          },
+          baseUrl,
+        );
+      } catch {
+        wsLive = false;
       }
 
-      // 6. 等待执行完成：优先依赖 WebSocket（完成信号 + 心跳），history 轮询仅作兜底
-      let history: Record<string, any> | undefined;
-      const startTime = Date.now();
-      let lastHistoryCheck = 0;
-      while (true) {
+      // 5. 提交给 ComfyUI 执行
+      this.updateTask(task.id, t => {
+        if (t.stages[1]) t.stages[1].status = 'completed';
+        if (t.stages[2]) t.stages[2].status = 'active';
+      });
+
+      this.currentProviderBaseUrl = baseUrl;
+      try {
+        console.log(`[task:${task.id}] 提交到 ComfyUI（${baseUrl ?? COMFYUI_BASE_URL}）...${attempt > 0 ? `（第 ${attempt + 1} 次尝试）` : ''}`);
+        const subRes = await submitPrompt(prompt, clientId, baseUrl);
+        this.currentComfyPromptId = subRes.prompt_id;
+        activePromptId = subRes.prompt_id;
+        console.log(`[task:${task.id}] 已提交，prompt_id=${subRes.prompt_id}`);
+
         if (signal.aborted) {
           await cancelPrompt(subRes.prompt_id, baseUrl).catch(() => {});
           return;
         }
 
-        // 检查 history 的时机：ws 已通知完成 / ws 不可用 / 周期性兜底（30s）。
-        // 周期检查覆盖「完成信号丢失」或「ws 晚于任务结束才连上」的窗口。
-        const shouldCheckHistory = wsFinished || !wsLive || Date.now() - lastHistoryCheck >= 30000;
-        if (shouldCheckHistory) {
-          lastHistoryCheck = Date.now();
-          const histRes = await getHistory(subRes.prompt_id, baseUrl).catch((e: unknown) => {
-            console.warn(`[task:${task.id}] 轮询 history 失败:`, (e as Error)?.message ?? e);
-            return undefined;
-          });
-          if (histRes && histRes[subRes.prompt_id]) {
-            history = histRes[subRes.prompt_id];
-            break;
+        // 6. 等待执行完成：优先依赖 WebSocket（完成信号 + 心跳），history 轮询仅作兜底
+        let history: Record<string, any> | undefined;
+        const startTime = Date.now();
+        let lastHistoryCheck = 0;
+        while (true) {
+          if (signal.aborted) {
+            await cancelPrompt(subRes.prompt_id, baseUrl).catch(() => {});
+            return;
           }
-          if (wsFinished) {
-            // 完成信号刚收到，history 可能尚未写入，稍候高频重试
-            await new Promise(r => setTimeout(r, 500));
+
+          const shouldCheckHistory = wsFinished || !wsLive || Date.now() - lastHistoryCheck >= 30000;
+          if (shouldCheckHistory) {
+            lastHistoryCheck = Date.now();
+            const histRes = await getHistory(subRes.prompt_id, baseUrl).catch((e: unknown) => {
+              console.warn(`[task:${task.id}] 轮询 history 失败:`, (e as Error)?.message ?? e);
+              return undefined;
+            });
+            if (histRes && histRes[subRes.prompt_id]) {
+              history = histRes[subRes.prompt_id];
+              break;
+            }
+            if (wsFinished) {
+              await new Promise(r => setTimeout(r, 500));
+              continue;
+            }
+          }
+
+          if (!wsLive) {
+            if (Date.now() - startTime > FALLBACK_TIMEOUT) {
+              throw new Error(
+                isVideo
+                  ? `等待生成超过 ${FALLBACK_TIMEOUT / 60000} 分钟仍未完成（WebSocket 不可用）`
+                  : '等待生成超时或未获取到输出历史',
+              );
+            }
+            await new Promise(r => setTimeout(r, 1000));
             continue;
           }
-        }
 
-        if (!wsLive) {
-          // WebSocket 不可用（未连接/已断开/心跳失联）→ 轮询 history 兜底
-          if (Date.now() - startTime > FALLBACK_TIMEOUT) {
-            throw new Error(
-              isVideo
-                ? `等待生成超过 ${FALLBACK_TIMEOUT / 60000} 分钟仍未完成（WebSocket 不可用）`
-                : '等待生成超时或未获取到输出历史',
-            );
+          if (Date.now() - lastActivity > WS_QUIET_TIMEOUT) {
+            console.warn(`[task:${task.id}] WebSocket 心跳静默超过 ${WS_QUIET_TIMEOUT / 60000} 分钟，转回轮询 history`);
+            wsLive = false;
+            continue;
+          }
+          if (Date.now() - startTime > ABSOLUTE_CAP) {
+            throw new Error(`等待生成超过 ${ABSOLUTE_CAP / 3600000} 小时仍未完成（WebSocket 在线但无完成信号）`);
           }
           await new Promise(r => setTimeout(r, 1000));
+        }
+
+        if (!history) {
+          throw new Error('等待生成超时或未获取到输出历史');
+        }
+
+        const historyError = extractHistoryError(history);
+        if (historyError) throw new Error(historyError);
+
+        // 未配置 manifest 的内置工作流自动识别结果全部标记为 hidden（不暴露给 Agent），
+        // 但执行完成后仍需用这些映射提取产物，否则 outputs 为空导致前端无图可显示。
+        const hasVisibleOutputMappings = spec.outputs.some(output => !output.hidden);
+        const outputs: TaskOutput[] = extractHistoryOutputs(history?.outputs || {}, spec.outputs, !hasVisibleOutputMappings);
+        console.log(`[task:${task.id}] ComfyUI 执行完成，产出:`, outputs.map(o => `${o.kind}:${o.filename}`));
+
+        const localOutputs = await this.persistOutputs(task.id, outputs);
+        this.updateTask(task.id, t => {
+          t.status = 'completed';
+          t.outputs = localOutputs;
+          t.stages.forEach(s => (s.status = 'completed'));
+        });
+        return;
+      } catch (err) {
+        if (isOomError(err) && attempt < attemptPlans.length - 1) {
+          lastOomError = err;
+          console.warn(`[task:${task.id}] 显存不足，将自动恢复并重试:`, (err as Error).message?.slice(0, 200));
           continue;
         }
-
-        // WebSocket 在线：心跳新鲜即认为任务仍在执行，不设总超时
-        if (Date.now() - lastActivity > WS_QUIET_TIMEOUT) {
-          console.warn(`[task:${task.id}] WebSocket 心跳静默超过 ${WS_QUIET_TIMEOUT / 60000} 分钟，转回轮询 history`);
-          wsLive = false;
-          continue;
-        }
-        if (Date.now() - startTime > ABSOLUTE_CAP) {
-          throw new Error(`等待生成超过 ${ABSOLUTE_CAP / 3600000} 小时仍未完成（WebSocket 在线但无完成信号）`);
-        }
-        await new Promise(r => setTimeout(r, 1000));
-      }
-
-      if (!history) {
-        throw new Error('等待生成超时或未获取到输出历史');
-      }
-
-      // ComfyUI 执行出错（如节点异常）时标记失败，而不是当作完成
-      const historyError = extractHistoryError(history);
-      if (historyError) throw new Error(historyError);
-
-      const outputs: TaskOutput[] = extractHistoryOutputs(history?.outputs || {}, spec.outputs);
-      console.log(`[task:${task.id}] ComfyUI 执行完成，产出:`, outputs.map(o => `${o.kind}:${o.filename}`));
-
-      const localOutputs = await this.persistOutputs(task.id, outputs);
-      this.updateTask(task.id, t => {
-        t.status = 'completed';
-        t.outputs = localOutputs;
-        t.stages.forEach(s => (s.status = 'completed'));
-      });
-    } finally {
-      if (stopWatch) {
-        stopWatch();
+        throw err;
+      } finally {
+        if (stopWatch) stopWatch();
       }
     }
+    throw lastOomError instanceof Error ? lastOomError : new Error('显存不足，重试后仍失败');
   }
 
   private async persistOutputs(taskId: string, outputs?: TaskOutputCandidate[]): Promise<TaskOutput[]> {

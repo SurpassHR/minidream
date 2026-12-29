@@ -23,6 +23,7 @@ import {
   fetchSessionMessages,
   renameSession as apiRenameSession,
   selectSession as apiSelectSession,
+  setMessageVersion,
   updateLastMessage,
   type ChatMessage,
   type ChatStage,
@@ -145,6 +146,11 @@ function mergeJobEvent(msg: ChatMessage, evt: JobEvent): ChatMessage {
   return { ...msg, stages };
 }
 
+function snapshotAssistantMessage(message: ChatMessage): ChatMessage {
+  const { versions: _versions, versionIndex: _versionIndex, ...snapshot } = message;
+  return snapshot;
+}
+
 function newAssistantMessage(): ChatMessage {
   return {
     role: 'assistant',
@@ -192,6 +198,8 @@ function mergeStreamEvent(
     stages: target.stages ? [...target.stages] : [],
     jobId: target.jobId,
     taskId: target.taskId,
+    versions: target.versions,
+    versionIndex: target.versionIndex,
   };
 
   if (event.type === 'agent:thinking') {
@@ -522,26 +530,41 @@ export default function App() {
     };
   }, [loadedConv]);
 
-  const handleSend = async (text?: string, opts?: ComposerSubmitOpts, replaceMessageIndex?: number) => {
+  const handleSend = async (text?: string, opts?: ComposerSubmitOpts, replaceMessageIndex?: number, regenerateIndex?: number) => {
     const content = (text ?? input).trim();
     if (!content || sending) return;
+    const isRegenerate = regenerateIndex !== undefined;
     const assets = opts?.assets?.length ? opts.assets : pendingAssets;
     const userMsg: ChatMessage = { role: 'user', content, assets: assets.length ? assets : undefined };
-    setMessages(prev => replaceMessageIndex === undefined
-      ? [...prev, userMsg]
-      : [...prev.slice(0, replaceMessageIndex), userMsg]);
-    setPendingAssets([]);
-    setInput('');
+    if (isRegenerate) {
+      // 同位置重新生成：原助手消息保留为旧版本，当前位置换成新的流式占位
+      setMessages(prev => {
+        const target = prev[regenerateIndex!];
+        if (!target || target.role !== 'assistant') return prev;
+        const baseVersions = target.versions?.length ? target.versions : [snapshotAssistantMessage(target)];
+        const placeholder = newAssistantMessage();
+        // 重新生成后的旧分支后续消息不再存在，直接截断
+        return [
+          ...prev.slice(0, regenerateIndex),
+          { ...placeholder, versions: [...baseVersions, placeholder], versionIndex: baseVersions.length },
+        ];
+      });
+    } else {
+      setMessages(prev => replaceMessageIndex === undefined
+        ? [...prev, userMsg]
+        : [...prev.slice(0, replaceMessageIndex), userMsg]);
+      setPendingAssets([]);
+      setInput('');
+      // 预置一条空的助手消息用于流式填充
+      const initialAssistantMsg = newAssistantMessage();
+      setMessages(prev => [...prev, initialAssistantMsg]);
+    }
     setSending(true);
     setAgentReplyDone(false);
     const streamAbort = new AbortController();
     streamAbortRef.current = streamAbort;
     // 记录该流所属会话：切换会话后，属于旧会话的事件不再写入当前视图
     streamSessionRef.current = activeConv;
-
-    // 预置一条空的助手消息用于流式填充
-    const initialAssistantMsg = newAssistantMessage();
-    setMessages(prev => [...prev, initialAssistantMsg]);
 
     let sid = activeConv;
     let receivedStreamContent = false;
@@ -554,6 +577,7 @@ export default function App() {
           sessionId: activeConv,
           assets,
           replaceMessageIndex,
+          ...(isRegenerate ? { regenerateIndex } : {}),
         },
         event => {
           if (event.type === 'agent:reply_done') {
@@ -613,9 +637,9 @@ export default function App() {
           if (activeConvRef.current !== streamSessionRef.current) return;
 
           setMessages(prev => {
-            const lastIdx = prev.length - 1;
-            if (lastIdx < 0) return prev;
-            const target = prev[lastIdx];
+            const targetIdx = isRegenerate ? regenerateIndex! : prev.length - 1;
+            if (targetIdx < 0) return prev;
+            const target = prev[targetIdx];
             if (!target || target.role !== 'assistant') return prev;
             const current: ChatMessage = {
               role: 'assistant',
@@ -633,6 +657,8 @@ export default function App() {
               stages: target.stages ? [...target.stages] : [],
               jobId: target.jobId,
               taskId: target.taskId,
+              versions: target.versions,
+              versionIndex: target.versionIndex,
             };
 
             if (event.type === 'agent:thinking') {
@@ -737,7 +763,7 @@ export default function App() {
               ];
             }
 
-            return prev.map((m, i) => (i === lastIdx ? current : m));
+            return prev.map((m, i) => (i === targetIdx ? current : m));
           });
         },
         streamAbort.signal,
@@ -746,13 +772,24 @@ export default function App() {
       // 流结束，将最后完整的助手消息持久化落盘（仅当仍停留在该流所属会话时，
       // 避免把当前展示会话的最后一条消息写进 sid 的会话文件）
       if (sid && activeConvRef.current === sid) {
-        setMessages(latest => {
-          const lastMsg = latest[latest.length - 1];
-          if (lastMsg && lastMsg.role === 'assistant') {
-            void updateLastMessage(sid!, lastMsg).catch(() => undefined);
-          }
-          return latest;
-        });
+        if (isRegenerate) {
+          // 新版本补进 versions 并设为当前版本；后端已在结束时落盘同一版本
+          setMessages(latest => latest.map((m, i) => {
+            if (i !== regenerateIndex || m.role !== 'assistant') return m;
+            const snapshot = snapshotAssistantMessage(m);
+            const base = m.versions ?? [];
+            const versions = base.length > 0 ? [...base.slice(0, -1), snapshot] : [snapshot];
+            return { ...snapshot, versions, versionIndex: versions.length - 1 };
+          }));
+        } else {
+          setMessages(latest => {
+            const lastMsg = latest[latest.length - 1];
+            if (lastMsg && lastMsg.role === 'assistant') {
+              void updateLastMessage(sid!, lastMsg).catch(() => undefined);
+            }
+            return latest;
+          });
+        }
       }
     } catch (err) {
       if (streamAbort.signal.aborted) {
@@ -760,14 +797,24 @@ export default function App() {
       }
       // 非中止错误（如网络失败）也不写入已切换走的会话视图
       if (sid && activeConvRef.current !== sid) return;
-      setMessages(prev => [
-        ...prev,
-        {
-          role: 'assistant',
-          content: t('app.requestFailed'),
-          stages: [{ type: 'error', logs: [t('app.requestFailedLog')] }],
-        },
-      ]);
+      if (isRegenerate) {
+        setMessages(prev => prev.map((m, i) => i === regenerateIndex
+          ? {
+            ...m,
+            content: m.content || t('app.requestFailed'),
+            stages: [...(m.stages || []), { type: 'error', logs: [t('app.requestFailedLog')] }],
+          }
+          : m));
+      } else {
+        setMessages(prev => [
+          ...prev,
+          {
+            role: 'assistant',
+            content: t('app.requestFailed'),
+            stages: [{ type: 'error', logs: [t('app.requestFailedLog')] }],
+          },
+        ]);
+      }
     } finally {
       if (streamAbortRef.current === streamAbort) streamAbortRef.current = null;
       setSending(false);
@@ -812,10 +859,28 @@ export default function App() {
   };
 
   const handleRegenerate = async (index: number) => {
+    if (sending || messageActionPending) return;
+    const target = messages[index];
+    if (!target || target.role !== 'assistant') return;
     const userMsg = [...messages].slice(0, index).reverse().find(m => m.role === 'user');
-    if (userMsg) {
-      const assets = await attachMentionedAssets(userMsg.content);
-      void handleSend(userMsg.content, assets);
+    if (!userMsg) return;
+    const assets = await attachMentionedAssets(userMsg.content);
+    void handleSend(userMsg.content, assets, undefined, index);
+  };
+
+  const handleSelectVersion = async (index: number, versionIndex: number) => {
+    if (!activeConv || sending) return;
+    const current = messages[index];
+    if (!current?.versions || !current.versions[versionIndex]) return;
+    const versions = current.versions;
+    const chosen = versions[versionIndex]!;
+    setMessages(prev => prev.map((m, i) => (i === index
+      ? { ...snapshotAssistantMessage(chosen), versions, versionIndex }
+      : m)));
+    try {
+      await setMessageVersion(activeConv, index, versionIndex);
+    } catch {
+      /* ignore */
     }
   };
 
@@ -1144,6 +1209,7 @@ export default function App() {
                   messages={messages}
                   liveIndex={sending && !agentReplyDone ? messages.length - 1 : null}
                   onRegenerate={handleRegenerate}
+                  onSelectVersion={handleSelectVersion}
                   onCancelJob={handleCancelJob}
                   onCancelTask={handleCancelTask}
                   onActionCard={handleActionCard}

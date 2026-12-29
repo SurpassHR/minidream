@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { DraftStore } from '../drafts.js';
-import { TaskQueue, extractHistoryError, resolveSessionAssetLabels } from './queue.js';
+import { TaskQueue, extractHistoryError, isOomError, resolveSessionAssetLabels, scaleResolution } from './queue.js';
 import type { TaskItem } from './types.js';
 
 let dir: string;
@@ -311,5 +311,19 @@ describe('resolveSessionAssetLabels：@imageN/@videoN 标签解析', () => {
   it('会话不存在或无 sessionsFile 时返回空映射', () => {
     expect(resolveSessionAssetLabels(undefined, 'session-x').size).toBe(0);
     expect(resolveSessionAssetLabels(join(dir, 'sessions.json'), 'session-x').size).toBe(0);
+  });
+});
+
+describe('OOM 自动恢复辅助', () => {
+  it('识别 CUDA OOM 错误并忽略普通错误', () => {
+    expect(isOomError(new Error('ComfyUI 执行出错：CUDA out of memory. Tried to allocate 434 MiB'))).toBe(true);
+    expect(isOomError(new Error('OutOfMemoryError'))).toBe(true);
+    expect(isOomError(new Error('工作流校验失败'))).toBe(false);
+  });
+
+  it('降分辨率保持 64 对齐且不低于 256', () => {
+    expect(scaleResolution({ width: 1024, height: 1024 }, 0.75)).toEqual({ width: 768, height: 768 });
+    expect(scaleResolution({ width: 1024, height: 1024 }, 0.5)).toEqual({ width: 512, height: 512 });
+    expect(scaleResolution({ width: 512, height: 512 }, 0.5)).toEqual({ width: 256, height: 256 });
   });
 });

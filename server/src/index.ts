@@ -68,6 +68,7 @@ import { listAgentModels, runAgentStream, buildAgentInput, generateConversationT
 import { serializeAnalysisForLlm } from './plugin-creator.js';
 import {
   SessionError,
+  appendAssistantVersion,
   appendMessage,
   createSession,
   deleteMessage,
@@ -76,11 +77,15 @@ import {
   forkSession,
   revertSession,
   renameSession,
+  readSessions,
   selectSession,
   sessionList,
   sessionMessages,
+  setMessageVersion,
+  truncateAfterMessage,
   truncateMessages,
   updateLastMessage,
+  type ChatSession,
   type StoredMessage,
 } from './sessions.js';
 import type { ChatReply } from './data.js';
@@ -542,6 +547,23 @@ app.post('/api/sessions/:id/revert', (req, res) => {
     const f = revertSession(SESSIONS_FILE, req.params.id, index);
     const session = f.sessions.find(item => item.id === req.params.id);
     res.json({ ok: true, messages: session?.messages ?? [] });
+  } catch (e) {
+    if (e instanceof SessionError) {
+      res.status(e.code === 'SESSION_NOT_FOUND' ? 404 : 400).json({ error: e.message });
+      return;
+    }
+    throw e;
+  }
+});
+
+/** 切换助手消息的版本（重新生成的多版本切换） */
+app.post('/api/sessions/:id/messages/:index/version', (req, res) => {
+  try {
+    const versionIndex = Number(req.body?.versionIndex);
+    const f = setMessageVersion(SESSIONS_FILE, req.params.id, Number(req.params.index), versionIndex);
+    const session = f.sessions.find(item => item.id === req.params.id);
+    const message = session?.messages[Number(req.params.index)];
+    res.json({ ok: true, message });
   } catch (e) {
     if (e instanceof SessionError) {
       res.status(e.code === 'SESSION_NOT_FOUND' ? 404 : 400).json({ error: e.message });
@@ -1232,6 +1254,30 @@ app.post('/api/chat', async (req, res) => {
   const replaceMessageIndex = typeof req.body?.replaceMessageIndex === 'number' && Number.isInteger(req.body.replaceMessageIndex)
     ? req.body.replaceMessageIndex
     : undefined;
+  const regenerateIndex = typeof req.body?.regenerateIndex === 'number' && Number.isInteger(req.body.regenerateIndex)
+    ? req.body.regenerateIndex
+    : undefined;
+  if (regenerateIndex !== undefined) {
+    if (!sessionId) {
+      res.status(400).json({ error: '重新生成需要有效的 sessionId' });
+      return;
+    }
+    try {
+      const session = readSessions(SESSIONS_FILE).sessions.find(item => item.id === sessionId);
+      if (!session) throw new SessionError('SESSION_NOT_FOUND', `会话不存在: ${sessionId}`);
+      const target = session.messages[regenerateIndex];
+      if (!target) throw new SessionError('MESSAGE_NOT_FOUND', `消息不存在: ${regenerateIndex}`);
+      if (target.role !== 'assistant') throw new SessionError('MESSAGE_NOT_EDITABLE', '只能重新生成助手消息');
+      // 重新生成即进入新分支：旧分支后续消息（包括后续错误）全部丢弃
+      truncateAfterMessage(SESSIONS_FILE, sessionId, regenerateIndex);
+    } catch (e) {
+      if (e instanceof SessionError) {
+        res.status(e.code === 'SESSION_NOT_FOUND' ? 404 : 400).json({ error: e.message });
+        return;
+      }
+      throw e;
+    }
+  }
   if (replaceMessageIndex !== undefined) {
     if (!sessionId) {
       res.status(400).json({ error: '编辑历史消息需要有效的 sessionId' });
@@ -1259,36 +1305,46 @@ app.post('/api/chat', async (req, res) => {
     res.flushHeaders?.();
   }
 
-  // 1. 用户消息落库（会话不存在时自动创建）
-  const append = appendMessage(SESSIONS_FILE, sessionId, {
-    role: 'user',
-    content: message.trim(),
-    assets: Array.isArray(req.body?.assets) ? req.body.assets : undefined,
-  });
-  const sid = append.sessionId;
-
-  // 会话首条消息时，后台用 LLM 生成对话标题（不阻塞主流程；失败保留截断标题）
-  const initialTitle = append.file.sessions.find(s => s.id === sid)?.title ?? '';
-  const isFirstMessage = (append.file.sessions.find(s => s.id === sid)?.messages.length ?? 0) === 1;
-  if (isFirstMessage) {
-    void autoTitleSession(sid, message.trim(), initialTitle);
+  // 1. 用户消息落库（重新生成时不新增用户/助手消息条目）
+  let sid: string;
+  let sessionAfterAppend: ChatSession | undefined;
+  if (regenerateIndex !== undefined) {
+    sid = sessionId!;
+    sessionAfterAppend = readSessions(SESSIONS_FILE).sessions.find(item => item.id === sid);
+  } else {
+    const append = appendMessage(SESSIONS_FILE, sessionId, {
+      role: 'user',
+      content: message.trim(),
+      assets: Array.isArray(req.body?.assets) ? req.body.assets : undefined,
+    });
+    sid = append.sessionId;
+    sessionAfterAppend = append.file.sessions.find(item => item.id === sid);
+    // 会话首条消息时，后台用 LLM 生成对话标题（不阻塞主流程；失败保留截断标题）
+    const initialTitle = sessionAfterAppend?.title ?? '';
+    const isFirstMessage = (sessionAfterAppend?.messages.length ?? 0) === 1;
+    if (isFirstMessage) {
+      void autoTitleSession(sid, message.trim(), initialTitle);
+    }
   }
 
   // 虚构对话历史：开关开启且有配置时**每个请求**都注入（参考 custom-first-control-prompt 的
   // “every request re-injects it”设计——种子消息只在请求路径上，不写入会话日志，
   // 因此必须每次请求都重新前置注入，否则后续轮次模型从 session 恢复的历史中
   // 看不到种子，准则/参考对话会“遗忘”；每次注入字节级一致，保持前缀缓存复用）。
-  // 消息被删除后，切换到无持久化 Pi 会话，并把删除后的可见历史按请求注入，
-  // 从根上避免被删除内容继续留在 Agent 的隐式上下文中。
+  // 消息被删除/重新生成后，切换到无持久化 Pi 会话，并把可见历史按请求注入，
+  // 从根上避免旧版本内容继续留在 Agent 的隐式上下文中。
   const agentCfg = readSettings(SETTINGS_FILE).agent;
   const fabricatedHistory = agentCfg.fabricatedEnabled ? agentCfg.fabricatedHistory : [];
-  const sessionAfterAppend = append.file.sessions.find(item => item.id === sid);
-  const contextVersion = sessionAfterAppend?.contextVersion ?? 0;
-  const contextHistory = contextVersion > 0
-    ? (sessionAfterAppend?.messages ?? []).slice(0, -1)
+  const contextVersion = regenerateIndex !== undefined ? 1 : (sessionAfterAppend?.contextVersion ?? 0);
+  const contextHistory = regenerateIndex !== undefined
+    ? (sessionAfterAppend?.messages ?? []).slice(0, regenerateIndex)
         .filter(item => typeof item.content === 'string' && item.content.trim())
         .map(item => ({ role: item.role, content: item.content }))
-    : undefined;
+    : contextVersion > 0
+      ? (sessionAfterAppend?.messages ?? []).slice(0, -1)
+          .filter(item => typeof item.content === 'string' && item.content.trim())
+          .map(item => ({ role: item.role, content: item.content }))
+      : undefined;
 
   if (isStream) {
 
@@ -1471,7 +1527,7 @@ app.post('/api/chat', async (req, res) => {
       runFinalized = true;
       const canceled = agentController.signal.aborted;
       const stages = canceled ? [{ type: 'error', logs: ['对话已终止'] }] : undefined;
-      appendMessage(SESSIONS_FILE, sid, {
+      const finalAssistant: StoredMessage = {
         role: 'assistant',
         content: fullText || (canceled ? '对话已终止。' : ''),
         thinking: fullThinking || undefined,
@@ -1483,7 +1539,12 @@ app.post('/api/chat', async (req, res) => {
         responseProtocolActive: responseProtocol ? true : undefined,
         responsePolicy: responsePolicyActive ? responsePolicy : undefined,
         stages,
-      });
+      };
+      if (regenerateIndex !== undefined) {
+        appendAssistantVersion(SESSIONS_FILE, sid, regenerateIndex, finalAssistant);
+      } else {
+        appendMessage(SESSIONS_FILE, sid, finalAssistant);
+      }
       publishEvent('agent:end', { sessionId: sid, canceled });
       activityRegistry.finishSession(sid, canceled ? 'canceled' : 'completed');
       taskUnsubscribes.forEach(unsub => unsub());
@@ -1747,12 +1808,21 @@ app.post('/api/chat', async (req, res) => {
   });
 
   // 3. 助手消息落库（首条消息时自动命名已在上面触发）
-  appendMessage(SESSIONS_FILE, sid, {
-    role: 'assistant',
-    content: reply.reply ?? '',
-    stages: reply.stages,
-    jobId: reply.jobId,
-  });
+  if (regenerateIndex !== undefined) {
+    appendAssistantVersion(SESSIONS_FILE, sid, regenerateIndex, {
+      role: 'assistant',
+      content: reply.reply ?? '',
+      stages: reply.stages,
+      jobId: reply.jobId,
+    });
+  } else {
+    appendMessage(SESSIONS_FILE, sid, {
+      role: 'assistant',
+      content: reply.reply ?? '',
+      stages: reply.stages,
+      jobId: reply.jobId,
+    });
+  }
 
   res.json({ ...reply, sessionId: sid });
 });

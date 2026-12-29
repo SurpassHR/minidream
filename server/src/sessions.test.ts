@@ -3,8 +3,9 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import {
-  appendMessage, createSession, deleteMessage, deleteSession, deleteSessions, forkSession, readSessions, renameSession,
-  revertSession, selectSession, sessionList, sessionMessages, truncateMessages, updateLastMessage,
+  appendAssistantVersion, appendMessage, createSession, deleteMessage, deleteSession, deleteSessions, forkSession,
+  readSessions, renameSession, revertSession, selectSession, sessionList, sessionMessages, setMessageVersion,
+  truncateAfterMessage, truncateMessages, updateLastMessage,
 } from './sessions.js';
 
 let dir: string;
@@ -266,6 +267,43 @@ describe('forkSession / revertSession', () => {
     const after = revertSession(file, sid, 2);
     const session = after.sessions.find(s => s.id === sid)!;
     expect(session.messages.map(m => m.content)).toEqual(['你好', '回复一']);
+    expect(session.contextVersion).toBe(1);
+  });
+});
+
+describe('assistant message versions', () => {
+  it('重新生成追加版本并设为当前版本，切换版本更新生效内容与上下文版本', () => {
+    const r = appendMessage(file, null, userMsg('你好'));
+    const sid = r.sessionId;
+    appendMessage(file, sid, { role: 'assistant', content: '旧回复' });
+    const before = readSessions(file).sessions[0]!;
+    const prevContext = before.contextVersion ?? 0;
+
+    let after = appendAssistantVersion(file, sid, 1, { role: 'assistant', content: '新回复' });
+    let session = after.sessions.find(s => s.id === sid)!;
+    expect(session.messages).toHaveLength(2);
+    expect(session.messages[1]).toMatchObject({ content: '新回复', versionIndex: 1 });
+    expect(session.messages[1]?.versions?.map(v => v.content)).toEqual(['旧回复', '新回复']);
+    expect(session.contextVersion).toBe(prevContext + 1);
+
+    after = setMessageVersion(file, sid, 1, 0);
+    session = after.sessions.find(s => s.id === sid)!;
+    expect(session.messages[1]).toMatchObject({ content: '旧回复', versionIndex: 0 });
+    expect(session.messages[1]?.versions?.map(v => v.content)).toEqual(['旧回复', '新回复']);
+    expect(session.contextVersion).toBe(prevContext + 2);
+  });
+});
+
+describe('truncateAfterMessage', () => {
+  it('保留目标消息并丢弃后续旧分支消息', () => {
+    const r = appendMessage(file, null, userMsg('问'));
+    const sid = r.sessionId;
+    appendMessage(file, sid, { role: 'assistant', content: '答一' });
+    appendMessage(file, sid, userMsg('再问'));
+    appendMessage(file, sid, { role: 'assistant', content: '旧分支错误' });
+    const f = truncateAfterMessage(file, sid, 1);
+    const session = f.sessions.find(s => s.id === sid)!;
+    expect(session.messages.map(m => m.content)).toEqual(['问', '答一']);
     expect(session.contextVersion).toBe(1);
   });
 });

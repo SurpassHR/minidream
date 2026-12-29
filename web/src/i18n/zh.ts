@@ -122,6 +122,8 @@ const zh = {
     copyMessage: '复制消息',
     forkMessage: '从此消息创建分支',
     revertMessage: '回退到此处',
+    previousVersion: '上一个版本',
+    nextVersion: '下一个版本',
     saveMessage: '保存并重新发送',
     cancelEdit: '取消',
     routeTitle: '工作流路由',
@@ -211,7 +213,8 @@ const zh = {
     closeVideoPreview: '关闭视频预览',
   },
   lightbox: {
-    ariaLabel: '图片大图预览',
+        preview: '图片预览',
+ariaLabel: '图片大图预览',
     zoomOut: '缩小',
     zoomIn: '放大',
     fit: '适应窗口',

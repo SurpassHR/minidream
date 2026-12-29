@@ -17,17 +17,15 @@ export interface LightboxImage {
   };
 }
 
-const MIN_ZOOM = 0.1; // 可缩小到「适配屏幕」尺寸的 10%
+const MIN_ZOOM = 0.1;
 const MAX_ZOOM = 12;
 const ZOOM_STEP = 1.18;
-/** 适配窗口时四周留白（px），避免图片贴边 */
-const FIT_PADDING = 48;
+const FIT_PADDING = 40;
 
 /**
  * 图片灯箱：
- * - 打开时按窗口适配（contain）并居中，不再以原始尺寸铺满屏幕
- * - 滚轮/按钮缩放（可缩小到适配尺寸以下），缩放中心跟随光标/窗口中心
- * - 拖拽平移，双击恢复适配，关闭按钮 / Esc / 点击遮罩关闭
+ * - 顶部标题栏 + 中央舞台 + 右侧生成信息面板 + 底部悬浮缩放工具条
+ * - 滚轮/按钮缩放，拖拽平移，双击适配，Esc 关闭
  */
 export default function ImageLightbox({
   image,
@@ -37,14 +35,11 @@ export default function ImageLightbox({
   onClose: () => void;
 }) {
   const { t } = useTranslation();
-  const wrapRef = useRef<HTMLDivElement>(null);
+  const stageRef = useRef<HTMLDivElement>(null);
   const imgRef = useRef<HTMLImageElement>(null);
-  /** 适配窗口的基础缩放（contain，≤1，小图不放大） */
   const [baseScale, setBaseScale] = useState(1);
-  /** 相对基础缩放的倍率：1 = 恰好适配屏幕 */
   const [zoom, setZoom] = useState(1);
   const [offset, setOffset] = useState({ x: 0, y: 0 });
-  /** 原始分辨率（加载后读取，显示用） */
   const [naturalSize, setNaturalSize] = useState<{ w: number; h: number } | null>(null);
   const [infoOpen, setInfoOpen] = useState(Boolean(image.generation));
   const [copied, setCopied] = useState(false);
@@ -52,7 +47,6 @@ export default function ImageLightbox({
   const dragStartRef = useRef({ mx: 0, my: 0, ox: 0, oy: 0 });
   const dragMovedRef = useRef(false);
 
-  // 打开新图时重置
   useEffect(() => {
     setBaseScale(1);
     setZoom(1);
@@ -62,7 +56,6 @@ export default function ImageLightbox({
     setCopied(false);
   }, [image.url, image.generation]);
 
-  // Esc 关闭
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') onClose();
@@ -71,32 +64,42 @@ export default function ImageLightbox({
     return () => window.removeEventListener('keydown', onKey);
   }, [onClose]);
 
-  // 图片加载后：contain 适配窗口并居中（大图缩到窗口内，小图保持原尺寸）
   const fitImage = useCallback(() => {
-    const wrap = wrapRef.current;
+    const stage = stageRef.current;
     const img = imgRef.current;
-    if (!wrap || !img || !img.naturalWidth || !img.naturalHeight) return;
+    if (!stage || !img || !img.naturalWidth || !img.naturalHeight) return;
     setNaturalSize({ w: img.naturalWidth, h: img.naturalHeight });
     const scale = Math.min(
-      (wrap.clientWidth - FIT_PADDING * 2) / img.naturalWidth,
-      (wrap.clientHeight - FIT_PADDING * 2) / img.naturalHeight,
+      (stage.clientWidth - FIT_PADDING * 2) / img.naturalWidth,
+      (stage.clientHeight - FIT_PADDING * 2) / img.naturalHeight,
       1,
     );
     setBaseScale(scale);
     setZoom(1);
     setOffset({
-      x: (wrap.clientWidth - img.naturalWidth * scale) / 2,
-      y: (wrap.clientHeight - img.naturalHeight * scale) / 2,
+      x: (stage.clientWidth - img.naturalWidth * scale) / 2,
+      y: (stage.clientHeight - img.naturalHeight * scale) / 2,
     });
   }, []);
 
-  // 按给定倍率围绕中心缩放（按钮用）
+  // 面板开合/窗口尺寸变化后重新适配，避免图片被面板遮挡
+  useEffect(() => {
+    const id = window.requestAnimationFrame(fitImage);
+    return () => window.cancelAnimationFrame(id);
+  }, [infoOpen, fitImage]);
+
+  useEffect(() => {
+    const onResize = () => fitImage();
+    window.addEventListener('resize', onResize);
+    return () => window.removeEventListener('resize', onResize);
+  }, [fitImage]);
+
   const zoomBy = useCallback(
     (factor: number) => {
-      const wrap = wrapRef.current;
-      if (!wrap) return;
-      const cx = wrap.clientWidth / 2;
-      const cy = wrap.clientHeight / 2;
+      const stage = stageRef.current;
+      if (!stage) return;
+      const cx = stage.clientWidth / 2;
+      const cy = stage.clientHeight / 2;
       const next = Math.min(MAX_ZOOM, Math.max(MIN_ZOOM, zoom * factor));
       const k = next / zoom;
       setOffset(prev => ({
@@ -108,22 +111,20 @@ export default function ImageLightbox({
     [zoom],
   );
 
-  // 滚轮缩放（以光标为中心）：wheel 需非 passive 监听才能 preventDefault
   useEffect(() => {
-    const el = wrapRef.current;
+    const el = stageRef.current;
     if (!el) return;
     const onWheel = (e: WheelEvent) => {
       e.preventDefault();
-      const wrap = wrapRef.current;
+      const stage = stageRef.current;
       const img = imgRef.current;
-      if (!wrap || !img) return;
-      const rect = wrap.getBoundingClientRect();
+      if (!stage || !img) return;
+      const rect = stage.getBoundingClientRect();
       const cx = e.clientX - rect.left;
       const cy = e.clientY - rect.top;
       const factor = e.deltaY < 0 ? ZOOM_STEP : 1 / ZOOM_STEP;
       const next = Math.min(MAX_ZOOM, Math.max(MIN_ZOOM, zoom * factor));
       const k = next / zoom;
-      // 保持光标下的图像点不动：offset' = cursor - k * (cursor - offset)
       setOffset(prev => ({
         x: cx - (cx - prev.x) * k,
         y: cy - (cy - prev.y) * k,
@@ -135,7 +136,7 @@ export default function ImageLightbox({
   }, [zoom]);
 
   const onMouseDown = (e: React.MouseEvent) => {
-    if ((e.target as HTMLElement).closest('.lightbox-tools, .lightbox-close, .lightbox-info')) return;
+    if ((e.target as HTMLElement).closest('button')) return;
     e.preventDefault();
     setDragging(true);
     dragMovedRef.current = false;
@@ -153,7 +154,6 @@ export default function ImageLightbox({
 
   const endDrag = () => setDragging(false);
 
-  // 拖拽结束后浏览器会补发 click，避免误关灯箱
   const formatValue = (value: unknown): string => {
     if (typeof value === 'string') return value;
     if (typeof value === 'number' || typeof value === 'boolean') return String(value);
@@ -176,7 +176,7 @@ export default function ImageLightbox({
     }
   };
 
-  const handleBackdropClick = () => {
+  const handleStageClick = () => {
     if (dragMovedRef.current) {
       dragMovedRef.current = false;
       return;
@@ -184,148 +184,190 @@ export default function ImageLightbox({
     onClose();
   };
 
+  const params = image.generation?.params
+    ? Object.entries(image.generation.params).filter(([, value]) => value !== undefined && value !== null)
+    : [];
+
   return (
     <div
-      ref={wrapRef}
-      className={`lightbox${dragging ? ' dragging' : ''}`}
+      className={`lightbox lightbox-v2${dragging ? ' dragging' : ''}`}
       role="dialog"
       aria-modal="true"
       aria-label={t('lightbox.ariaLabel')}
-      onMouseDown={onMouseDown}
-      onMouseMove={onMouseMove}
-      onMouseUp={endDrag}
-      onMouseLeave={endDrag}
-      onClick={handleBackdropClick}
-      onDoubleClick={e => {
-        if ((e.target as HTMLElement).closest('.lightbox-tools, .lightbox-close, .lightbox-info')) return;
-        fitImage();
-      }}
     >
-      <img
-        ref={imgRef}
-        className="lightbox-img"
-        src={image.url}
-        alt={image.alt}
-        draggable={false}
-        onLoad={fitImage}
-        onClick={e => e.stopPropagation()}
-        style={{
-          transform: `translate(${offset.x}px, ${offset.y}px) scale(${baseScale * zoom})`,
-        }}
-      />
-      <div className="lightbox-tools">
-        <Button
-          aria-label={t('lightbox.zoomOut')}
-          title={t('lightbox.zoomOut')}
-          onClick={e => {
-            e.stopPropagation();
-            zoomBy(1 / ZOOM_STEP);
-          }}
-        >
-          −
-        </Button>
-        <Button
-          aria-label={t('lightbox.zoomIn')}
-          title={t('lightbox.zoomIn')}
-          onClick={e => {
-            e.stopPropagation();
-            zoomBy(ZOOM_STEP);
-          }}
-        >
-          +
-        </Button>
-        <Button
-          aria-label={t('lightbox.fit')}
-          title={t('lightbox.fit')}
-          onClick={e => {
+      <header className="lightbox-topbar" onClick={e => e.stopPropagation()}>
+        <div className="lightbox-heading">
+          <span className="lightbox-heading-eyebrow">{t('lightbox.preview')}</span>
+          <span className="lightbox-heading-title" title={image.alt}>{image.alt || t('lightbox.ariaLabel')}</span>
+        </div>
+        <div className="lightbox-topbar-actions">
+          {naturalSize && (
+            <span className="lightbox-heading-meta">{naturalSize.w} × {naturalSize.h}</span>
+          )}
+          {image.generation && (
+            <Button
+              className={`lightbox-info-toggle${infoOpen ? ' active' : ''}`}
+              onClick={() => setInfoOpen(open => !open)}
+              title={t('lightbox.infoToggle')}
+              aria-label={t('lightbox.infoToggle')}
+              aria-pressed={infoOpen}
+            >
+              <svg width="15" height="15" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+                <circle cx="8" cy="8" r="6" stroke="currentColor" strokeWidth="1.3" />
+                <path d="M8 7.2v3.6M8 5.1h.01" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" />
+              </svg>
+              <span>{t('lightbox.infoTitle')}</span>
+            </Button>
+          )}
+          <Button
+            className="lightbox-close-btn"
+            aria-label={t('lightbox.closeAria')}
+            title={t('lightbox.closeAria')}
+            onClick={onClose}
+          >
+            <svg width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+              <path d="m3.5 3.5 9 9m0-9-9 9" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" />
+            </svg>
+          </Button>
+        </div>
+      </header>
+
+      <div className={`lightbox-body${infoOpen && image.generation ? ' with-info' : ''}`}>
+        <div
+          ref={stageRef}
+          className="lightbox-stage"
+          onMouseDown={onMouseDown}
+          onMouseMove={onMouseMove}
+          onMouseUp={endDrag}
+          onMouseLeave={endDrag}
+          onClick={handleStageClick}
+          onDoubleClick={e => {
             e.stopPropagation();
             fitImage();
           }}
         >
-          ⤢
-        </Button>
-        <span className="lightbox-zoom">{Math.round(zoom * 100)}%</span>
+          <img
+            ref={imgRef}
+            className="lightbox-img"
+            src={image.url}
+            alt={image.alt}
+            draggable={false}
+            onLoad={fitImage}
+            onClick={e => e.stopPropagation()}
+            style={{
+              transform: `translate(${offset.x}px, ${offset.y}px) scale(${baseScale * zoom})`,
+            }}
+          />
+          <div className="lightbox-stage-hint">{t('lightbox.hint')}</div>
+        </div>
+
+        {infoOpen && image.generation && (
+          <aside className="lightbox-info" onClick={e => e.stopPropagation()}>
+            <div className="lightbox-info-head">
+              <div>
+                <div className="lightbox-info-eyebrow">{t('lightbox.infoTitle')}</div>
+                {image.generation.workflowId && (
+                  <div className="lightbox-info-workflow">{image.generation.workflowId}</div>
+                )}
+              </div>
+              <Button
+                className="lightbox-info-close"
+                aria-label={t('lightbox.infoClose')}
+                title={t('lightbox.infoClose')}
+                onClick={() => setInfoOpen(false)}
+              >
+                <svg width="14" height="14" viewBox="0 0 14 14" fill="none" aria-hidden="true">
+                  <path d="m3 3 8 8m0-8-8 8" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" />
+                </svg>
+              </Button>
+            </div>
+
+            <section className="lightbox-info-section">
+              <div className="lightbox-info-section-head">
+                <span className="lightbox-info-label">{t('lightbox.prompt')}</span>
+                {image.generation.prompt && (
+                  <Button className="lightbox-copy" onClick={() => void copyPrompt()}>
+                    {copied ? t('lightbox.copied') : t('lightbox.copyPrompt')}
+                  </Button>
+                )}
+              </div>
+              <pre className="lightbox-prompt"><code>{image.generation.prompt || t('lightbox.notRecorded')}</code></pre>
+            </section>
+
+            <dl className="lightbox-info-list">
+              {image.generation.workflowId && (
+                <div><dt>{t('lightbox.workflow')}</dt><dd>{image.generation.workflowId}</dd></div>
+              )}
+              {naturalSize && (
+                <div><dt>{t('lightbox.resolution')}</dt><dd>{naturalSize.w} × {naturalSize.h} px</dd></div>
+              )}
+              {image.generation.ratio && (
+                <div><dt>{t('lightbox.ratio')}</dt><dd>{image.generation.ratio}</dd></div>
+              )}
+              {image.generation.size !== undefined && (
+                <div><dt>{t('lightbox.size')}</dt><dd>{image.generation.size} MP</dd></div>
+              )}
+              {image.generation.createdAt && (
+                <div>
+                  <dt>{t('lightbox.createdAt')}</dt>
+                  <dd>{new Intl.DateTimeFormat(i18n.language, { dateStyle: 'medium', timeStyle: 'short' }).format(image.generation.createdAt)}</dd>
+                </div>
+              )}
+            </dl>
+
+            {params.length > 0 && (
+              <section className="lightbox-info-section">
+                <div className="lightbox-info-label">{t('lightbox.params')}</div>
+                <dl className="lightbox-params">
+                  {params.map(([key, value]) => (
+                    <div key={key}><dt>{key}</dt><dd>{formatValue(value)}</dd></div>
+                  ))}
+                </dl>
+              </section>
+            )}
+          </aside>
+        )}
+      </div>
+
+      <footer className="lightbox-toolbar" onClick={e => e.stopPropagation()}>
+        <div className="lightbox-zoom-group">
+          <Button
+            className="lightbox-tool-btn"
+            aria-label={t('lightbox.zoomOut')}
+            title={t('lightbox.zoomOut')}
+            onClick={() => zoomBy(1 / ZOOM_STEP)}
+          >
+            <svg width="15" height="15" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+              <path d="M3.5 8h9" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" />
+            </svg>
+          </Button>
+          <span className="lightbox-zoom">{Math.round(zoom * 100)}%</span>
+          <Button
+            className="lightbox-tool-btn"
+            aria-label={t('lightbox.zoomIn')}
+            title={t('lightbox.zoomIn')}
+            onClick={() => zoomBy(ZOOM_STEP)}
+          >
+            <svg width="15" height="15" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+              <path d="M3.5 8h9M8 3.5v9" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" />
+            </svg>
+          </Button>
+          <span className="lightbox-toolbar-divider" />
+          <Button
+            className="lightbox-tool-btn"
+            aria-label={t('lightbox.fit')}
+            title={t('lightbox.fit')}
+            onClick={fitImage}
+          >
+            <svg width="15" height="15" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+              <path d="M6 2.5H2.5V6M10 2.5h3.5V6M6 13.5H2.5V10M10 13.5h3.5V10" stroke="currentColor" strokeWidth="1.35" strokeLinecap="round" strokeLinejoin="round" />
+            </svg>
+          </Button>
+        </div>
         {naturalSize && (
           <span className="lightbox-size">{naturalSize.w} × {naturalSize.h} px</span>
         )}
-        {image.generation && (
-          <Button
-            aria-label={t('lightbox.infoToggle')}
-            title={t('lightbox.infoToggle')}
-            className={`lightbox-info-toggle${infoOpen ? ' active' : ''}`}
-            onClick={e => {
-              e.stopPropagation();
-              setInfoOpen(open => !open);
-            }}
-          >
-            i
-          </Button>
-        )}
-      </div>
-      {infoOpen && image.generation && (
-        <aside className="lightbox-info" onClick={e => e.stopPropagation()}>
-          <div className="lightbox-info-head">
-            <strong>{t('lightbox.infoTitle')}</strong>
-            <Button
-              className="lightbox-info-close"
-              aria-label={t('lightbox.infoClose')}
-              title={t('lightbox.infoClose')}
-              onClick={() => setInfoOpen(false)}
-            >
-              ×
-            </Button>
-          </div>
-          <div className="lightbox-info-section">
-            <div className="lightbox-info-label">{t('lightbox.prompt')}</div>
-            <pre className="lightbox-prompt"><code>{image.generation.prompt || t('lightbox.notRecorded')}</code></pre>
-            {image.generation.prompt && (
-              <Button className="lightbox-copy" onClick={() => void copyPrompt()}>
-                {copied ? t('lightbox.copied') : t('lightbox.copyPrompt')}
-              </Button>
-            )}
-          </div>
-          <dl className="lightbox-info-list">
-            {image.generation.workflowId && (
-              <div><dt>{t('lightbox.workflow')}</dt><dd>{image.generation.workflowId}</dd></div>
-            )}
-            {naturalSize && (
-              <div><dt>{t('lightbox.resolution')}</dt><dd>{naturalSize.w} × {naturalSize.h} px</dd></div>
-            )}
-            {image.generation.ratio && (
-              <div><dt>{t('lightbox.ratio')}</dt><dd>{image.generation.ratio}</dd></div>
-            )}
-            {image.generation.size !== undefined && (
-              <div><dt>{t('lightbox.size')}</dt><dd>{image.generation.size} MP</dd></div>
-            )}
-            {image.generation.createdAt && (
-              <div><dt>{t('lightbox.createdAt')}</dt><dd>{new Intl.DateTimeFormat(i18n.language, { dateStyle: 'medium', timeStyle: 'short' }).format(image.generation.createdAt)}</dd></div>
-            )}
-          </dl>
-          {image.generation.params && Object.keys(image.generation.params).length > 0 && (
-            <div className="lightbox-info-section">
-              <div className="lightbox-info-label">{t('lightbox.params')}</div>
-              <dl className="lightbox-params">
-                {Object.entries(image.generation.params)
-                  .filter(([, value]) => value !== undefined && value !== null)
-                  .map(([key, value]) => (
-                    <div key={key}><dt>{key}</dt><dd>{formatValue(value)}</dd></div>
-                  ))}
-              </dl>
-            </div>
-          )}
-        </aside>
-      )}
-      <Button
-        className="lightbox-close"
-        aria-label={t('lightbox.closeAria')}
-        onClick={e => {
-          e.stopPropagation();
-          onClose();
-        }}
-      >
-        ×
-      </Button>
-      <div className="lightbox-hint">{t('lightbox.hint')}</div>
+      </footer>
     </div>
   );
 }

@@ -246,6 +246,10 @@ export interface ChatMessage {
   stages?: ChatStage[];
   jobId?: string;
   taskId?: string;
+  /** 助手消息重新生成产生的版本快照 */
+  versions?: ChatMessage[];
+  /** 当前展示/生效的版本下标 */
+  versionIndex?: number;
   assets?: Array<{
     kind: 'image' | 'video';
     url: string;
@@ -900,6 +904,8 @@ export interface SendChatOptions {
   size?: number;
   /** 编辑历史 user 消息时，从该索引开始截断旧分支，再发送当前 message。 */
   replaceMessageIndex?: number;
+  /** 重新生成指定索引的助手消息：不新增消息条目，同位置追加版本。 */
+  regenerateIndex?: number;
 }
 
 export interface ChatReplyWithSession extends ChatReply {
@@ -1248,6 +1254,19 @@ export async function revertSession(id: string, index: number): Promise<{ ok: bo
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ index }),
+  });
+}
+
+/** 切换助手消息的版本：后续上下文使用新选中的版本内容 */
+export async function setMessageVersion(
+  id: string,
+  index: number,
+  versionIndex: number,
+): Promise<{ ok: boolean; message: ChatMessage }> {
+  return http(`/api/sessions/${encodeURIComponent(id)}/messages/${index}/version`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ versionIndex }),
   });
 }
 

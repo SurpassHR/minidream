@@ -549,7 +549,6 @@ const Composer = forwardRef<ComposerHandle, {
               aria-label={t('composer.stopTitle')}
             >
               <span className="composer-stop-icon" />
-              {t('composer.stop')}
             </Button>
           ) : (
             <Button

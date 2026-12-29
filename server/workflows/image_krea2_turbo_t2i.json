@@ -434,7 +434,8 @@
     },
     "class_type": "Text Multiline",
     "_meta": {
-      "title": "Positive Prompt"
+      "title": "Positive Prompt",
+      "promptPlaceholder": true
     }
   },
   "557": {

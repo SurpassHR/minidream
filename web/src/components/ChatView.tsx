@@ -768,6 +768,7 @@ export default function ChatView({
   messages,
   liveIndex,
   onRegenerate,
+  onSelectVersion,
   onCancelJob,
   onCancelTask,
   onActionCard,
@@ -779,6 +780,7 @@ export default function ChatView({
   messages: ChatMessage[];
   liveIndex?: number | null;
   onRegenerate?: (index: number) => void;
+  onSelectVersion?: (index: number, versionIndex: number) => void;
   onCancelJob?: (jobId: string) => void;
   onCancelTask?: (taskId: string) => void;
   onActionCard?: (card: ActionCardData) => void;
@@ -832,6 +834,31 @@ export default function ChatView({
             <div className="chat-assistant-container">
               {/* 对话气泡：包含思维链、导演阐述文字 */}
               <div className="chat-assistant-bubble-wrap">
+                {m.versions && m.versions.length > 1 && (
+                  <div className="chat-version-switch">
+                    <button
+                      type="button"
+                      className="chat-version-arrow"
+                      disabled={actionsDisabled || (m.versionIndex ?? 0) <= 0}
+                      title={i18n.t('chat.previousVersion')}
+                      aria-label={i18n.t('chat.previousVersion')}
+                      onClick={() => onSelectVersion?.(i, (m.versionIndex ?? 0) - 1)}
+                    >
+                      ‹
+                    </button>
+                    <span className="chat-version-count">{(m.versionIndex ?? 0) + 1} / {m.versions.length}</span>
+                    <button
+                      type="button"
+                      className="chat-version-arrow"
+                      disabled={actionsDisabled || (m.versionIndex ?? 0) >= m.versions.length - 1}
+                      title={i18n.t('chat.nextVersion')}
+                      aria-label={i18n.t('chat.nextVersion')}
+                      onClick={() => onSelectVersion?.(i, (m.versionIndex ?? 0) + 1)}
+                    >
+                      ›
+                    </button>
+                  </div>
+                )}
                 <div className="chat-bubble assistant">
                 <AssistantMessageBody
                   message={m}

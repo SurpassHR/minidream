@@ -25,9 +25,10 @@ function scalarText(value: unknown): string {
 export function extractHistoryOutputs(
   historyOutputs: Record<string, any>,
   outputMappings: WorkflowOutput[],
+  includeHidden = false,
 ): TaskOutputCandidate[] {
   const outputs: TaskOutputCandidate[] = [];
-  for (const mapping of outputMappings.filter(output => !output.hidden)) {
+  for (const mapping of outputMappings.filter(output => includeHidden || !output.hidden)) {
     const nodeOut = historyOutputs[mapping.nodeId];
     if (!nodeOut || typeof nodeOut !== 'object') continue;
 

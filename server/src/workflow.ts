@@ -1526,8 +1526,11 @@ export async function buildPrompt(
     injectedFieldKeys.add(`${input.nodeId}:${input.field}`);
   }
 
-  // 文字输入注入
-  const textInputs = spec.inputs.filter(i => i.kind === 'text' && !i.hidden && values.inputValues?.[i.id] === undefined);
+  // 文字输入注入：优先使用用户启用的可见输入；未配置 manifest 的内置工作流自动识别结果
+  // 全部标记为 hidden（不暴露给 LLM），运行时仍需回退到这些文本输入注入提示词。
+  const candidateTextInputs = spec.inputs.filter(i => i.kind === 'text' && values.inputValues?.[i.id] === undefined);
+  const visibleTextInputs = candidateTextInputs.filter(i => !i.hidden);
+  const textInputs = visibleTextInputs.length > 0 ? visibleTextInputs : candidateTextInputs;
   // 已由提示词注入写入的节点字段：参数循环不得再用默认值覆盖（如 Text Multiline 的 text）
   const promptInjectedKeys = new Set<string>();
   if (textInputs.length > 0) {      const text = values.prompt?.trim();

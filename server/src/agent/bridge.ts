@@ -980,9 +980,9 @@ export async function runAgentStream(
     args.push('--model', options.model.trim());
   }
 
+  // 新版 Pi 的 --tools 是精确允许列表：必须显式匹配 mcp__全名，direct 暴露的 MCP 工具才会出现在模型工具列表中
   args.push(
-
-    '--tools', 'mcp',
+    '--tools', supportsAgentDirMcp() ? 'mcp__director__*' : 'mcp',
     '--exclude-tools', 'bash,read,edit,write,fffind,ffgrep,grep,find,ls,context_tree_query,subagent,subagent_wait,subagent_supervisor,preview_export,studio_repl_send,studio_repl_status,studio_export_pdf,studio_export_html,ask_user_question,source_check,get_search_content,fetch_content',
   );
 

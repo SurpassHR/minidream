@@ -29,6 +29,10 @@ export interface StoredMessage {
   };
   jobId?: string;
   assets?: unknown[];
+  /** 助手消息的重新生成版本快照（不含 versions/versionIndex 本身） */
+  versions?: StoredMessage[];
+  /** 当前展示/生效的版本下标 */
+  versionIndex?: number;
 }
 
 export interface ChatSession {
@@ -262,6 +266,95 @@ export function updateLastMessage(file: string, sessionId: string, msg: StoredMe
   }
   if (idx >= 0) s.messages[idx] = msg;
   else s.messages.push(msg);
+  s.updatedAt = Date.now();
+  return writeSessions(file, f);
+}
+
+function stripVersionMeta(message: StoredMessage): StoredMessage {
+  const { versions: _versions, versionIndex: _versionIndex, ...rest } = message;
+  return rest;
+}
+
+function versionedMessage(active: StoredMessage, versions: StoredMessage[], versionIndex: number): StoredMessage {
+  return {
+    ...stripVersionMeta(active),
+    versions: versions.map(stripVersionMeta),
+    versionIndex,
+  };
+}
+
+/**
+ * 丢弃指定消息之后的全部消息（保留该消息本身）。
+ * 重新生成时旧分支后续对话并不存在，应该被截断；同时提升上下文版本。
+ */
+export function truncateAfterMessage(file: string, sessionId: string, messageIndex: number): SessionFile {
+  const f = readSessions(file);
+  const s = f.sessions.find(x => x.id === sessionId);
+  if (!s) throw new SessionError('SESSION_NOT_FOUND', `会话不存在: ${sessionId}`);
+  if (!Number.isInteger(messageIndex) || messageIndex < 0 || messageIndex >= s.messages.length) {
+    throw new SessionError('MESSAGE_NOT_FOUND', `消息不存在: ${messageIndex}`);
+  }
+  if (s.messages.length > messageIndex + 1) {
+    s.messages.splice(messageIndex + 1);
+    s.contextVersion = (s.contextVersion ?? 0) + 1;
+    s.updatedAt = Date.now();
+    return writeSessions(file, f);
+  }
+  return f;
+}
+
+/** 追加一份新的助手消息版本并设为当前版本（重新生成用）。 */
+export function appendAssistantVersion(
+  file: string,
+  sessionId: string,
+  messageIndex: number,
+  msg: StoredMessage,
+): SessionFile {
+  const f = readSessions(file);
+  const s = f.sessions.find(x => x.id === sessionId);
+  if (!s) throw new SessionError('SESSION_NOT_FOUND', `会话不存在: ${sessionId}`);
+  const target = s.messages[messageIndex];
+  if (!Number.isInteger(messageIndex) || messageIndex < 0 || !target) {
+    throw new SessionError('MESSAGE_NOT_FOUND', `消息不存在: ${messageIndex}`);
+  }
+  if (target.role !== 'assistant') {
+    throw new SessionError('MESSAGE_NOT_EDITABLE', '只能重新生成助手消息');
+  }
+  const existing = Array.isArray(target.versions) && target.versions.length > 0
+    ? target.versions.map(stripVersionMeta)
+    : [stripVersionMeta(target)];
+  const nextVersion = stripVersionMeta({ ...msg, role: 'assistant' });
+  const versions = [...existing, nextVersion];
+  s.messages[messageIndex] = versionedMessage(nextVersion, versions, versions.length - 1);
+  // 新回复生效后旧 Pi 会话上下文已过期，后续对话按最新版本重建上下文
+  s.contextVersion = (s.contextVersion ?? 0) + 1;
+  s.updatedAt = Date.now();
+  return writeSessions(file, f);
+}
+
+/** 切换助手消息的当前版本，并更新上下文版本使后续对话采用新内容。 */
+export function setMessageVersion(
+  file: string,
+  sessionId: string,
+  messageIndex: number,
+  versionIndex: number,
+): SessionFile {
+  const f = readSessions(file);
+  const s = f.sessions.find(x => x.id === sessionId);
+  if (!s) throw new SessionError('SESSION_NOT_FOUND', `会话不存在: ${sessionId}`);
+  const target = s.messages[messageIndex];
+  if (!Number.isInteger(messageIndex) || messageIndex < 0 || !target) {
+    throw new SessionError('MESSAGE_NOT_FOUND', `消息不存在: ${messageIndex}`);
+  }
+  if (target.role !== 'assistant') {
+    throw new SessionError('MESSAGE_NOT_EDITABLE', '只能切换助手消息版本');
+  }
+  const versions = Array.isArray(target.versions) ? target.versions.map(stripVersionMeta) : [];
+  if (!Number.isInteger(versionIndex) || versionIndex < 0 || versionIndex >= versions.length) {
+    throw new SessionError('MESSAGE_NOT_FOUND', `版本不存在: ${versionIndex}`);
+  }
+  s.messages[messageIndex] = versionedMessage(versions[versionIndex]!, versions, versionIndex);
+  s.contextVersion = (s.contextVersion ?? 0) + 1;
   s.updatedAt = Date.now();
   return writeSessions(file, f);
 }
