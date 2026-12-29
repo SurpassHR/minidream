@@ -12,7 +12,6 @@ export default defineConfig({
     proxy: {
       '/api': apiTarget,
       '/assets': apiTarget,
-      '/comfyui': apiTarget,
     },
   },
 });

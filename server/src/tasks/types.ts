@@ -24,7 +24,7 @@ export interface TaskMediaUpload {
 }
 
 export interface TaskOutput {
-  kind: 'image' | 'video' | 'text' | 'number' | 'boolean';
+  kind: 'image' | 'video' | 'audio' | 'text' | 'number' | 'boolean';
   label?: string;
   url: string;
   filename: string;
@@ -67,6 +67,8 @@ export interface TaskItem {
   inputValues?: Record<string, unknown>;
   /** 预先上传到目标提供商 input 目录的具名媒体输入映射（键为 WorkflowInput.id） */
   uploaded?: Record<string, string>;
+  /** 直接指定的参考文件槽位（键为模型 file 输入名，值为 data URL / URL 列表） */
+  files?: Record<string, string[]>;
   /** 工作流实际执行后解析出的有效参数，供产物预览展示 */
   generationParams?: Record<string, unknown>;
   sessionId?: string;
@@ -97,6 +99,8 @@ export interface TaskSubmitInput {
   inputValues?: Record<string, unknown>;
   /** 预先上传到目标提供商 input 目录的具名媒体输入映射（键为 WorkflowInput.id） */
   uploaded?: Record<string, string>;
+  /** 直接指定的参考文件槽位（键为模型 file 输入名，值为 data URL / URL 列表） */
+  files?: Record<string, string[]>;
   sessionId?: string;
   promptGraph?: Record<string, unknown>;
   /** 生成比例（如 16:9 / 智能），用于计算目标分辨率 */

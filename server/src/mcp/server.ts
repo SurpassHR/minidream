@@ -1,40 +1,11 @@
 import http from 'node:http';
 import type { AddressInfo } from 'node:net';
 import type { TaskQueue } from '../tasks/queue.js';
-import { buildSpecsCached, type WorkflowSpec } from '../workflow.js';
-import { summarizeWorkflowsForLlm } from '../workflow-plugin-api.js';
-import { PLUGIN_SKILLS_DIR, generatePluginSkill, readPluginSkill } from '../workflow-skill.js';
-import { parseModelRef } from '../providers.js';
+import { getWorkflows, refreshWorkflows, type WorkflowSpec } from '../workflow.js';
+import { generatePluginSkill } from '../workflow-skill.js';
 import { summarizeCanvasForLlm, type AddCanvasNodeInput, type ConnectCanvasInput, type UpdateCanvasNodeInput } from '../canvas-ops.js';
 import type { CanvasDocument, CanvasSummary } from '../canvas-store.js';
-import type { JsonRpcRequest, JsonRpcResponse, McpCallToolResult, McpToolDescriptor } from './types.js';
-
-export interface OnboardingMcpBridge {
-  listProviders(): Array<{ id: string; name: string; baseUrl: string; enabled: boolean }>;
-  testProvider(args: { providerId?: string; baseUrl?: string }): Promise<{ ok: boolean; baseUrl: string; health: unknown }>;
-  createProvider(args: { name?: string; baseUrl: string }): Promise<{ provider: unknown; health: unknown }>;
-  updateProvider(args: { id: string; name?: string; baseUrl?: string; enabled?: boolean }): Promise<{ provider: unknown }>;
-  deleteProvider(args: { id: string }): Promise<{ ok: boolean }>;
-  importModel(args: {
-    providerId?: string;
-    id?: string;
-    name?: string;
-    filePath?: string;
-    workflowJson?: Record<string, any> | string;
-  }): Promise<{ providerId: string; model: unknown }>;
-  analyzeModel(args: { providerId?: string; modelId: string }): Promise<unknown>;
-  configureModel(args: {
-    providerId?: string;
-    modelId: string;
-    name?: string;
-    description?: string;
-    inputs?: any[];
-    params?: any[];
-    outputs?: any[];
-  }): Promise<{ providerId: string; model: unknown }>;
-  updateModelSkill(args: { providerId?: string; modelId: string; content: string }): Promise<{ ok: boolean; providerId: string; modelId: string }>;
-  deleteModel(args: { providerId?: string; modelId: string }): Promise<{ ok: boolean }>;
-}
+import type { JsonRpcResponse, McpCallToolResult, McpToolDescriptor } from './types.js';
 
 export interface CanvasMcpBridge {
   list(): CanvasSummary[];
@@ -45,6 +16,11 @@ export interface CanvasMcpBridge {
   connect(id: string, links: ConnectCanvasInput[]): Promise<{ canvas: CanvasDocument; connected: Array<Record<string, any>> }>;
   disconnect(id: string, edgeIds: string[]): Promise<{ canvas: CanvasDocument; removed: string[] }>;
   runNode(id: string, nodeId: string): Promise<{ taskId: string; status: string }>;
+}
+
+export interface GatewayMcpBridge {
+  status(): Promise<unknown>;
+  refreshModels(): Promise<unknown>;
 }
 
 export type WorkflowRouteIntent = 'text_to_image' | 'image_to_image' | 'image_upscale' | 'text_to_video' | 'image_to_video' | 'unknown';
@@ -65,30 +41,11 @@ export interface McpServerOptions {
   port?: number;
   taskQueue: TaskQueue;
   onActivity?: (text: string) => void;
-  /** 插件（工作流）启用判定：返回 false 的插件不会出现在 workflow.list，也无法提交 */
-  isWorkflowEnabled?: (id: string) => boolean;
-  /** Agent 是否可轮询生成状态：返回 false 时从工具列表移除 generation.status（进度改由 SSE 推送） */
   isStatusPollingEnabled?: () => boolean;
-  /** 插件 Skill 文件目录；用于读取自定义 Skill，默认仓库默认提供商 Skill 目录 */
-  skillsDir?: string;
-  /** 按提供商解析 Skill 目录（多提供商场景覆盖 skillsDir） */
-  skillsDirFor?: (providerId: string) => string;
-  /** 聚合所有提供商的模型；未配置时仅返回默认提供商 */
-  listModels?: () => Promise<Array<{ providerId: string; spec: WorkflowSpec }>>;
-  /**
-   * 把 workflowId（裸 modelId 或 provider/model）解析为明确提供商与模型。
-   * 裸 id 在多个提供商存在同名模型时应抛错要求指明提供商。
-   */
-  resolveModel?: (ref: string) => Promise<{ providerId: string; spec: WorkflowSpec } | null>;
-  /**
-   * 会话素材标签解析：把 LLM 误传的 `@imageN`/`imageN`/`@videoN`/`videoN` 标签
-   * 解析为已上传到 ComfyUI 的真实文件名；返回 undefined 时保留原值。
-   */
+  /** 会话素材标签解析（保留兼容；默认不在 MCP 层改写，由 TaskQueue 统一解析） */
   sessionAssetResolver?: (sessionId: string | undefined, label: string) => string | undefined;
-  /** 画布编排桥接：配置后暴露 canvas.* MCP 工具 */
   canvas?: CanvasMcpBridge;
-  /** 提供商与模型接入桥接：配置后暴露 provider.* 与 model.* MCP 工具 */
-  onboarding?: OnboardingMcpBridge;
+  gateway?: GatewayMcpBridge;
 }
 
 export interface McpServerInstance {
@@ -98,67 +55,86 @@ export interface McpServerInstance {
   handleRpcMessage(reqBody: any): Promise<JsonRpcResponse>;
 }
 
-/** 图像放大/超分意图关键词（配合参考图自动路由到 SeedVR2 放大工作流） */
 const UPSCALE_INTENT = /放大|超分|upscale|enlarge|提升分辨率|分辨率提升|高清化|变清晰|提高清晰|画质增强|画质提升|增强画质|锐化/i;
+
+function summarizeModels(models: WorkflowSpec[]): unknown[] {
+  return models.map(spec => ({
+    id: spec.id,
+    name: spec.name,
+    description: spec.description,
+    kind: spec.kind,
+    inputs: spec.inputs.filter(i => !i.hidden).map(i => ({
+      id: i.id,
+      kind: i.kind,
+      label: i.label,
+      required: i.required === true,
+      ...(i.primary ? { primary: true } : {}),
+      description: i.description,
+    })),
+    params: spec.params.filter(p => !p.hidden && p.llm !== false && !p.bypass).map(p => ({
+      id: p.id,
+      label: p.label,
+      type: p.type,
+      ...(p.default !== undefined ? { default: p.default } : {}),
+      ...(p.min !== undefined ? { min: p.min } : {}),
+      ...(p.max !== undefined ? { max: p.max } : {}),
+      ...(p.options ? { options: p.options } : {}),
+      description: p.description,
+    })),
+    outputs: spec.outputs.filter(o => !o.hidden).map(o => ({
+      kind: o.kind,
+      label: o.label,
+      description: o.description,
+    })),
+  }));
+}
 
 const MCP_TOOLS: McpToolDescriptor[] = [
   {
     name: 'workflow.list',
-    description: '获取系统支持的工作流列表（紧凑摘要：id、名称、用途描述、输入输出类型与可调参数名及各自用途说明 description）。选择工作流前先调用本工具了解各工作流用途；向用户介绍工作流时用简洁的自然语言总结，不要把工具返回的原始 JSON 贴给用户。',
-    inputSchema: {
-      type: 'object',
-      properties: {},
-    },
+    description: '获取系统支持的模型（网关工作流）列表：id、名称、用途描述、输入输出类型与可调参数及用途说明。选择模型前先调用本工具；向用户介绍时用简洁自然语言总结，不要把原始 JSON 贴给用户。',
+    inputSchema: { type: 'object', properties: {} },
   },
   {
     name: 'workflow.skill',
-    description: '获取某个工作流插件的详细使用说明（Skill）：可控制的 widget 参数（含默认值/范围/选项/applyTo 联动）、输入素材要求与使用规则。选定 workflowId 后如需了解该插件的完整可调参数，调用本工具；不要把这些原始内容转贴给用户。',
+    description: '获取某个模型的详细使用说明（Skill）：输入素材要求、可调参数（默认值/范围/选项/用途）与使用规则。选定 workflowId 后调用本工具了解完整参数；不要原样转贴给用户。',
     inputSchema: {
       type: 'object',
       properties: {
-        workflowId: {
-          type: 'string',
-          description: '工作流插件 ID（来自 workflow.list）',
-        },
+        workflowId: { type: 'string', description: '模型 ID（来自 workflow.list）' },
       },
       required: ['workflowId'],
     },
   },
   {
     name: 'generation.submit',
-    description: '创建并提交生成任务入队（支持图像生成、图像放大与视频生成）',
+    description: '创建并提交生成任务入队（支持图片生成、图片参考编辑与视频生成）',
     inputSchema: {
       type: 'object',
       properties: {
-        workflowId: {
-          type: 'string',
-          description: '工作流模板 ID（如 image_krea2_turbo_t2i、image_seedvr2_upscale 或 video-minimax-h3-t2v，详见 workflow.list）',
-        },
-        prompt: {
-          type: 'string',
-          description: '生图或视频的主提示词（已由导演扩写增强）',
-        },
+        workflowId: { type: 'string', description: '模型 ID（来自 workflow.list）' },
+        prompt: { type: 'string', description: '主提示词（已由导演扩写增强）' },
         images: {
           type: 'array',
           items: { type: 'string' },
-          description: '参考图片文件名/本地路径/URL 列表，也可直接传用户指令中的 @imageN 标签（后端自动解析为对应文件）。用户提供的参考图已由系统上传到 ComfyUI input 目录（见对话【参考图片】段中的文件名），图生图/图生视频时必须按序传入',
+          description: '参考图片文件名/URL 列表，可传【参考图片】段展示的文件名或 @imageN 标签（后端自动解析）',
         },
         videos: {
           type: 'array',
           items: { type: 'string' },
-          description: '可选的输入视频本地路径或 URL 列表，也可直接传 @videoN 标签（后端自动解析为对应文件）',
+          description: '可选的参考视频文件名/URL 列表，可传 @videoN 标签（后端自动解析）',
         },
         params: {
           type: 'object',
-          description: '可选的参数覆盖项，键为 workflow.list 返回的参数 id。除数值参数（steps/cfg/seed 等）外，文本类参数（如负面提示词、风格 tag）也通过这里传入，键如 text-551，值为字符串。',
+          description: '可选的参数覆盖项，键为 workflow.list 返回的参数 id（如 seed/steps/cfg/sampler_name/width/height/negative 等）。',
         },
         inputs: {
           type: 'object',
-          description: '可选的用户定义输入接口值，键为 workflow.skill/workflow.list 中的输入 id；用于 STRING、INT、FLOAT、BOOLEAN 等通用输入。主提示词仍必须使用 prompt。',
+          description: '可选的输入值覆盖项，键为模型输入名；主提示词仍通过 prompt 传入。',
         },
         sessionId: {
           type: 'string',
-          description: '关联的对话会话 ID，用于向当前对话展示实际工作流路由',
+          description: '关联的对话会话 ID，用于展示任务所属会话与解析 @imageN/@videoN。',
         },
       },
       required: ['workflowId', 'prompt'],
@@ -170,24 +146,18 @@ const MCP_TOOLS: McpToolDescriptor[] = [
     inputSchema: {
       type: 'object',
       properties: {
-        taskId: {
-          type: 'string',
-          description: '任务 ID',
-        },
+        taskId: { type: 'string', description: '任务 ID' },
       },
       required: ['taskId'],
     },
   },
   {
     name: 'generation.cancel',
-    description: '取消排队中或正在生成的任务，释放显存与系统资源',
+    description: '取消排队中或正在生成的任务',
     inputSchema: {
       type: 'object',
       properties: {
-        taskId: {
-          type: 'string',
-          description: '要取消的任务 ID',
-        },
+        taskId: { type: 'string', description: '要取消的任务 ID' },
       },
       required: ['taskId'],
     },
@@ -209,14 +179,14 @@ const MCP_TOOLS: McpToolDescriptor[] = [
   },
   {
     name: 'canvas.add_nodes',
-    description: '在画布上新增 text（剧本/笔记）或 generator（文生图/场景/视频生成器）节点；支持按 stage（script/asset/scene/video）自动分列排布',
+    description: '在画布上新增 text（剧本/笔记）或 generator（生成器）节点；支持按 stage（script/asset/scene/video）自动分列排布',
     inputSchema: {
       type: 'object',
       properties: {
         canvasId: { type: 'string', description: '画布 ID，缺省为 default' },
         nodes: {
           type: 'array',
-          description: '要创建的节点数组，每项支持 kind(text|generator)、title、stage(script|asset|scene|video)、content/tone 或 providerId/workflowId/prompt/textInputs/paramValues/ratio',
+          description: '要创建的节点数组，每项支持 kind(text|generator)、title、stage(script|asset|scene|video)、content/tone 或 workflowId/prompt/textInputs/paramValues/ratio',
           items: { type: 'object' },
         },
       },
@@ -230,11 +200,7 @@ const MCP_TOOLS: McpToolDescriptor[] = [
       type: 'object',
       properties: {
         canvasId: { type: 'string', description: '画布 ID，缺省为 default' },
-        updates: {
-          type: 'array',
-          description: '更新项数组，每项必须包含 id',
-          items: { type: 'object' },
-        },
+        updates: { type: 'array', description: '更新项数组，每项必须包含 id', items: { type: 'object' } },
       },
       required: ['updates'],
     },
@@ -246,11 +212,7 @@ const MCP_TOOLS: McpToolDescriptor[] = [
       type: 'object',
       properties: {
         canvasId: { type: 'string', description: '画布 ID，缺省为 default' },
-        nodeIds: {
-          type: 'array',
-          items: { type: 'string' },
-          description: '要删除的节点 ID 列表',
-        },
+        nodeIds: { type: 'array', items: { type: 'string' }, description: '要删除的节点 ID 列表' },
       },
       required: ['nodeIds'],
     },
@@ -278,17 +240,14 @@ const MCP_TOOLS: McpToolDescriptor[] = [
       type: 'object',
       properties: {
         canvasId: { type: 'string', description: '画布 ID，缺省为 default' },
-        edgeIds: {
-          type: 'array',
-          items: { type: 'string' },
-        },
+        edgeIds: { type: 'array', items: { type: 'string' } },
       },
       required: ['edgeIds'],
     },
   },
   {
     name: 'canvas.run_node',
-    description: '触发画布上某个 generator 节点提交到统一任务队列执行（跨模型自动释放显存），完成后会自动在画布上生成真实 image/video 结果节点并建立 output 连线',
+    description: '触发画布上某个 generator 节点提交到统一任务队列执行，完成后会自动在画布上生成真实 image/video 结果节点并建立 output 连线',
     inputSchema: {
       type: 'object',
       properties: {
@@ -299,153 +258,43 @@ const MCP_TOOLS: McpToolDescriptor[] = [
     },
   },
   {
-    name: 'provider.list',
-    description: '列出已配置的 ComfyUI 提供商（id、名称、baseUrl、启用状态）',
+    name: 'gateway.status',
+    description: '查询本地 comfy-gateway 网关的连接状态、地址与当前暴露模型数量',
     inputSchema: { type: 'object', properties: {} },
   },
   {
-    name: 'provider.test',
-    description: '测试某个 ComfyUI 提供商地址或已有提供商 ID 的连通性与版本信息',
-    inputSchema: {
-      type: 'object',
-      properties: {
-        providerId: { type: 'string', description: '已有提供商 ID（与 baseUrl 二选一）' },
-        baseUrl: { type: 'string', description: '要测试的 ComfyUI 服务地址，如 http://127.0.0.1:8188' },
-      },
-    },
-  },
-  {
-    name: 'provider.create',
-    description: '新增 ComfyUI 提供商（建议先调用 provider.test 确认连通）',
-    inputSchema: {
-      type: 'object',
-      properties: {
-        name: { type: 'string', description: '提供商显示名称' },
-        baseUrl: { type: 'string', description: 'ComfyUI 服务地址' },
-      },
-      required: ['baseUrl'],
-    },
-  },
-  {
-    name: 'provider.update',
-    description: '更新已有 ComfyUI 提供商的名称、地址或启用状态',
-    inputSchema: {
-      type: 'object',
-      properties: {
-        id: { type: 'string', description: '提供商 ID' },
-        name: { type: 'string' },
-        baseUrl: { type: 'string' },
-        enabled: { type: 'boolean' },
-      },
-      required: ['id'],
-    },
-  },
-  {
-    name: 'provider.delete',
-    description: '删除指定 ComfyUI 提供商（执行前必须先向用户二次确认）',
-    inputSchema: {
-      type: 'object',
-      properties: {
-        id: { type: 'string', description: '提供商 ID' },
-      },
-      required: ['id'],
-    },
-  },
-  {
-    name: 'model.import',
-    description: '将 ComfyUI 工作流 JSON（内联或本地文件路径）导入到指定提供商并生成初始映射候选',
-    inputSchema: {
-      type: 'object',
-      properties: {
-        providerId: { type: 'string', description: '目标提供商 ID，缺省 default' },
-        id: { type: 'string', description: '可选模型 ID（slug）' },
-        name: { type: 'string', description: '可选模型显示名称' },
-        filePath: { type: 'string', description: '本地工作流 JSON 文件绝对路径' },
-        workflowJson: { description: '内联 ComfyUI 工作流 JSON 对象或字符串' },
-      },
-    },
-  },
-  {
-    name: 'model.analyze',
-    description: '分析某个已导入工作流/模型的结构，返回自动识别的输入、可控制参数与输出候选清单',
-    inputSchema: {
-      type: 'object',
-      properties: {
-        providerId: { type: 'string', description: '提供商 ID，缺省 default' },
-        modelId: { type: 'string', description: '模型 ID' },
-      },
-      required: ['modelId'],
-    },
-  },
-  {
-    name: 'model.configure',
-    description: '保存模型的正式输入/参数/输出映射（必须先展示分析结果并经用户确认后再调用）',
-    inputSchema: {
-      type: 'object',
-      properties: {
-        providerId: { type: 'string', description: '提供商 ID，缺省 default' },
-        modelId: { type: 'string', description: '模型 ID' },
-        name: { type: 'string' },
-        description: { type: 'string' },
-        inputs: { type: 'array', items: { type: 'object' } },
-        params: { type: 'array', items: { type: 'object' } },
-        outputs: { type: 'array', items: { type: 'object' } },
-      },
-      required: ['modelId'],
-    },
-  },
-  {
-    name: 'model.update_skill',
-    description: '按 provider-model-onboarding 规范写入或更新某个模型的 SKILL.md 使用说明',
-    inputSchema: {
-      type: 'object',
-      properties: {
-        providerId: { type: 'string', description: '提供商 ID，缺省 default' },
-        modelId: { type: 'string', description: '模型 ID' },
-        content: { type: 'string', description: '完整 SKILL.md 内容' },
-      },
-      required: ['modelId', 'content'],
-    },
-  },
-  {
-    name: 'model.delete',
-    description: '删除指定提供商下的模型映射与导入工作流（执行前必须先向用户二次确认）',
-    inputSchema: {
-      type: 'object',
-      properties: {
-        providerId: { type: 'string', description: '提供商 ID，缺省 default' },
-        modelId: { type: 'string', description: '模型 ID' },
-      },
-      required: ['modelId'],
-    },
+    name: 'gateway.models.refresh',
+    description: '重新从网关拉取模型列表与参数定义（网关后台新增/修改模型后使用）',
+    inputSchema: { type: 'object', properties: {} },
   },
 ];
 
 export function createDirectorMCPServer(
   taskQueue: TaskQueue,
-  isWorkflowEnabled?: (id: string) => boolean,
+  _isWorkflowEnabled?: (id: string) => boolean,
   isStatusPollingEnabled?: () => boolean,
   sessionAssetResolver?: (sessionId: string | undefined, label: string) => string | undefined,
   extra?: Partial<McpServerOptions>,
 ): McpServerInstance {
-  return createMcpServer({ taskQueue, isWorkflowEnabled, isStatusPollingEnabled, sessionAssetResolver, ...extra });
+  return createMcpServer({ taskQueue, isStatusPollingEnabled, sessionAssetResolver, ...extra });
 }
 
 export function createMcpServer(options: McpServerOptions): McpServerInstance {
-  const { taskQueue, onActivity, isWorkflowEnabled, isStatusPollingEnabled } = options;
-  const skillsDir = options.skillsDir ?? PLUGIN_SKILLS_DIR;
-  const skillsDirOf = (providerId: string): string => options.skillsDirFor?.(providerId) ?? skillsDir;
-  const workflowEnabled = isWorkflowEnabled ?? (() => true);
-  const resolveModel = async (ref: string): Promise<{ providerId: string; spec: WorkflowSpec } | null> => {
-    if (options.resolveModel) return options.resolveModel(ref);
-    const parsed = parseModelRef(ref);
-    if (parsed.providerId && parsed.providerId !== 'default') return null;
-    const spec = (await buildSpecsCached()).find(s => s.id === parsed.modelId);
-    return spec ? { providerId: 'default', spec } : null;
-  };
+  const { taskQueue, onActivity, isStatusPollingEnabled, sessionAssetResolver } = options;
   const statusPollingEnabled = isStatusPollingEnabled ?? (() => true);
   let server: http.Server | null = null;
   let serverUrl: string | undefined;
+
+  const findModel = async (ref: string): Promise<WorkflowSpec | undefined> => {
+    const id = ref.includes('/') ? ref.slice(ref.lastIndexOf('/') + 1) : ref;
+    let models = await getWorkflows();
+    let spec = models.find(m => m.id === id || m.id === ref);
+    if (!spec) {
+      models = await refreshWorkflows().catch(() => models);
+      spec = models.find(m => m.id === id || m.id === ref);
+    }
+    return spec;
+  };
 
   async function handleToolCall(name: string, args: Record<string, any> = {}): Promise<McpCallToolResult> {
     try {
@@ -456,87 +305,31 @@ export function createMcpServer(options: McpServerOptions): McpServerInstance {
 
     switch (name) {
       case 'workflow.list': {
-        const models = options.listModels
-          ? (await options.listModels()).filter(model => workflowEnabled(model.spec.id))
-          : (await buildSpecsCached()).filter(s => workflowEnabled(s.id)).map(spec => ({ providerId: 'default', spec }));
-        const summary = models.flatMap(model => summarizeWorkflowsForLlm([model.spec], model.providerId));
-        return {
-          content: [{ type: 'text', text: JSON.stringify(summary, null, 2) }],
-        };
+        const models = await getWorkflows().catch(() => [] as WorkflowSpec[]);
+        return { content: [{ type: 'text', text: JSON.stringify(summarizeModels(models), null, 2) }] };
       }
 
       case 'workflow.skill': {
         if (typeof args.workflowId !== 'string' || !args.workflowId.trim()) {
-          return {
-            content: [{ type: 'text', text: '错误: workflowId 为必填参数' }],
-            isError: true,
-          };
+          return { content: [{ type: 'text', text: '错误: workflowId 为必填参数' }], isError: true };
         }
-        // 已有落盘 Skill 时直接按 provider/model 读取，避免为读取技能触发整份模型清单探测
-        const quickRef = parseModelRef(String(args.workflowId));
-        const quickProvider = quickRef.providerId ?? 'default';
-        const quickSkill = readPluginSkill(quickRef.modelId, skillsDirOf(quickProvider));
-        if (quickSkill) {
-          if (!workflowEnabled(quickRef.modelId)) {
-            return {
-              content: [{ type: 'text', text: `插件「${quickRef.modelId}」未启用，无法获取其 Skill` }],
-              isError: true,
-            };
-          }
-          return { content: [{ type: 'text', text: quickSkill }] };
+        const spec = await findModel(String(args.workflowId));
+        if (!spec) {
+          return { content: [{ type: 'text', text: `未找到模型: ${args.workflowId}` }], isError: true };
         }
-        let resolved: { providerId: string; spec: WorkflowSpec } | null = null;
-        try {
-          resolved = await resolveModel(args.workflowId);
-        } catch (error) {
-          return {
-            content: [{ type: 'text', text: (error as Error).message }],
-            isError: true,
-          };
-        }
-        if (!resolved) {
-          return {
-            content: [{ type: 'text', text: `未找到工作流: ${args.workflowId}` }],
-            isError: true,
-          };
-        }
-        const { providerId, spec } = resolved;
-        if (!workflowEnabled(spec.id)) {
-          return {
-            content: [{ type: 'text', text: `插件「${spec.id}」未启用，无法获取其 Skill` }],
-            isError: true,
-          };
-        }
-        return {
-          content: [{ type: 'text', text: readPluginSkill(spec.id, skillsDirOf(providerId)) ?? generatePluginSkill(spec) }],
-        };
+        return { content: [{ type: 'text', text: generatePluginSkill(spec) }] };
       }
 
       case 'generation.submit': {
         if (!args.workflowId || !args.prompt) {
-          return {
-            content: [{ type: 'text', text: '错误: workflowId 与 prompt 为必填参数' }],
-            isError: true,
-          };
+          return { content: [{ type: 'text', text: '错误: workflowId 与 prompt 为必填参数' }], isError: true };
         }
         const requestedWorkflowId = String(args.workflowId);
-        let resolvedModel: { providerId: string; spec: WorkflowSpec } | null = null;
-        try {
-          resolvedModel = await resolveModel(requestedWorkflowId);
-        } catch (error) {
-          return {
-            content: [{ type: 'text', text: `错误: ${(error as Error).message}` }],
-            isError: true,
-          };
+        const spec = await findModel(requestedWorkflowId);
+        if (!spec) {
+          return { content: [{ type: 'text', text: `未找到模型: ${requestedWorkflowId}` }], isError: true };
         }
-        if (!resolvedModel) {
-          return {
-            content: [{ type: 'text', text: `未找到工作流: ${requestedWorkflowId}` }],
-            isError: true,
-          };
-        }
-        let providerId = resolvedModel.providerId;
-        let workflowId = resolvedModel.spec.id;
+        let workflowId = spec.id;
         const promptText = String(args.prompt || '');
         const hasImages = Array.isArray(args.images) && args.images.length > 0;
         const hasVideos = Array.isArray(args.videos) && args.videos.length > 0;
@@ -545,59 +338,47 @@ export function createMcpServer(options: McpServerOptions): McpServerInstance {
           : hasImages
             ? (UPSCALE_INTENT.test(promptText) ? 'image_upscale' : 'image_to_image')
             : 'text_to_image';
-        // 用户提供参考图且意图为图像放大/超分时，确定性路由到 SeedVR2 放大工作流，
-        // 避免 Agent 误用文生图工作流（其无图像输入，参考图会被丢弃）。
-        const routed =
-          hasImages &&
-          !hasVideos &&
-          UPSCALE_INTENT.test(promptText) &&
-          workflowId !== 'image_seedvr2_upscale';
-        if (routed) {
-          const upscale = await resolveModel('image_seedvr2_upscale').catch(() => null);
+        let routed = false;
+        let routedReason = '沿用请求的模型';
+        if (hasImages && !hasVideos && UPSCALE_INTENT.test(promptText) && spec.inputs.every(i => i.kind !== 'image')) {
+          const models = await getWorkflows().catch(() => [] as WorkflowSpec[]);
+          const upscale = models.find(m => /seedvr|upscale|超分|放大/i.test(`${m.id} ${m.name}`) && m.inputs.some(i => i.kind === 'image'));
           if (upscale) {
-            providerId = upscale.providerId;
-            workflowId = upscale.spec.id;
+            workflowId = upscale.id;
+            routed = true;
+            routedReason = '检测到参考图与放大意图，自动路由到支持参考图的放大模型';
           }
         }
+        if (!routed && hasImages && spec.inputs.every(i => i.kind !== 'image')) {
+          return {
+            content: [{ type: 'text', text: `错误: 模型 ${spec.id} 不接受参考图输入，请选择支持参考图的模型` }],
+            isError: true,
+          };
+        }
+        const resolveAssetLabel = (raw: string): string => {
+          const trimmed = raw.trim();
+          if (!/^@?(image|video)\d+$/i.test(trimmed)) return raw;
+          return sessionAssetResolver?.(args.sessionId ? String(args.sessionId) : undefined, trimmed) ?? raw;
+        };
         console.log(
-          `[generation.submit] provider=${providerId} workflowId=${requestedWorkflowId}${routed ? ` -> ${workflowId}` : ''} ` +
+          `[generation.submit] workflowId=${requestedWorkflowId}${routed ? ` -> ${workflowId}` : ''} ` +
             `intent=${intent} images=${hasImages ? args.images.length : 0} videos=${hasVideos ? args.videos.length : 0} ` +
             `prompt=${promptText.slice(0, 300)}`,
         );
         const route: WorkflowRoute = {
           requestedWorkflowId,
           finalWorkflowId: workflowId,
-          providerId,
+          providerId: 'default',
           intent,
           referenceImageCount: hasImages ? args.images.length : 0,
           referenceVideoCount: hasVideos ? args.videos.length : 0,
           forced: routed,
-          reason: routed
-            ? '检测到参考图与图像放大意图，后端强制使用 SeedVR2 图像放大工作流'
-            : workflowId === requestedWorkflowId
-              ? '沿用 Agent 请求的工作流'
-              : '后端路由到兼容输入的工作流',
-        };
-        if (!workflowEnabled(workflowId)) {
-          return {
-            content: [{ type: 'text', text: `错误: 插件「${workflowId}」未启用，无法提交生成任务` }],
-            isError: true,
-          };
-        }
-        // 兜底解析素材标签：Agent 可能把用户指令中的 @imageN/@videoN 标签原样传入，
-        // 而不是【参考图片】/【参考视频】段展示的真实文件名，导致 ComfyUI 校验失败。
-        const resolveAssetLabel = (raw: string): string => {
-          const trimmed = raw.trim();
-          if (!/^@?(image|video)\d+$/i.test(trimmed)) return raw;
-          return options.sessionAssetResolver?.(
-            args.sessionId ? String(args.sessionId) : undefined,
-            trimmed,
-          ) ?? raw;
+          reason: routedReason,
         };
         const task = taskQueue.submit({
           workflowId,
-          providerId,
-          prompt: String(args.prompt),
+          providerId: 'default',
+          prompt: promptText,
           images: Array.isArray(args.images) ? args.images.map(v => resolveAssetLabel(String(v))) : undefined,
           videos: Array.isArray(args.videos) ? args.videos.map(v => resolveAssetLabel(String(v))) : undefined,
           params: args.params && typeof args.params === 'object' ? args.params : undefined,
@@ -605,25 +386,19 @@ export function createMcpServer(options: McpServerOptions): McpServerInstance {
           sessionId: args.sessionId ? String(args.sessionId) : undefined,
         });
         console.log(`[generation.submit] 已入队 taskId=${task.id} status=${task.status}`);
-
         const routedResult = { ...route, taskId: task.id };
-
         return {
-          content: [
-            {
-              type: 'text',
-              text: JSON.stringify({
-                taskId: task.id,
-                status: task.status,
-                workflowId: task.workflowId,
-                providerId: task.providerId,
-                route: routedResult,
-                message: routed
-                  ? '任务已提交（检测到图像放大意图，已自动路由到 SeedVR2 图像放大工作流）'
-                  : '任务已成功提交至队列',
-              }),
-            },
-          ],
+          content: [{
+            type: 'text',
+            text: JSON.stringify({
+              taskId: task.id,
+              status: task.status,
+              workflowId: task.workflowId,
+              providerId: task.providerId,
+              route: routedResult,
+              message: routed ? `任务已提交（已自动路由到 ${workflowId}）` : '任务已成功提交至队列',
+            }),
+          }],
         };
       }
 
@@ -634,20 +409,9 @@ export function createMcpServer(options: McpServerOptions): McpServerInstance {
             isError: true,
           };
         }
-        if (!args.taskId) {
-          return {
-            content: [{ type: 'text', text: '错误: taskId 为必填参数' }],
-            isError: true,
-          };
-        }
+        if (!args.taskId) return { content: [{ type: 'text', text: '错误: taskId 为必填参数' }], isError: true };
         const task = taskQueue.get(String(args.taskId));
-        if (!task) {
-          return {
-            content: [{ type: 'text', text: `未找到任务: ${args.taskId}` }],
-            isError: true,
-          };
-        }
-        // 脱敏返回：产物会自动展示在界面上，不向 Agent 暴露内部文件名/路径/URL
+        if (!task) return { content: [{ type: 'text', text: `未找到任务: ${args.taskId}` }], isError: true };
         const safeTask = {
           id: task.id,
           type: task.type,
@@ -663,30 +427,21 @@ export function createMcpServer(options: McpServerOptions): McpServerInstance {
           updatedAt: task.updatedAt,
           outputCount: task.outputs?.length ?? 0,
         };
-        return {
-          content: [{ type: 'text', text: JSON.stringify(safeTask, null, 2) }],
-        };
+        return { content: [{ type: 'text', text: JSON.stringify(safeTask, null, 2) }] };
       }
 
       case 'generation.cancel': {
-        if (!args.taskId) {
-          return {
-            content: [{ type: 'text', text: '错误: taskId 为必填参数' }],
-            isError: true,
-          };
-        }
+        if (!args.taskId) return { content: [{ type: 'text', text: '错误: taskId 为必填参数' }], isError: true };
         const canceled = taskQueue.cancel(String(args.taskId));
         return {
-          content: [
-            {
-              type: 'text',
-              text: JSON.stringify({
-                taskId: args.taskId,
-                canceled,
-                message: canceled ? '任务已成功取消' : '任务不存在或已在终止状态',
-              }),
-            },
-          ],
+          content: [{
+            type: 'text',
+            text: JSON.stringify({
+              taskId: args.taskId,
+              canceled,
+              message: canceled ? '任务已成功取消' : '任务不存在或已在终止状态',
+            }),
+          }],
         };
       }
 
@@ -787,162 +542,26 @@ export function createMcpServer(options: McpServerOptions): McpServerInstance {
         }
       }
 
-      case 'provider.list': {
-        if (!options.onboarding) return { content: [{ type: 'text', text: '提供商接入功能未启用' }], isError: true };
-        return { content: [{ type: 'text', text: JSON.stringify({ providers: options.onboarding.listProviders() }, null, 2) }] };
-      }
-
-      case 'provider.test': {
-        if (!options.onboarding) return { content: [{ type: 'text', text: '提供商接入功能未启用' }], isError: true };
+      case 'gateway.status': {
+        if (!options.gateway) return { content: [{ type: 'text', text: '网关管理功能未启用' }], isError: true };
         try {
-          const result = await options.onboarding.testProvider({
-            providerId: typeof args.providerId === 'string' ? args.providerId : undefined,
-            baseUrl: typeof args.baseUrl === 'string' ? args.baseUrl : undefined,
-          });
-          return { content: [{ type: 'text', text: JSON.stringify(result, null, 2) }] };
+          return { content: [{ type: 'text', text: JSON.stringify(await options.gateway.status(), null, 2) }] };
         } catch (err) {
           return { content: [{ type: 'text', text: `错误: ${(err as Error).message}` }], isError: true };
         }
       }
 
-      case 'provider.create': {
-        if (!options.onboarding) return { content: [{ type: 'text', text: '提供商接入功能未启用' }], isError: true };
-        if (typeof args.baseUrl !== 'string' || !args.baseUrl.trim()) {
-          return { content: [{ type: 'text', text: '错误: baseUrl 为必填参数' }], isError: true };
-        }
+      case 'gateway.models.refresh': {
+        if (!options.gateway) return { content: [{ type: 'text', text: '网关管理功能未启用' }], isError: true };
         try {
-          const result = await options.onboarding.createProvider({
-            name: typeof args.name === 'string' ? args.name : undefined,
-            baseUrl: args.baseUrl,
-          });
-          return { content: [{ type: 'text', text: JSON.stringify(result, null, 2) }] };
-        } catch (err) {
-          return { content: [{ type: 'text', text: `错误: ${(err as Error).message}` }], isError: true };
-        }
-      }
-
-      case 'provider.update': {
-        if (!options.onboarding) return { content: [{ type: 'text', text: '提供商接入功能未启用' }], isError: true };
-        if (typeof args.id !== 'string' || !args.id.trim()) {
-          return { content: [{ type: 'text', text: '错误: id 为必填参数' }], isError: true };
-        }
-        try {
-          const result = await options.onboarding.updateProvider({
-            id: args.id,
-            name: typeof args.name === 'string' ? args.name : undefined,
-            baseUrl: typeof args.baseUrl === 'string' ? args.baseUrl : undefined,
-            enabled: typeof args.enabled === 'boolean' ? args.enabled : undefined,
-          });
-          return { content: [{ type: 'text', text: JSON.stringify(result, null, 2) }] };
-        } catch (err) {
-          return { content: [{ type: 'text', text: `错误: ${(err as Error).message}` }], isError: true };
-        }
-      }
-
-      case 'provider.delete': {
-        if (!options.onboarding) return { content: [{ type: 'text', text: '提供商接入功能未启用' }], isError: true };
-        if (typeof args.id !== 'string' || !args.id.trim()) {
-          return { content: [{ type: 'text', text: '错误: id 为必填参数' }], isError: true };
-        }
-        try {
-          const result = await options.onboarding.deleteProvider({ id: args.id });
-          return { content: [{ type: 'text', text: JSON.stringify(result, null, 2) }] };
-        } catch (err) {
-          return { content: [{ type: 'text', text: `错误: ${(err as Error).message}` }], isError: true };
-        }
-      }
-
-      case 'model.import': {
-        if (!options.onboarding) return { content: [{ type: 'text', text: '模型接入功能未启用' }], isError: true };
-        try {
-          const result = await options.onboarding.importModel({
-            providerId: typeof args.providerId === 'string' ? args.providerId : undefined,
-            id: typeof args.id === 'string' ? args.id : undefined,
-            name: typeof args.name === 'string' ? args.name : undefined,
-            filePath: typeof args.filePath === 'string' ? args.filePath : undefined,
-            workflowJson: args.workflowJson,
-          });
-          return { content: [{ type: 'text', text: JSON.stringify(result, null, 2) }] };
-        } catch (err) {
-          return { content: [{ type: 'text', text: `错误: ${(err as Error).message}` }], isError: true };
-        }
-      }
-
-      case 'model.analyze': {
-        if (!options.onboarding) return { content: [{ type: 'text', text: '模型接入功能未启用' }], isError: true };
-        if (typeof args.modelId !== 'string' || !args.modelId.trim()) {
-          return { content: [{ type: 'text', text: '错误: modelId 为必填参数' }], isError: true };
-        }
-        try {
-          const result = await options.onboarding.analyzeModel({
-            providerId: typeof args.providerId === 'string' ? args.providerId : undefined,
-            modelId: args.modelId,
-          });
-          return { content: [{ type: 'text', text: JSON.stringify(result, null, 2) }] };
-        } catch (err) {
-          return { content: [{ type: 'text', text: `错误: ${(err as Error).message}` }], isError: true };
-        }
-      }
-
-      case 'model.configure': {
-        if (!options.onboarding) return { content: [{ type: 'text', text: '模型接入功能未启用' }], isError: true };
-        if (typeof args.modelId !== 'string' || !args.modelId.trim()) {
-          return { content: [{ type: 'text', text: '错误: modelId 为必填参数' }], isError: true };
-        }
-        try {
-          const result = await options.onboarding.configureModel({
-            providerId: typeof args.providerId === 'string' ? args.providerId : undefined,
-            modelId: args.modelId,
-            name: typeof args.name === 'string' ? args.name : undefined,
-            description: typeof args.description === 'string' ? args.description : undefined,
-            inputs: Array.isArray(args.inputs) ? args.inputs : undefined,
-            params: Array.isArray(args.params) ? args.params : undefined,
-            outputs: Array.isArray(args.outputs) ? args.outputs : undefined,
-          });
-          return { content: [{ type: 'text', text: JSON.stringify(result, null, 2) }] };
-        } catch (err) {
-          return { content: [{ type: 'text', text: `错误: ${(err as Error).message}` }], isError: true };
-        }
-      }
-
-      case 'model.update_skill': {
-        if (!options.onboarding) return { content: [{ type: 'text', text: '模型接入功能未启用' }], isError: true };
-        if (typeof args.modelId !== 'string' || !args.modelId.trim() || typeof args.content !== 'string' || !args.content.trim()) {
-          return { content: [{ type: 'text', text: '错误: modelId 与 content 为必填参数' }], isError: true };
-        }
-        try {
-          const result = await options.onboarding.updateModelSkill({
-            providerId: typeof args.providerId === 'string' ? args.providerId : undefined,
-            modelId: args.modelId,
-            content: args.content,
-          });
-          return { content: [{ type: 'text', text: JSON.stringify(result, null, 2) }] };
-        } catch (err) {
-          return { content: [{ type: 'text', text: `错误: ${(err as Error).message}` }], isError: true };
-        }
-      }
-
-      case 'model.delete': {
-        if (!options.onboarding) return { content: [{ type: 'text', text: '模型接入功能未启用' }], isError: true };
-        if (typeof args.modelId !== 'string' || !args.modelId.trim()) {
-          return { content: [{ type: 'text', text: '错误: modelId 为必填参数' }], isError: true };
-        }
-        try {
-          const result = await options.onboarding.deleteModel({
-            providerId: typeof args.providerId === 'string' ? args.providerId : undefined,
-            modelId: args.modelId,
-          });
-          return { content: [{ type: 'text', text: JSON.stringify(result, null, 2) }] };
+          return { content: [{ type: 'text', text: JSON.stringify(await options.gateway.refreshModels(), null, 2) }] };
         } catch (err) {
           return { content: [{ type: 'text', text: `错误: ${(err as Error).message}` }], isError: true };
         }
       }
 
       default:
-        return {
-          content: [{ type: 'text', text: `未知工具: ${name}` }],
-          isError: true,
-        };
+        return { content: [{ type: 'text', text: `未知工具: ${name}` }], isError: true };
     }
   }
 
@@ -952,11 +571,7 @@ export function createMcpServer(options: McpServerOptions): McpServerInstance {
     const params = reqBody?.params || {};
 
     if (!method || typeof method !== 'string') {
-      return {
-        jsonrpc: '2.0',
-        id,
-        error: { code: -32600, message: 'Invalid Request: missing method' },
-      };
+      return { jsonrpc: '2.0', id, error: { code: -32600, message: 'Invalid Request: missing method' } };
     }
 
     if (method === 'initialize') {
@@ -965,15 +580,8 @@ export function createMcpServer(options: McpServerOptions): McpServerInstance {
         id,
         result: {
           protocolVersion: '2024-11-05',
-          capabilities: {
-            tools: {
-              listChanged: false,
-            },
-          },
-          serverInfo: {
-            name: 'minidream-mcp',
-            version: '1.0.0',
-          },
+          capabilities: { tools: { listChanged: false } },
+          serverInfo: { name: 'minidream-mcp', version: '2.0.0' },
         },
       };
     }
@@ -988,54 +596,28 @@ export function createMcpServer(options: McpServerOptions): McpServerInstance {
                 ? { ...tool, description: tool.description + '（提交后任务自动执行，进度与产物会通过事件流自动推送，无需轮询状态）' }
                 : tool,
             );
-      return {
-        jsonrpc: '2.0',
-        id,
-        result: {
-          tools,
-        },
-      };
+      return { jsonrpc: '2.0', id, result: { tools } };
     }
 
     if (method === 'tools/call') {
       const toolName = params?.name;
       const toolArgs = params?.arguments || {};
       if (!toolName || typeof toolName !== 'string') {
-        return {
-          jsonrpc: '2.0',
-          id,
-          error: { code: -32602, message: 'Invalid params: missing tool name' },
-        };
+        return { jsonrpc: '2.0', id, error: { code: -32602, message: 'Invalid params: missing tool name' } };
       }
-
       const callRes = await handleToolCall(toolName, toolArgs);
-      return {
-        jsonrpc: '2.0',
-        id,
-        result: callRes,
-      };
+      return { jsonrpc: '2.0', id, result: callRes };
     }
 
-    if (method === 'ping') {
-      return {
-        jsonrpc: '2.0',
-        id,
-        result: {},
-      };
-    }
+    if (method === 'ping') return { jsonrpc: '2.0', id, result: {} };
 
-    return {
-      jsonrpc: '2.0',
-      id,
-      error: { code: -32601, message: `Method not found: ${method}` },
-    };
+    return { jsonrpc: '2.0', id, error: { code: -32601, message: `Method not found: ${method}` } };
   }
 
   return {
     start(): Promise<{ port: number; url: string }> {
       return new Promise((resolve, reject) => {
         server = http.createServer((req, res) => {
-          // 允许跨域与基础 options 请求
           res.setHeader('Access-Control-Allow-Origin', '*');
           res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
           res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization');

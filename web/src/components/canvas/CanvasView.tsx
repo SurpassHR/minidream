@@ -65,6 +65,7 @@ import {
   inputSlotPortPosition,
   isVideoWorkflow,
   resolveEffectiveParams,
+  resolveLoraOverrides,
 } from './canvasWorkflowSchema';
 import './CanvasView.css';
 
@@ -81,6 +82,13 @@ const MAX_HISTORY = 60;
 const NODE_HEADER_HEIGHT = 32;
 const EMPTY_REFS: ConnectedReferenceItem[] = [];
 const EMPTY_WORKFLOWS: WorkflowSpec[] = [];
+
+/** 旧版本地工作流 ID → 网关模型 ID 的一次性迁移映射 */
+const LEGACY_WORKFLOW_ALIASES: Record<string, string> = {
+  image_krea2_turbo_t2i: 'krea2-t2i',
+  'video-minimax-h3-r2v': 'mmh3-ref2v',
+  'video-minimax-h3-i2v': 'mmh3-fl2v',
+};
 
 function setsEqual(a: Set<string>, b: Set<string>): boolean {
   if (a.size !== b.size) return false;
@@ -595,7 +603,7 @@ export default function CanvasView({
     const defaultWorkflowId = defaultSpec?.id ?? 'demo-flux';
     const schema = extractWorkflowSchema(defaultSpec);
     const mode: 'image' | 'video' = isVideoWorkflow(defaultSpec) ? 'video' : 'image';
-    const defaultParams = defaultParamValues(schema.params);
+    const defaultParams = defaultParamValues(schema.params, schema.loraGroups);
     const primaryTextId = schema.textInputs[0]?.id ?? 'prompt';
     const node: GeneratorCanvasNode = {
       id,
@@ -643,7 +651,7 @@ export default function CanvasView({
     const spec = (workflowsByProviderRef.current[providerId] ?? []).find(wf => wf.id === workflowId);
     const schema = extractWorkflowSchema(spec);
     const mode: 'image' | 'video' = isVideoWorkflow(spec) ? 'video' : 'image';
-    const defaultParams = defaultParamValues(schema.params);
+    const defaultParams = defaultParamValues(schema.params, schema.loraGroups);
     const primaryTextId = schema.textInputs[0]?.id ?? 'prompt';
     const node: GeneratorCanvasNode = {
       id,
@@ -1264,7 +1272,7 @@ export default function CanvasView({
   ) => {
     const schema = extractWorkflowSchema(spec);
     const nextWorkflowId = spec?.id ?? fallbackWorkflowId;
-    const nextParams = defaultParamValues(schema.params);
+    const nextParams = defaultParamValues(schema.params, schema.loraGroups);
     const nextMode: 'image' | 'video' = isVideoWorkflow(spec) ? 'video' : 'image';
     const nextPrimaryTextId = schema.textInputs[0]?.id ?? 'prompt';
 
@@ -1310,6 +1318,56 @@ export default function CanvasView({
       return kept;
     });
   }, []);
+
+  // 旧画布文档里可能残留已下线的本地工作流 ID，加载网关模型后自动迁移到对应模型（保留提示词与同名参数）
+  useEffect(() => {
+    if (workflows.length === 0) return;
+    const specs = new Map(workflows.map(model => [model.id, model]));
+    const targets = new Map<string, WorkflowSpec>();
+    for (const node of nodes) {
+      if (node.kind !== 'generator') continue;
+      if (specs.has(node.workflowId)) continue;
+      const mapped = LEGACY_WORKFLOW_ALIASES[node.workflowId];
+      if (!mapped) continue;
+      const spec = specs.get(mapped);
+      if (spec) targets.set(node.id, spec);
+    }
+    if (targets.size === 0) return;
+
+    setNodes(prev =>
+      prev.map(node => {
+        if (node.kind !== 'generator') return node;
+        const spec = targets.get(node.id);
+        if (!spec) return node;
+        const schema = extractWorkflowSchema(spec);
+        const nextParams = defaultParamValues(schema.params, schema.loraGroups);
+        for (const param of schema.params) {
+          if (node.paramValues?.[param.id] !== undefined) {
+            nextParams[param.id] = node.paramValues[param.id];
+            continue;
+          }
+          const legacyKey = Object.keys(node.paramValues ?? {}).find(key => key.startsWith(`${param.id}-`));
+          if (legacyKey && node.paramValues?.[legacyKey] !== undefined) {
+            nextParams[param.id] = node.paramValues[legacyKey];
+          }
+        }
+        const primaryTextId = schema.textInputs[0]?.id ?? 'prompt';
+        const carryPrompt = node.prompt || Object.values(node.textInputs ?? {})[0] || '';
+        return {
+          ...node,
+          providerId: 'default',
+          workflowId: spec.id,
+          model: spec.id,
+          title: spec.name,
+          mode: isVideoWorkflow(spec) ? 'video' : 'image',
+          textInputs: { ...node.textInputs, [primaryTextId]: carryPrompt },
+          prompt: carryPrompt,
+          paramValues: nextParams,
+          ratio: inferRatioFromParams(nextParams, node.ratio),
+        };
+      }),
+    );
+  }, [nodes, workflows]);
 
   const handleChangeWorkflow = useCallback((nodeId: string, workflowId: string) => {
     const node = nodesRef.current.find(n => n.id === nodeId);
@@ -1704,6 +1762,9 @@ export default function CanvasView({
     // Real ComfyUI execution when a mapped WorkflowSpec is active
     if (!schema.isFallback && spec) {
       const effectiveParams = resolveEffectiveParams(schema.params, target.paramValues);
+      if (schema.loraGroups.length > 0) {
+        effectiveParams.lora_overrides = resolveLoraOverrides(schema.loraGroups, target.paramValues.lora_overrides);
+      }
       const primaryTextId = schema.textInputs[0]?.id;
       const primaryPrompt = (primaryTextId ? target.textInputs[primaryTextId] : undefined) ?? target.prompt;
       const ratio = inferRatioFromParams(effectiveParams, target.ratio);
@@ -1939,6 +2000,9 @@ export default function CanvasView({
       const latestSpec = resolveWorkflowSpec(genNode.providerId, genNode.workflowId);
       const latestSchema = extractWorkflowSchema(latestSpec);
       const effectiveParams = resolveEffectiveParams(latestSchema.params, genNode.paramValues);
+      if (latestSchema.loraGroups.length > 0) {
+        effectiveParams.lora_overrides = resolveLoraOverrides(latestSchema.loraGroups, genNode.paramValues.lora_overrides);
+      }
       const primaryTextId = latestSchema.textInputs[0]?.id;
       const primaryPrompt = (primaryTextId ? genNode.textInputs[primaryTextId] : undefined) ?? genNode.prompt;
       const ratio = inferRatioFromParams(effectiveParams, genNode.ratio);

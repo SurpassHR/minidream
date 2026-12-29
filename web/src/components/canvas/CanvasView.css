@@ -456,7 +456,7 @@
 }
 
 .canvas-gen-text-field.is-primary {
-  flex: 1;
+  flex: none;
   min-height: 84px;
 }
 
@@ -559,6 +559,63 @@
   gap: 5px;
   padding-top: 4px;
   border-top: 1px solid var(--border-soft);
+}
+
+.canvas-gen-lora-title {
+  margin-top: 4px;
+  padding-top: 5px;
+  border-top: 1px solid var(--border-soft);
+  font-size: 10.5px;
+  font-weight: 560;
+  color: var(--text-secondary);
+}
+
+.canvas-gen-lora-list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  max-height: 168px;
+  overflow-y: auto;
+  padding-right: 2px;
+}
+
+.canvas-gen-lora-row {
+  display: grid;
+  grid-template-columns: 16px minmax(0, 1fr) 52px;
+  align-items: center;
+  gap: 5px;
+  min-height: 20px;
+}
+
+.canvas-gen-lora-row input[type='checkbox'] {
+  margin: 0;
+  width: 13px;
+  height: 13px;
+}
+
+.canvas-gen-lora-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 10.5px;
+  color: var(--text-secondary);
+}
+
+.canvas-gen-lora-row input[type='number'] {
+  width: 100%;
+  height: 20px;
+  padding: 0 4px;
+  border: 1px solid var(--border);
+  border-radius: 5px;
+  background: var(--shell-surface);
+  color: var(--text-primary);
+  font-size: 10.5px;
+  box-sizing: border-box;
+}
+
+.canvas-gen-lora-row input[type='number']:disabled {
+  opacity: 0.45;
 }
 
 .canvas-gen-param-row {
@@ -802,7 +859,8 @@ select.canvas-gen-param-input {
 .canvas-gen-prompt-wrap {
   position: relative;
   display: flex;
-  flex: 1;
+  flex: none;
+  align-self: stretch;
   min-height: 84px;
 }
 

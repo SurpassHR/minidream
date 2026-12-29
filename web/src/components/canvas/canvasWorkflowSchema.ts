@@ -1,4 +1,4 @@
-import type { WorkflowInput, WorkflowOutput, WorkflowParam, WorkflowSpec } from '../../api';
+import type { WorkflowInput, WorkflowLoraGroup, WorkflowLoraOverride, WorkflowOutput, WorkflowParam, WorkflowSpec } from '../../api';
 import type { CanvasNode, CanvasPoint } from './canvasTypes';
 
 export const GENERATOR_HEADER_H = 32;
@@ -20,6 +20,7 @@ export interface VisibleWorkflowSchema {
   textInputs: WorkflowInput[];
   mediaInputs: WorkflowInput[];
   params: WorkflowParam[];
+  loraGroups: WorkflowLoraGroup[];
   primaryOutput: WorkflowOutput | undefined;
 }
 
@@ -47,6 +48,7 @@ const FALLBACK_SCHEMA: VisibleWorkflowSchema = {
   textInputs: [FALLBACK_TEXT_INPUT],
   mediaInputs: [FALLBACK_MEDIA_INPUT],
   params: [],
+  loraGroups: [],
   primaryOutput: undefined,
 };
 
@@ -92,16 +94,53 @@ export function extractWorkflowSchema(spec?: WorkflowSpec): VisibleWorkflowSchem
     textInputs,
     mediaInputs,
     params,
+    loraGroups: spec.loras ?? [],
     primaryOutput,
   };
 }
 
-export function defaultParamValues(params: WorkflowParam[]): Record<string, unknown> {
+export function defaultLoraOverrides(groups: WorkflowLoraGroup[]): WorkflowLoraOverride[] {
+  const overrides: WorkflowLoraOverride[] = [];
+  for (const group of groups) {
+    for (const row of group.rows) {
+      overrides.push({
+        node: group.node,
+        row: row.key,
+        name: row.name,
+        strength: row.strength,
+        enabled: row.on,
+      });
+    }
+  }
+  return overrides;
+}
+
+export function resolveLoraOverrides(
+  groups: WorkflowLoraGroup[],
+  value: unknown,
+): WorkflowLoraOverride[] {
+  if (!groups.length) return [];
+  if (Array.isArray(value)) {
+    return value
+      .filter((item): item is WorkflowLoraOverride =>
+        Boolean(item && typeof item === 'object' && typeof (item as { node?: unknown }).node === 'string' && typeof (item as { row?: unknown }).row === 'string'),
+      );
+  }
+  return defaultLoraOverrides(groups);
+}
+
+export function defaultParamValues(
+  params: WorkflowParam[],
+  loraGroups: WorkflowLoraGroup[] = [],
+): Record<string, unknown> {
   const values: Record<string, unknown> = {};
   for (const param of params) {
     if (param.default !== undefined) {
       values[param.id] = param.default;
     }
+  }
+  if (loraGroups.length > 0) {
+    values.lora_overrides = defaultLoraOverrides(loraGroups);
   }
   return values;
 }

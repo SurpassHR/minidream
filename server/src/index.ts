@@ -1,37 +1,28 @@
 import express from 'express';
 import path from 'node:path';
-import { createReadStream, existsSync, readFileSync } from 'node:fs';
+import { createReadStream, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
+import { randomUUID } from 'node:crypto';
 import { generateData, mockReply } from './mock.js';
 import {
-  COMFYUI_BASE_URL,
-  DEFAULT_COMFYUI_BASE_URL,
-  checkHealth,
-  downloadOutput,
-  getObjectInfo,
-  getQueue,
-  setComfyBaseUrl,
-  uploadFile,
-  viewUrl,
-} from './comfyui.js';
+  checkGatewayHealth,
+  configureGateway,
+  type GatewayConfig,
+} from './gateway.js';
 import {
   readSettings,
-  writeSettings,
-  updateImageGenSettings,
-  updateComfyUISettings,
-  updateStorageSettings,
   updateAgentSettings,
-  updatePluginsSettings,
-  type ImageGenSettings,
+  updateGatewaySettings,
+  updateImageGenSettings,
+  updateStorageSettings,
   type AgentSettings,
+  type ImageGenSettings,
 } from './settings.js';
 import {
-  buildSpecsCached,
-  getWorkflowJson,
-  introspectWorkflow,
-  invalidateComfyCaches,
-  workflowCatalogOptions,
+  getWorkflows,
+  invalidateModelCache,
+  refreshWorkflows,
   type WorkflowSpec,
 } from './workflow.js';
 import { cancelJob, subscribeJob, getJob, jobSnapshot } from './jobs.js';
@@ -51,18 +42,6 @@ import {
 import { TaskQueue } from './tasks/queue.js';
 import type { TaskItem } from './tasks/types.js';
 import { createDirectorMCPServer, type McpServerInstance, type WorkflowRoute } from './mcp/server.js';
-import { createWorkflowPluginRouter, validateWorkflowManifest } from './workflow-plugin-api.js';
-import {
-  deleteImportedWorkflow,
-  deleteManifest,
-  readManifest,
-  readWorkflowJson,
-  writeManifest,
-  writeWorkflowJson,
-  type WorkflowManifestRecord,
-} from './workflow-plugin-store.js';
-import { buildWorkflowGraph } from './workflow-graph.js';
-import { migrateLegacyPluginConfig } from './workflow-plugin-migration.js';
 import { DATA_ROOT, SKILLS_ROOT } from './paths.js';
 import {
   createGlobalSkill,
@@ -72,30 +51,20 @@ import {
   saveGlobalSkillFile,
 } from './global-skills.js';
 import {
-  DEFAULT_PROVIDER_ID,
-  PROVIDERS_FILE,
-  createProvider,
-  ensureDefaultProvider,
-  formatModelRef,
-  getProvider,
-  listProviders,
-  normalizeBaseUrl,
-  parseModelRef,
-  providerBaseUrl,
-  providerBundledDir,
-  providerModelsDir,
-  providerRoot,
-  providerSkillsDir,
-  providerWorkflowsDir,
-  removeProvider,
-  updateProvider,
-  type ProviderRecord,
-} from './providers.js';
-import { migratePluginLayout } from './provider-migration.js';
-import { ensurePluginSkills, DEFAULT_PLUGIN_RESPONSE_POLICY, deletePluginSkill, filterPluginGenerationArgs, generatePluginSkill, pluginResponseAllows, readPluginResponsePolicy, readPluginSkill, syncPluginSkill, writeCustomSkill, PLUGIN_SKILLS_DIR, type PluginResponsePolicy } from './workflow-skill.js';
-import { deletePluginResponseProtocol, readPluginResponseProtocol, renderResponseBlocks, responseProtocolAllowsPrompt, syncPluginResponseProtocol, validatePluginResponseProtocol, type PluginResponseContext, type PluginResponseProtocol, type RenderedResponseBlock, type ResponseTiming } from './workflow-response.js';
-import { listAgentModels, runAgentStream, buildAgentInput, generateConversationTitle, toolCallFingerprint, runCanvasPromptOptimizer, runPluginSkillChat, runPluginSkillCreator, runPluginCreatorSuggestions, type AgentStreamEvent } from './agent/bridge.js';
-import { buildPluginAnalysis, serializeAnalysisForLlm } from './plugin-creator.js';
+  DEFAULT_PLUGIN_RESPONSE_POLICY,
+  filterPluginGenerationArgs,
+  generatePluginSkill,
+  pluginResponseAllows,
+  type PluginResponsePolicy,
+} from './workflow-skill.js';
+import {
+  renderResponseBlocks,
+  type PluginResponseContext,
+  type PluginResponseProtocol,
+  type RenderedResponseBlock,
+  type ResponseTiming,
+} from './workflow-response.js';
+import { listAgentModels, runAgentStream, buildAgentInput, generateConversationTitle, toolCallFingerprint, runCanvasPromptOptimizer, type AgentStreamEvent } from './agent/bridge.js';
 import {
   SessionError,
   appendAssistantVersion,
@@ -135,45 +104,24 @@ const SETTINGS_FILE = path.join(DATA_ROOT, 'settings.json');
 const TASKS_FILE = path.join(DATA_ROOT, 'tasks.json');
 const SESSIONS_FILE = path.join(DATA_ROOT, 'sessions.json');
 const DRAFTS_INDEX_FILE = path.join(DATA_ROOT, 'drafts.json');
+const CHAT_MEDIA_DIR = path.join(DATA_ROOT, 'chat-media');
 const initialSettings = readSettings(SETTINGS_FILE);
 
-// 旧版全局插件目录/技能目录 → 默认提供商目录；幂等，失败不丢源文件。
-const startupDefaultBaseUrl = (process.env.COMFYUI_BASE_URL || initialSettings.comfyui.baseUrl || DEFAULT_COMFYUI_BASE_URL).replace(/\/+$/, '');
-try {
-  migratePluginLayout({ defaultBaseUrl: startupDefaultBaseUrl });
-} catch (error) {
-  console.error('[provider-migration]', error);
-}
-ensureDefaultProvider(startupDefaultBaseUrl);
-// 旧部署未设置环境变量时，把默认提供商地址同步到全局 Callee（上传等旧路径使用）
-if (!process.env.COMFYUI_BASE_URL) {
-  try {
-    setComfyBaseUrl(getProvider(DEFAULT_PROVIDER_ID)?.baseUrl ?? startupDefaultBaseUrl);
-  } catch {
-    /* 使用默认值 */
-  }
+function effectiveGatewayConfig(settings = readSettings(SETTINGS_FILE)): GatewayConfig {
+  const envBase = process.env.GATEWAY_BASE_URL?.trim().replace(/\/+$/, '');
+  const envKey = process.env.GATEWAY_API_KEY?.trim();
+  const baseUrl = (envBase || settings.gateway.baseUrl || 'http://127.0.0.1:8788').replace(/\/+$/, '');
+  const apiKey = envKey || settings.gateway.apiKey;
+  return { baseUrl, ...(apiKey ? { apiKey } : {}) };
 }
 
-// 将旧版全局 combo 配置一次性迁移到工作流 manifest；后续由节点视图维护。
-// 在创建任务队列前完成，避免启动早期任务读取到旧配置或未迁移的 manifest。
-await migrateLegacyPluginConfig(SETTINGS_FILE, workflowCatalogOptions(undefined, DEFAULT_PROVIDER_ID)).catch(error => {
-  console.error('[workflow-plugin-migration]', error);
-});
-
-// 为每个提供商的模型幂等补齐自动生成的 SKILL.md 与 response.json；
-// 缺失才写入，不影响已有文件；失败不阻断启动。
-for (const provider of listProviders()) {
-  const providerSpecs = await buildSpecsCached(provider.id);
-  const providerSkillDir = providerSkillsDir(provider.id);
-  ensurePluginSkills(providerSpecs, providerSkillDir);
-  for (const startupSpec of providerSpecs) {
-    try {
-      syncPluginResponseProtocol(startupSpec, providerSkillDir);
-    } catch (error) {
-      console.error(`[workflow-response] 生成 ${provider.id}/${startupSpec.id} 失败:`, error);
-    }
-  }
+function applyGatewayConfig(): GatewayConfig {
+  const cfg = effectiveGatewayConfig();
+  configureGateway(cfg);
+  return cfg;
 }
+
+applyGatewayConfig();
 
 export const draftStore = new DraftStore({
   indexFile: DRAFTS_INDEX_FILE,
@@ -185,120 +133,78 @@ export const taskQueue = new TaskQueue({
   settingsFile: SETTINGS_FILE,
   sessionsFile: SESSIONS_FILE,
   drafts: draftStore,
-  provider: providerId => {
-    const provider = getProvider(providerId);
-    if (!provider) return undefined;
-    return {
-      baseUrl: providerBaseUrl(providerId) ?? provider.baseUrl,
-      specs: () => buildSpecsCached(providerId),
-      workflowJson: modelId => getWorkflowJson(modelId, providerId),
-      objectInfo: () => getObjectInfo(providerBaseUrl(providerId) ?? provider.baseUrl).catch(() => ({})),
-    };
-  },
+  mediaDir: CHAT_MEDIA_DIR,
 });
 
-/** 启用插件（工作流）过滤：disabled 列表中的插件不参与生成 */
-function isWorkflowEnabled(id: string): boolean {
-  const disabled = readSettings(SETTINGS_FILE).plugins.disabled;
-  return !disabled.includes(id);
+export const activityRegistry = new ActivityRegistry(taskQueue);
+
+/* ---------------- 聊天素材文件（参考图/视频落地，供网关与 Agent 引用） ---------------- */
+
+function parseDataUrl(dataUrl: string): { mime: string; data: Buffer } | null {
+  const match = /^data:([^;]+);base64,(.*)$/s.exec(dataUrl);
+  if (!match) return null;
+  return { mime: match[1] ?? 'application/octet-stream', data: Buffer.from(match[2] ?? '', 'base64') };
 }
 
-function filterEnabledWorkflows(specs: WorkflowSpec[]): WorkflowSpec[] {
-  return specs.filter(s => isWorkflowEnabled(s.id));
+function extensionForMime(mime: string): string {
+  const normalized = mime.toLowerCase().split(';', 1)[0];
+  if (normalized === 'image/jpeg') return 'jpg';
+  if (normalized === 'image/webp') return 'webp';
+  if (normalized === 'image/gif') return 'gif';
+  if (normalized === 'video/webm') return 'webm';
+  if (normalized === 'video/quicktime') return 'mov';
+  if (normalized === 'video/mp4') return 'mp4';
+  return 'png';
 }
 
-/** 按插件回复协议隐藏任务对象中的 prompt，避免从活动面板或产物元数据旁路泄漏。 */
-function taskForResponse(task: TaskItem, policy: PluginResponsePolicy): TaskItem {
-  if (pluginResponseAllows(policy, 'prompt')) return task;
-  return {
-    ...task,
-    prompt: '',
-    outputs: task.outputs?.map(output => output.generation
-      ? { ...output, generation: { ...output.generation, prompt: '' } }
-      : output),
-  };
+function saveChatMedia(kind: 'image' | 'video', dataUrl: string): { filename: string; mime: string } {
+  const parsed = parseDataUrl(dataUrl);
+  if (!parsed) throw new Error('素材格式无效（需 data URL）');
+  const ext = extensionForMime(parsed.mime || (kind === 'video' ? 'video/mp4' : 'image/png'));
+  const filename = `chat-${Date.now()}-${randomUUID().slice(0, 6)}.${ext}`;
+  mkdirSync(CHAT_MEDIA_DIR, { recursive: true });
+  writeFileSync(path.join(CHAT_MEDIA_DIR, filename), parsed.data);
+  return { filename, mime: parsed.mime };
 }
 
-// 模型导入、映射清单、Skill 与节点候选 API（按提供商隔离；/api/plugins 兼容为默认提供商）
-app.use(createWorkflowPluginRouter({
-  catalog: workflowCatalogOptions(undefined, DEFAULT_PROVIDER_ID),
-  dataRoot: providerRoot(DEFAULT_PROVIDER_ID),
-  providerId: DEFAULT_PROVIDER_ID,
-  objectInfo: async () => getObjectInfo(providerBaseUrl(DEFAULT_PROVIDER_ID)),
-  isWorkflowEnabled,
-  invalidate: invalidateComfyCaches,
-  generateSkill: runPluginSkillCreator,
-  chatSkill: runPluginSkillChat,
-  analyzeLlm: async analysis => runPluginCreatorSuggestions(serializeAnalysisForLlm(analysis)),
-  resolveProvider: providerId => {
-    const provider = getProvider(providerId);
-    if (!provider) return null;
-    return {
-      providerId,
-      catalog: workflowCatalogOptions(undefined, providerId),
-      dataRoot: providerRoot(providerId),
-      skillsDir: providerSkillsDir(providerId),
-      objectInfo: async () => getObjectInfo(providerBaseUrl(providerId) ?? provider.baseUrl),
-      isWorkflowEnabled,
-    };
-  },
-}));
-
-/* ---------------- 会话素材标签解析（兜底 LLM 误传 @imageN/@videoN 标签） ---------------- */
-
-// sessionId -> 素材标签（image1/video2，小写）-> 已上传到 ComfyUI 的真实文件名
-const sessionAssetLabels = new Map<string, Map<string, string>>();
-// 兜底：Agent 未传 sessionId 时，使用最近一次会话上传的素材映射
-let latestSessionAssetLabels: Map<string, string> = new Map();
-function resolveSessionAssetLabel(sessionId: string | undefined, label: string): string | undefined {
-  const key = label.replace(/^@/, '').toLowerCase();
-  if (sessionId) {
-    const resolved = sessionAssetLabels.get(sessionId)?.get(key);
-    if (resolved) return resolved;
-  }
-  return latestSessionAssetLabels.get(key);
-}
-
-function registerSessionAssetLabels(sid: string, assets: Array<{ name: string; filename: string }>): void {
-  if (assets.length === 0) return;
-  const map = new Map<string, string>();
-  for (const asset of assets) map.set(asset.name.toLowerCase(), asset.filename);
-  sessionAssetLabels.set(sid, map);
-  latestSessionAssetLabels = map;
-}
-
-/** 聚合所有启用提供商的模型（spec 带 providerId），按提供商顺序返回。 */
-export async function listAllProviderModels(): Promise<Array<{ providerId: string; spec: WorkflowSpec }>> {
-  const result: Array<{ providerId: string; spec: WorkflowSpec }> = [];
-  for (const provider of listProviders()) {
-    if (provider.enabled === false) continue;
-    const specs = await buildSpecsCached(provider.id);
-    for (const spec of specs) result.push({ providerId: provider.id, spec: { ...spec, providerId: provider.id } });
+/**
+ * 把聊天请求携带的图像/视频素材落地到本地 chat-media 目录。
+ * name 是会话素材栏使用的 imageN/videoN，filename 是 Agent 提交任务时使用的文件名。
+ */
+async function uploadChatMedia(
+  kind: 'image' | 'video',
+  items: unknown,
+): Promise<Array<{ name: string; filename: string }>> {
+  if (!Array.isArray(items)) return [];
+  const result: Array<{ name: string; filename: string }> = [];
+  for (let i = 0; i < items.length; i++) {
+    const item = items[i] as { name?: string; dataUrl?: string } | string | undefined;
+    const fallback = `${kind}${i + 1}`;
+    if (typeof item === 'string') {
+      result.push({ name: item, filename: item });
+      continue;
+    }
+    if (!item) {
+      result.push({ name: fallback, filename: fallback });
+      continue;
+    }
+    const name = item.name || fallback;
+    const dataUrl = item.dataUrl;
+    if (typeof dataUrl !== 'string') {
+      result.push({ name, filename: name });
+      continue;
+    }
+    try {
+      const saved = saveChatMedia(kind, dataUrl);
+      result.push({ name, filename: saved.filename });
+    } catch {
+      result.push({ name, filename: name });
+    }
   }
   return result;
 }
 
-/** 解析裸 modelId 或 provider/model；同名模型跨提供商时报错要求显式指定。 */
-export async function resolveModelReference(
-  ref: string,
-): Promise<{ providerId: string; spec: WorkflowSpec } | null> {
-  const parsed = parseModelRef(ref);
-  if (parsed.providerId) {
-    const provider = getProvider(parsed.providerId);
-    if (!provider) return null;
-    const specs = await buildSpecsCached(parsed.providerId);
-    const spec = specs.find(item => item.id === parsed.modelId);
-    return spec ? { providerId: parsed.providerId, spec: { ...spec, providerId: parsed.providerId } } : null;
-  }
-  const matches = (await listAllProviderModels()).filter(model => model.spec.id === parsed.modelId);
-  if (matches.length === 0) return null;
-  if (matches.length > 1) {
-    throw new Error(`模型 ${parsed.modelId} 存在于多个提供商，请使用 provider/model 形式指定（${matches.map(m => formatModelRef(m.providerId, m.spec.id)).join('、')}）`);
-  }
-  return matches[0]!;
-}
-
-export const activityRegistry = new ActivityRegistry(taskQueue);
+/* ---------------- 画布事件与节点提交 ---------------- */
 
 type CanvasStreamEvent =
   | { type: 'canvas:updated'; canvas: CanvasDocument }
@@ -345,7 +251,6 @@ interface CanvasMediaInputArg {
 }
 
 async function submitCanvasNodeTask(input: {
-  providerId?: string;
   workflowId: string;
   prompt?: string;
   textInputs?: Record<string, string>;
@@ -353,13 +258,12 @@ async function submitCanvasNodeTask(input: {
   ratio?: string;
   mediaInputs?: Record<string, CanvasMediaInputArg>;
 }): Promise<TaskItem> {
-  const providerId = typeof input.providerId === 'string' && input.providerId.trim()
-    ? input.providerId.trim()
-    : DEFAULT_PROVIDER_ID;
-  const baseUrl = providerBaseUrl(providerId);
-  if (!baseUrl) {
-    throw Object.assign(new Error(`Provider not found: ${providerId}`), { statusCode: 404 });
-  }
+  const modelId = input.workflowId.trim();
+  const specs = await getWorkflows();
+  const spec = specs.find(s => s.id === modelId);
+  const fileSlots = spec ? spec.inputs.filter(i => i.kind === 'image' || i.kind === 'video').map(i => ({ id: i.id, kind: i.kind })) : [];
+  const usedSlots = new Set<string>();
+  const files: Record<string, string[]> = {};
 
   const inputValues: Record<string, unknown> = {};
   if (input.textInputs && typeof input.textInputs === 'object') {
@@ -368,11 +272,11 @@ async function submitCanvasNodeTask(input: {
     }
   }
 
-  const uploaded: Record<string, string> = {};
   const mediaInputs = input.mediaInputs ?? {};
-  for (const [inputId, media] of Object.entries(mediaInputs)) {
+  for (const [slotKey, media] of Object.entries(mediaInputs)) {
     if (!media || typeof media !== 'object') continue;
     const kind: 'image' | 'video' = media.kind === 'video' ? 'video' : 'image';
+    let value: string | undefined;
     const draftMatch = typeof media.url === 'string' ? /^\/api\/drafts\/([\w-]+)\/file$/.exec(media.url) : null;
     const draftId = (typeof media.draftId === 'string' && media.draftId.trim()) ? media.draftId.trim() : draftMatch?.[1];
 
@@ -381,52 +285,33 @@ async function submitCanvasNodeTask(input: {
       if (!filePath || !existsSync(filePath)) {
         throw Object.assign(new Error(`Draft file not found: ${draftId}`), { statusCode: 400 });
       }
-      const buf = readFileSync(filePath);
-      const safeName = (typeof media.filename === 'string' && media.filename.trim())
-        ? media.filename.trim()
-        : `canvas-${Date.now()}.${kind === 'video' ? 'mp4' : 'png'}`;
-      const up = await uploadFile(kind, safeName, buf, baseUrl);
-      uploaded[inputId] = up.subfolder ? `${up.subfolder}/${up.name}` : up.name;
-      continue;
-    }
-
-    if (typeof media.dataUrl === 'string' && media.dataUrl.trim()) {
+      const mime = draftStore.contentType(draftId) ?? (kind === 'video' ? 'video/mp4' : 'image/png');
+      value = `data:${mime};base64,${readFileSync(filePath).toString('base64')}`;
+    } else if (typeof media.dataUrl === 'string' && media.dataUrl.trim()) {
       const parsed = parseDataUrl(media.dataUrl);
-      if (!parsed) {
-        throw Object.assign(new Error(`Invalid media dataUrl for input: ${inputId}`), { statusCode: 400 });
-      }
-      const ext = canvasMediaExt(parsed.mime, kind);
-      const safeName = (typeof media.filename === 'string' && media.filename.trim() && media.filename.includes('.'))
-        ? media.filename.trim()
-        : `canvas-${Date.now()}.${ext}`;
-      const up = await uploadFile(kind, safeName, parsed.data, baseUrl);
-      uploaded[inputId] = up.subfolder ? `${up.subfolder}/${up.name}` : up.name;
-      continue;
+      if (!parsed) throw Object.assign(new Error(`Invalid media dataUrl for input: ${slotKey}`), { statusCode: 400 });
+      value = media.dataUrl;
+    } else if (typeof media.url === 'string' && /^https?:\/\//i.test(media.url)) {
+      value = media.url;
     }
-
-    if (typeof media.url === 'string' && media.url.startsWith('/api/comfyui/view?')) {
-      const parsedUrl = new URL(media.url, 'http://localhost');
-      const filename = parsedUrl.searchParams.get('filename') ?? '';
-      const subfolder = parsedUrl.searchParams.get('subfolder') ?? '';
-      const type = parsedUrl.searchParams.get('type') ?? 'output';
-      if (!filename) continue;
-      if (type === 'input') {
-        uploaded[inputId] = subfolder ? `${subfolder}/${filename}` : filename;
-      } else {
-        const downloaded = await downloadOutput(filename, subfolder, type, baseUrl);
-        const up = await uploadFile(kind, filename, downloaded.data, baseUrl);
-        uploaded[inputId] = up.subfolder ? `${up.subfolder}/${up.name}` : up.name;
-      }
+    if (!value) continue;
+    let targetSlot = slotKey;
+    if (!fileSlots.some(slot => slot.id === slotKey) || usedSlots.has(slotKey)) {
+      const next = fileSlots.find(slot => slot.kind === kind && !usedSlots.has(slot.id));
+      if (!next) continue;
+      targetSlot = next.id;
     }
+    usedSlots.add(targetSlot);
+    files[targetSlot] = [value];
   }
 
   return taskQueue.submit({
-    workflowId: input.workflowId,
-    providerId,
+    workflowId: modelId,
+    providerId: 'default',
     prompt: typeof input.prompt === 'string' ? input.prompt : '',
     params: input.params,
     inputValues,
-    uploaded,
+    files,
     ratio: typeof input.ratio === 'string' ? input.ratio : undefined,
   });
 }
@@ -444,13 +329,10 @@ function saveAndBroadcastCanvas(doc: CanvasDocument, nextNodes: unknown[], nextE
 
 export const mcpServer: McpServerInstance = createDirectorMCPServer(
   taskQueue,
-  isWorkflowEnabled,
+  () => true,
   () => readSettings(SETTINGS_FILE).agent.pollTaskStatus,
-  resolveSessionAssetLabel,
+  undefined,
   {
-    listModels: listAllProviderModels,
-    resolveModel: resolveModelReference,
-    skillsDirFor: providerSkillsDir,
     canvas: {
       list: () => canvasStore.list(),
       get: id => canvasStore.get(id),
@@ -494,7 +376,6 @@ export const mcpServer: McpServerInstance = createDirectorMCPServer(
           throw new Error(`找不到 generator 节点: ${nodeId}`);
         }
         const workflowId = String(genNode.workflowId || genNode.model || '').trim();
-        const providerId = String(genNode.providerId || DEFAULT_PROVIDER_ID).trim();
         const nodeMap = new Map(nodes.map(n => [n.id, n]));
         const mediaInputs: Record<string, CanvasMediaInputArg> = {};
         for (const edge of edges) {
@@ -513,7 +394,6 @@ export const mcpServer: McpServerInstance = createDirectorMCPServer(
         }
 
         const task = await submitCanvasNodeTask({
-          providerId,
           workflowId,
           prompt: typeof genNode.prompt === 'string' ? genNode.prompt : '',
           textInputs: genNode.textInputs && typeof genNode.textInputs === 'object' ? genNode.textInputs : undefined,
@@ -562,269 +442,33 @@ export const mcpServer: McpServerInstance = createDirectorMCPServer(
         return { taskId: task.id, status: task.status };
       },
     },
-    onboarding: {
-      listProviders: () => listProviders().map(p => ({
-        id: p.id,
-        name: p.name,
-        baseUrl: p.baseUrl,
-        enabled: p.enabled !== false,
-      })),
-      testProvider: async ({ providerId, baseUrl }) => {
-        const targetUrl = baseUrl?.trim()
-          ? normalizeBaseUrl(baseUrl)
-          : (providerId ? providerBaseUrl(providerId) : undefined);
-        if (!targetUrl) {
-          throw new Error(providerId ? `未找到提供商：${providerId}` : '请提供 baseUrl 或 providerId');
-        }
-        const health = await checkHealth(targetUrl);
-        return { ok: health.connected, baseUrl: targetUrl, health };
+    gateway: {
+      status: async () => {
+        const cfg = applyGatewayConfig();
+        const health = await checkGatewayHealth(cfg.baseUrl);
+        const models = await getWorkflows().catch(() => [] as WorkflowSpec[]);
+        return { ...health, apiKeyConfigured: Boolean(cfg.apiKey), models: models.map(m => ({ id: m.id, name: m.name, kind: m.kind })) };
       },
-      createProvider: async ({ name, baseUrl }) => {
-        const provider = createProvider({ name, baseUrl });
-        invalidateComfyCaches();
-        const health = await checkHealth(provider.baseUrl);
-        return { provider, health };
-      },
-      updateProvider: async ({ id, name, baseUrl, enabled }) => {
-        const provider = updateProvider(id, { name, baseUrl, enabled });
-        invalidateComfyCaches();
-        return { provider };
-      },
-      deleteProvider: async ({ id }) => {
-        removeProvider(id);
-        invalidateComfyCaches();
-        return { ok: true };
-      },
-      importModel: async ({ providerId, id, name, filePath, workflowJson }) => {
-        const pid = providerId?.trim() || DEFAULT_PROVIDER_ID;
-        if (!getProvider(pid)) throw new Error(`未找到提供商：${pid}`);
-        let raw: Record<string, any>;
-        let defaultSlug = id?.trim() || '';
-        if (filePath?.trim()) {
-          const resolvedPath = path.resolve(filePath.trim());
-          if (!existsSync(resolvedPath)) throw new Error(`工作流文件不存在：${resolvedPath}`);
-          raw = JSON.parse(readFileSync(resolvedPath, 'utf8')) as Record<string, any>;
-          if (!defaultSlug) defaultSlug = path.basename(resolvedPath, path.extname(resolvedPath));
-        } else if (typeof workflowJson === 'string') {
-          raw = JSON.parse(workflowJson) as Record<string, any>;
-        } else if (workflowJson && typeof workflowJson === 'object') {
-          raw = workflowJson;
-        } else {
-          throw new Error('请提供 filePath 或 workflowJson');
-        }
-        const slug = (defaultSlug || `model-${Date.now().toString(36)}`)
-          .toLowerCase()
-          .replace(/[^a-z0-9_-]+/g, '-')
-          .replace(/^-+|-+$/g, '')
-          .slice(0, 64);
-        if (!slug) throw new Error('无法生成有效的模型 ID');
-
-        const baseUrl = providerBaseUrl(pid);
-        const oi = baseUrl ? await getObjectInfo(baseUrl).catch(() => ({})) : {};
-        const detected = await introspectWorkflow(raw, oi);
-        const manifest: WorkflowManifestRecord = {
-          ...detected,
-          id: slug,
-          name: name?.trim() || detected.name || slug,
-          description: detected.description,
-          source: { type: 'imported', workflowFile: `${slug}.json` },
-          providerId: pid,
-          hasManifest: true,
-          editable: true,
-        };
-        const validationError = await validateWorkflowManifest(manifest, raw, oi, false);
-        if (validationError) throw new Error(validationError);
-
-        const dataRoot = providerRoot(pid);
-        const modelsDir = providerModelsDir(pid);
-        const skillsDir = providerSkillsDir(pid);
-        writeWorkflowJson(dataRoot, slug, raw);
-        writeManifest(modelsDir, manifest);
-        try {
-          syncPluginSkill(manifest, skillsDir);
-          syncPluginResponseProtocol(manifest, skillsDir);
-        } catch (error) {
-          console.error(`[model.import] 生成 ${pid}/${slug} Skill 失败:`, error);
-        }
-        invalidateComfyCaches();
-        return {
-          providerId: pid,
-          model: {
-            id: manifest.id,
-            name: manifest.name,
-            description: manifest.description,
-            inputCount: manifest.inputs.length,
-            paramCount: manifest.params.length,
-            outputCount: manifest.outputs.length,
-          },
-        };
-      },
-      analyzeModel: async ({ providerId, modelId }) => {
-        const pid = providerId?.trim() || DEFAULT_PROVIDER_ID;
-        if (!getProvider(pid)) throw new Error(`未找到提供商：${pid}`);
-        const dataRoot = providerRoot(pid);
-        const modelsDir = providerModelsDir(pid);
-        const raw = readWorkflowJson(dataRoot, modelId) ?? getWorkflowJson(modelId, pid);
-        if (!raw) throw new Error(`未找到模型工作流：${pid}/${modelId}`);
-        const baseUrl = providerBaseUrl(pid);
-        const oi = baseUrl ? await getObjectInfo(baseUrl).catch(() => ({})) : {};
-        const manifestRead = readManifest(modelsDir, modelId);
-        const spec = manifestRead.status === 'valid'
-          ? manifestRead.manifest
-          : await introspectWorkflow(raw, oi);
-        const graph = buildWorkflowGraph(raw, oi, spec);
-        const analysis = buildPluginAnalysis({ spec, graph, format: Array.isArray(raw.nodes) ? 'ui' : 'api' });
-        return {
-          providerId: pid,
-          modelId,
-          analysis,
-        };
-      },
-      configureModel: async ({ providerId, modelId, name, description, inputs, params, outputs }) => {
-        const pid = providerId?.trim() || DEFAULT_PROVIDER_ID;
-        if (!getProvider(pid)) throw new Error(`未找到提供商：${pid}`);
-        const dataRoot = providerRoot(pid);
-        const modelsDir = providerModelsDir(pid);
-        const skillsDir = providerSkillsDir(pid);
-        const raw = readWorkflowJson(dataRoot, modelId) ?? getWorkflowJson(modelId, pid);
-        if (!raw) throw new Error(`未找到模型工作流：${pid}/${modelId}`);
-        const baseUrl = providerBaseUrl(pid);
-        const oi = baseUrl ? await getObjectInfo(baseUrl).catch(() => ({})) : {};
-        const existingRead = readManifest(modelsDir, modelId);
-        const baseSpec = existingRead.status === 'valid'
-          ? existingRead.manifest
-          : await introspectWorkflow(raw, oi);
-        const manifest: WorkflowManifestRecord = {
-          ...baseSpec,
-          id: modelId,
-          name: name?.trim() || baseSpec.name || modelId,
-          description: description !== undefined ? description : baseSpec.description,
-          inputs: inputs ?? baseSpec.inputs,
-          params: params ?? baseSpec.params,
-          outputs: outputs ?? baseSpec.outputs,
-          source: existingRead.status === 'valid'
-            ? existingRead.manifest.source
-            : { type: 'imported', workflowFile: `${modelId}.json` },
-          providerId: pid,
-          hasManifest: true,
-          editable: true,
-        };
-        const validationError = await validateWorkflowManifest(manifest, raw, oi, false);
-        if (validationError) throw new Error(validationError);
-        writeManifest(modelsDir, manifest);
-        try {
-          syncPluginSkill(manifest, skillsDir);
-          syncPluginResponseProtocol(manifest, skillsDir);
-        } catch (error) {
-          console.error(`[model.configure] 同步 ${pid}/${modelId} Skill 失败:`, error);
-        }
-        invalidateComfyCaches();
-        return {
-          providerId: pid,
-          model: {
-            id: manifest.id,
-            name: manifest.name,
-            description: manifest.description,
-            inputs: manifest.inputs,
-            params: manifest.params,
-            outputs: manifest.outputs,
-          },
-        };
-      },
-      updateModelSkill: async ({ providerId, modelId, content }) => {
-        const pid = providerId?.trim() || DEFAULT_PROVIDER_ID;
-        if (!getProvider(pid)) throw new Error(`未找到提供商：${pid}`);
-        const skillsDir = providerSkillsDir(pid);
-        writeCustomSkill(modelId, content, skillsDir);
-        return { ok: true, providerId: pid, modelId };
-      },
-      deleteModel: async ({ providerId, modelId }) => {
-        const pid = providerId?.trim() || DEFAULT_PROVIDER_ID;
-        if (!getProvider(pid)) throw new Error(`未找到提供商：${pid}`);
-        const dataRoot = providerRoot(pid);
-        const modelsDir = providerModelsDir(pid);
-        const skillsDir = providerSkillsDir(pid);
-        deleteManifest(modelsDir, modelId);
-        deleteImportedWorkflow(dataRoot, modelId);
-        deletePluginSkill(modelId, skillsDir);
-        deletePluginResponseProtocol(modelId, skillsDir);
-        invalidateComfyCaches();
-        return { ok: true };
+      refreshModels: async () => {
+        applyGatewayConfig();
+        const models = await refreshWorkflows();
+        return { count: models.length, models: models.map(m => ({ id: m.id, name: m.name, kind: m.kind })) };
       },
     },
   },
 );
 
-/**
- * 把素材上传到所有启用提供商的 ComfyUI input 目录，返回首个提供商的返回结果。
- * 会话附件在 Agent 选择模型之前上传，只有每个提供商都有同名文件，后续任务才不会因缺文件失败。
- */
-async function uploadToProviders(
-  kind: 'image' | 'video',
-  filename: string,
-  data: Buffer,
-): Promise<{ name: string; subfolder: string; type: string }> {
-  const providers = listProviders().filter(provider => provider.enabled !== false);
-  if (providers.length === 0) return uploadFile(kind, filename, data);
-  let first: { name: string; subfolder: string; type: string } | null = null;
-  let lastError: unknown;
-  for (const provider of providers) {
-    try {
-      const uploaded = await uploadFile(kind, filename, data, providerBaseUrl(provider.id) ?? provider.baseUrl);
-      if (!first) first = uploaded;
-    } catch (error) {
-      lastError = error;
-    }
-  }
-  if (first) return first;
-  throw lastError instanceof Error ? lastError : new Error('上传素材失败');
+/** 按回复策略隐藏任务对象中的 prompt，避免从活动面板或产物元数据旁路泄漏。 */
+function taskForResponse(task: TaskItem, policy: PluginResponsePolicy): TaskItem {
+  if (pluginResponseAllows(policy, 'prompt')) return task;
+  return {
+    ...task,
+    prompt: '',
+    outputs: task.outputs?.map(output => output.generation
+      ? { ...output, generation: { ...output.generation, prompt: '' } }
+      : output),
+  };
 }
-
-/**
- * 把聊天请求携带的图像/视频素材预上传到 ComfyUI input 目录。
- * name 是会话素材栏使用的 imageN/videoN，filename 是 Agent 提交任务时使用的文件名。
- */
-async function uploadChatMedia(
-  kind: 'image' | 'video',
-  items: unknown,
-): Promise<Array<{ name: string; filename: string }>> {
-  if (!Array.isArray(items)) return [];
-  const result: Array<{ name: string; filename: string }> = [];
-  for (let i = 0; i < items.length; i++) {
-    const item = items[i] as { name?: string; dataUrl?: string } | string | undefined;
-    const fallback = `${kind}${i + 1}`;
-    if (typeof item === 'string') {
-      result.push({ name: item, filename: item });
-      continue;
-    }
-    if (!item) {
-      result.push({ name: fallback, filename: fallback });
-      continue;
-    }
-    const name = item.name || fallback;
-    const dataUrl = item.dataUrl;
-    if (typeof dataUrl !== 'string') {
-      result.push({ name, filename: name });
-      continue;
-    }
-    const parsed = /^data:([^;]+);base64,(.*)$/s.exec(dataUrl);
-    if (!parsed) {
-      result.push({ name, filename: name });
-      continue;
-    }
-    const ext = name.includes('.')
-      ? (name.split('.').pop() ?? (kind === 'image' ? 'png' : 'mp4'))
-      : (kind === 'image' ? 'png' : 'mp4');
-    try {
-      const upRes = await uploadToProviders(kind, `chat-${Date.now()}-${i}.${ext}`, Buffer.from(parsed[2] ?? '', 'base64'));
-      result.push({ name, filename: upRes.subfolder ? `${upRes.subfolder}/${upRes.name}` : upRes.name });
-    } catch {
-      result.push({ name, filename: name });
-    }
-  }
-  return result;
-}
-
 
 /* ---------------- 会话（JSON 文件持久化，照搬 v1 方案） ---------------- */
 
@@ -1069,47 +713,82 @@ app.get('/api/generate', (_req, res) => {
   res.json(generateData);
 });
 
-/* ---------------- ComfyUI 对接 ---------------- */
+/* ---------------- 网关对接 ---------------- */
 
-/** ComfyUI 连接状态 + 队列 */
-app.get('/api/comfyui/status', async (req, res) => {
-  const providerId = typeof req.query.provider === 'string' && req.query.provider ? req.query.provider : DEFAULT_PROVIDER_ID;
-  const health = await checkHealth(providerBaseUrl(providerId));
-  if (!health.connected) {
-    res.json({ ...health, queue: null });
-    return;
+async function gatewayStatusPayload() {
+  const cfg = applyGatewayConfig();
+  const health = await checkGatewayHealth(cfg.baseUrl);
+  let models: WorkflowSpec[] = [];
+  if (health.connected) {
+    models = await getWorkflows().catch(() => [] as WorkflowSpec[]);
   }
-  const queue = await getQueue(providerBaseUrl(providerId));
-  res.json({
-    ...health,
-    queue: {
-      running: queue.queue_running.length,
-      pending: queue.queue_pending.length,
-    },
-  });
+  return {
+    connected: health.connected,
+    baseUrl: cfg.baseUrl,
+    apiKeyConfigured: Boolean(cfg.apiKey),
+    ...(health.error ? { error: health.error } : {}),
+    ...(health.backends ? { backends: health.backends } : {}),
+    modelCount: models.length,
+  };
+}
+
+/** 网关连接状态与模型数量 */
+app.get('/api/gateway/status', async (_req, res) => {
+  res.json(await gatewayStatusPayload());
 });
 
-/** workflow 列表（introspection 自动识别输入/参数/输出，仅启用中的插件） */
-app.get('/api/workflows', async (req, res) => {
-  const providerId = typeof req.query.provider === 'string' && req.query.provider
-    ? req.query.provider
-    : DEFAULT_PROVIDER_ID;
-  if (!getProvider(providerId)) {
-    res.status(404).json({ error: `未找到提供商：${providerId}` });
+/** 重新拉取网关暴露的模型目录 */
+app.post('/api/gateway/models/refresh', async (_req, res) => {
+  try {
+    applyGatewayConfig();
+    invalidateModelCache();
+    const models = await refreshWorkflows();
+    res.json({ ok: true, count: models.length, models: models.map(m => ({ id: m.id, name: m.name, kind: m.kind })) });
+  } catch (e) {
+    res.status(502).json({ ok: false, error: (e as Error).message });
+  }
+});
+
+/** 模型列表（网关 /api/v1/workflows 转换后的前端契约） */
+app.get('/api/workflows', async (_req, res) => {
+  try {
+    applyGatewayConfig();
+    const specs = await getWorkflows();
+    res.json(
+      specs.map(s => ({
+        id: s.id,
+        providerId: 'default',
+        name: s.name,
+        description: s.description,
+        kind: s.kind,
+        inputs: s.inputs,
+        params: s.params,
+        outputs: s.outputs,
+        capabilities: s.capabilities,
+        defaults: s.defaults,
+        ...(s.loras ? { loras: s.loras } : {}),
+      })),
+    );
+  } catch (e) {
+    res.status(502).json({ error: (e as Error).message });
+  }
+});
+
+/** 聊天参考素材文件访问 */
+app.get('/api/chat-media/:name', (req, res) => {
+  const name = path.basename(req.params.name);
+  if (!name || !/^[\w.-]+$/.test(name)) {
+    res.status(400).json({ error: 'invalid name' });
     return;
   }
-  const specs = filterEnabledWorkflows(await buildSpecsCached(providerId));
-  res.json(
-    specs.map(s => ({
-      id: s.id,
-      providerId,
-      name: s.name,
-      description: s.description,
-      inputs: s.inputs,
-      params: s.params,
-      outputs: s.outputs,
-    })),
-  );
+  const file = path.join(CHAT_MEDIA_DIR, name);
+  if (!existsSync(file)) {
+    res.status(404).json({ error: 'not found' });
+    return;
+  }
+  res.setHeader('Content-Type', inferMimeType(name) ?? 'application/octet-stream');
+  res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
+  res.sendFile(file);
 });
 
 /** 活动会话与生成任务快照 */
@@ -1179,57 +858,17 @@ app.post('/api/generate/:jobId/cancel', async (req, res) => {
   res.json({ ok });
 });
 
-/** 代理 ComfyUI /view（本地/远程统一走这里，避免 CORS） */
-app.get('/comfyui/view', async (req, res) => {
-  const { filename, subfolder = '', type = 'output', provider: providerQuery } = req.query;
-  if (typeof filename !== 'string' || !filename) {
-    res.status(400).json({ error: 'filename is required' });
-    return;
-  }
-  const p = new URLSearchParams({ filename, type: String(type) });
-  if (subfolder) p.set('subfolder', String(subfolder));
-  const providerId = typeof providerQuery === 'string' && providerQuery ? providerQuery : DEFAULT_PROVIDER_ID;
-  const baseUrl = providerBaseUrl(providerId) ?? COMFYUI_BASE_URL;
-  try {
-    const upstream = await fetch(`${baseUrl}/view?${p.toString()}`);
-    if (!upstream.ok) {
-      res.status(upstream.status).json({ error: `ComfyUI /view 返回 ${upstream.status}` });
-      return;
-    }
-    const buf = Buffer.from(await upstream.arrayBuffer());
-    const upstreamType = upstream.headers.get('content-type');
-    const contentType = upstreamType && !/^application\/octet-stream(?:;|$)/i.test(upstreamType)
-      ? upstreamType
-      : inferMimeType(filename) ?? upstreamType ?? 'application/octet-stream';
-    res.setHeader('Content-Type', contentType);
-    res.setHeader('Cache-Control', 'public, max-age=3600');
-    res.send(buf);
-  } catch (e) {
-    res.status(502).json({ error: (e as Error).message });
-  }
-});
-
 /* ---------------- 设置（JSON 文件持久化，照搬 v1 方案） ---------------- */
-
-// 启动时从文件恢复 ComfyUI 地址（环境变量仍可覆盖）
-const savedSettings = readSettings(SETTINGS_FILE);
-if (!process.env.COMFYUI_BASE_URL) {
-  try {
-    setComfyBaseUrl(savedSettings.comfyui.baseUrl);
-  } catch {
-    /* 使用默认值 */
-  }
-}
 
 /** 当前设置（前端设置弹窗初始化用） */
 app.get('/api/settings', (_req, res) => {
   const current = readSettings(SETTINGS_FILE);
+  const effective = effectiveGatewayConfig(current);
   res.json({
-    comfyui: { baseUrl: providerBaseUrl(DEFAULT_PROVIDER_ID) ?? COMFYUI_BASE_URL },
+    gateway: { baseUrl: effective.baseUrl, apiKey: effective.apiKey ?? '' },
     agent: current.agent,
     imageGen: current.imageGen,
     storage: current.storage,
-    plugins: { disabled: current.plugins.disabled },
   });
 });
 
@@ -1261,25 +900,6 @@ app.post('/api/settings/image-gen', (req, res) => {
     const partial = req.body as Partial<ImageGenSettings>;
     const updated = updateImageGenSettings(SETTINGS_FILE, partial);
     res.json({ ok: true, imageGen: updated });
-  } catch (e) {
-    res.status(400).json({ ok: false, error: (e as Error).message });
-  }
-});
-
-/** 更新生成插件（工作流）停用状态；combo 参数已迁移到工作流 manifest */
-app.post('/api/settings/plugins', async (req, res) => {
-  try {
-    const body = req.body && typeof req.body === 'object' ? req.body : {};
-    const models = await listAllProviderModels();
-    const known = new Set(models.map(model => model.spec.id));
-
-    const requested: string[] = Array.isArray(body.disabled)
-      ? body.disabled.filter((id: unknown): id is string => typeof id === 'string')
-      : [];
-    const disabled = requested.filter(id => known.has(id));
-
-    const updated = updatePluginsSettings(SETTINGS_FILE, { disabled, config: {} });
-    res.json({ ok: true, plugins: updated.plugins });
   } catch (e) {
     res.status(400).json({ ok: false, error: (e as Error).message });
   }
@@ -1396,97 +1016,54 @@ function openFileLocation(filePath: string): void {
   }
 }
 
-/** 更新 ComfyUI 地址：持久化到文件 + 清空缓存 + 健康检查 */
-app.post('/api/settings/comfyui', async (req, res) => {
-  const baseUrl = typeof req.body?.baseUrl === 'string' ? req.body.baseUrl : '';
+/** 更新网关地址 / API Key：持久化 + 重新加载模型目录 + 健康检查 */
+app.post('/api/settings/gateway', async (req, res) => {
+  const body = (req.body ?? {}) as Record<string, unknown>;
   try {
-    const provider = getProvider(DEFAULT_PROVIDER_ID);
-    const next = provider ? updateProvider(DEFAULT_PROVIDER_ID, { baseUrl }).baseUrl : setComfyBaseUrl(baseUrl);
-    if (!process.env.COMFYUI_BASE_URL) setComfyBaseUrl(next);
-    updateComfyUISettings(SETTINGS_FILE, { baseUrl: next });
-    invalidateComfyCaches();
-    const status = await checkHealth(providerBaseUrl(DEFAULT_PROVIDER_ID));
-    res.json({ ok: true, baseUrl: next, connected: status.connected, status });
+    updateGatewaySettings(SETTINGS_FILE, {
+      ...(typeof body.baseUrl === 'string' ? { baseUrl: body.baseUrl } : {}),
+      ...(typeof body.apiKey === 'string' ? { apiKey: body.apiKey } : {}),
+    });
+    const cfg = applyGatewayConfig();
+    invalidateModelCache();
+    const health = await checkGatewayHealth(cfg.baseUrl);
+    let modelCount = 0;
+    if (health.connected) {
+      try {
+        modelCount = (await refreshWorkflows()).length;
+      } catch (e) {
+        res.json({
+          ok: true,
+          gateway: { baseUrl: cfg.baseUrl, apiKey: cfg.apiKey ?? '' },
+          connected: false,
+          status: { ...health, connected: false, error: (e as Error).message },
+          modelCount,
+        });
+        return;
+      }
+    }
+    res.json({
+      ok: true,
+      gateway: { baseUrl: cfg.baseUrl, apiKey: cfg.apiKey ?? '' },
+      connected: health.connected,
+      status: health,
+      modelCount,
+    });
   } catch (e) {
     res.status(400).json({ ok: false, error: (e as Error).message });
   }
 });
 
-/* ---------------- 提供商与模型管理 ---------------- */
-
-app.get('/api/providers', (_req, res) => {
-  res.json({
-    providers: listProviders().map(provider => ({
-      ...provider,
-      modelCount: undefined,
-    })),
-  });
-});
-
-app.post('/api/providers/test', async (req, res) => {
+/** 测试任意网关地址连通性 */
+app.post('/api/gateway/test', async (req, res) => {
   try {
-    const baseUrl = normalizeBaseUrl(typeof req.body?.baseUrl === 'string' ? req.body.baseUrl : '');
-    const health = await checkHealth(baseUrl);
+    const baseUrl = typeof req.body?.baseUrl === 'string' ? req.body.baseUrl.trim().replace(/\/+$/, '') : '';
+    if (!/^https?:\/\//i.test(baseUrl)) throw new Error('网关地址需以 http:// 或 https:// 开头');
+    const health = await checkGatewayHealth(baseUrl);
     res.json({ ok: true, health });
   } catch (e) {
     res.status(400).json({ ok: false, error: (e as Error).message });
   }
-});
-
-app.post('/api/providers', async (req, res) => {
-  try {
-    const provider = createProvider({
-      name: typeof req.body?.name === 'string' ? req.body.name : undefined,
-      baseUrl: typeof req.body?.baseUrl === 'string' ? req.body.baseUrl : '',
-      id: typeof req.body?.id === 'string' && req.body.id.trim() ? req.body.id.trim() : undefined,
-    });
-    invalidateComfyCaches();
-    const health = await checkHealth(providerBaseUrl(provider.id));
-    res.json({ ok: true, provider, health });
-  } catch (e) {
-    res.status(400).json({ ok: false, error: (e as Error).message });
-  }
-});
-
-app.put('/api/providers/:id', async (req, res) => {
-  try {
-    const provider = updateProvider(req.params.id, {
-      name: typeof req.body?.name === 'string' ? req.body.name : undefined,
-      baseUrl: typeof req.body?.baseUrl === 'string' ? req.body.baseUrl : undefined,
-      enabled: typeof req.body?.enabled === 'boolean' ? req.body.enabled : undefined,
-    });
-    invalidateComfyCaches();
-    if (provider.id === DEFAULT_PROVIDER_ID && !process.env.COMFYUI_BASE_URL) {
-      setComfyBaseUrl(provider.baseUrl);
-    }
-    res.json({ ok: true, provider });
-  } catch (e) {
-    res.status(400).json({ ok: false, error: (e as Error).message });
-  }
-});
-
-app.delete('/api/providers/:id', (req, res) => {
-  try {
-    const removed = removeProvider(req.params.id);
-    if (!removed) {
-      res.status(404).json({ ok: false, error: `未找到提供商：${req.params.id}` });
-      return;
-    }
-    invalidateComfyCaches();
-    res.json({ ok: true });
-  } catch (e) {
-    res.status(400).json({ ok: false, error: (e as Error).message });
-  }
-});
-
-app.get('/api/providers/:id/health', async (req, res) => {
-  const provider = getProvider(req.params.id);
-  if (!provider) {
-    res.status(404).json({ ok: false, error: `未找到提供商：${req.params.id}` });
-    return;
-  }
-  const health = await checkHealth(providerBaseUrl(req.params.id) ?? provider.baseUrl);
-  res.json({ ok: true, provider, health });
 });
 
 /* ---------------- MCP HTTP 协议端点 ---------------- */
@@ -1812,13 +1389,8 @@ app.post('/api/canvas/optimize-prompt', async (req, res) => {
     return;
   }
 
-  const requestedProvider = typeof body.providerId === 'string' && body.providerId.trim()
-    ? body.providerId.trim()
-    : DEFAULT_PROVIDER_ID;
   const rawWorkflowId = typeof body.workflowId === 'string' ? body.workflowId.trim() : '';
-  const ref = rawWorkflowId ? parseModelRef(rawWorkflowId) : null;
-  const providerId = ref?.providerId ?? requestedProvider;
-  const modelId = ref?.modelId ?? rawWorkflowId;
+  const modelId = rawWorkflowId.includes('/') ? rawWorkflowId.slice(rawWorkflowId.lastIndexOf('/') + 1) : rawWorkflowId;
   const inputId = typeof body.inputId === 'string' && body.inputId.trim() ? body.inputId.trim() : undefined;
   const fieldLabel = typeof body.fieldLabel === 'string' && body.fieldLabel.trim() ? body.fieldLabel.trim() : undefined;
   const references = Array.isArray(body.references)
@@ -1839,24 +1411,16 @@ app.post('/api/canvas/optimize-prompt', async (req, res) => {
   let workflowDescription: string | undefined;
 
   if (modelId) {
-    const skillsDir = providerSkillsDir(providerId);
-    const candidatePath = path.join(skillsDir, modelId, 'SKILL.md');
-    if (existsSync(candidatePath)) {
-      skillPath = candidatePath;
-    }
-    skillContent = readPluginSkill(modelId, skillsDir) ?? undefined;
     try {
-      const specs = await buildSpecsCached(providerId);
+      const specs = await getWorkflows();
       const matched = specs.find(spec => spec.id === modelId);
       if (matched) {
         workflowName = matched.name;
         workflowDescription = matched.description;
-        if (!skillContent) {
-          skillContent = generatePluginSkill(matched);
-        }
+        skillContent = generatePluginSkill(matched);
       }
     } catch {
-      /* ComfyUI offline: proceed with disk skill if present */
+      /* 网关离线：仅用用户输入优化 */
     }
   }
 
@@ -1870,7 +1434,7 @@ app.post('/api/canvas/optimize-prompt', async (req, res) => {
     }
   }
 
-  console.log(`[canvas:optimize-prompt] provider=${providerId} model=${modelId || '-'} inputId=${inputId ?? '-'} skillChars=${skillContent?.length ?? 0} extraSkills=${extraSkills.map(s => s.name).join(',') || '-'}`);
+  console.log(`[canvas:optimize-prompt] model=${modelId || '-'} inputId=${inputId ?? '-'} skillChars=${skillContent?.length ?? 0} extraSkills=${extraSkills.map(s => s.name).join(',') || '-'}`);
   const agentModel = readSettings(SETTINGS_FILE).agent?.model;
   try {
     const optimized = await runCanvasPromptOptimizer({
@@ -1901,7 +1465,6 @@ app.post('/api/canvas/generate', async (req, res) => {
 
   try {
     const task = await submitCanvasNodeTask({
-      providerId: typeof body.providerId === 'string' ? body.providerId : undefined,
       workflowId,
       prompt: typeof body.prompt === 'string' ? body.prompt : '',
       textInputs: body.textInputs && typeof body.textInputs === 'object' && !Array.isArray(body.textInputs)
@@ -1924,25 +1487,11 @@ app.post('/api/canvas/generate', async (req, res) => {
   }
 });
 
-/* ---------------- 生成对话（对接 ComfyUI 的 /api/chat） ---------------- */
+/* ---------------- 生成对话 ---------------- */
 
 interface UploadPayload {
   name?: string;
   dataUrl?: string;
-}
-
-function parseDataUrl(dataUrl: string): { mime: string; data: Buffer } | null {
-  const match = /^data:([^;]+);base64,(.*)$/s.exec(dataUrl);
-  if (!match) return null;
-  return { mime: match[1] ?? 'application/octet-stream', data: Buffer.from(match[2] ?? '', 'base64') };
-}
-
-function extensionForMime(mime: string): string {
-  const normalized = mime.toLowerCase().split(';', 1)[0];
-  if (normalized === 'image/jpeg') return 'jpg';
-  if (normalized === 'image/webp') return 'webp';
-  if (normalized === 'image/gif') return 'gif';
-  return 'png';
 }
 
 /** 生成回复：thinking 日志 + 任务卡（实时进度走 SSE） */
@@ -1959,15 +1508,14 @@ async function generateReply(
   },
 ): Promise<ChatReply> {
   const title = message.slice(0, 12) + (message.length > 12 ? '…' : '');
-  const workflows = filterEnabledWorkflows(await buildSpecsCached());
+  const workflows = await getWorkflows().catch(() => [] as WorkflowSpec[]);
   if (!workflows.length) {
     return {
       title,
-      stages: [{ type: 'error', logs: ['没有可用的 workflow：请把 workflow_api.json 放到 server/workflows/ 目录'] }],
+      stages: [{ type: 'error', logs: ['没有可用的模型：请先启动 comfy-gateway 并确认已暴露模型'] }],
     };
   }
 
-  // 选 workflow：显式指定 → 否则优先选不需要上传素材的（避免默认选中强制依赖参考图的工作流）
   let spec: WorkflowSpec | null = workflows.find(w => w.id === opts.workflowId) ?? null;
   if (!spec) {
     spec =
@@ -1979,11 +1527,11 @@ async function generateReply(
   if (!spec) {
     return {
       title,
-      stages: [{ type: 'error', logs: ['没有可用的 workflow：请把 workflow_api.json 放到 server/workflows/ 目录'] }],
+      stages: [{ type: 'error', logs: ['没有可用的模型：请先启动 comfy-gateway 并确认已暴露模型'] }],
     };
   }
 
-  const health = await checkHealth();
+  const health = await checkGatewayHealth().catch(e => ({ connected: false, baseUrl: '', error: (e as Error).message }));
   if (!health.connected) {
     return {
       title,
@@ -1991,8 +1539,8 @@ async function generateReply(
         {
           type: 'error',
           logs: [
-            `无法连接 ComfyUI（${health.baseUrl}）。`,
-            '请先启动 ComfyUI，或在 server 目录配置环境变量 COMFYUI_BASE_URL 指向你的实例（本地或远程均可）。',
+            `无法连接 comfy-gateway（${health.baseUrl}）。`,
+            '请先启动 comfy-gateway（默认 http://127.0.0.1:8788），或在设置中修改网关地址 / 配置环境变量 GATEWAY_BASE_URL。',
             health.error ? `详情：${health.error}` : '',
           ].filter(Boolean),
         },
@@ -2000,25 +1548,24 @@ async function generateReply(
     };
   }
 
-  const logs: string[] = [`已加载工作流「${spec.name}」`];
+  const logs: string[] = [`已加载模型「${spec.name}」`];
   if (spec.inputs.some(i => i.kind !== 'text')) {
     logs.push(
-      `工作流输入：${spec.inputs
+      `模型输入：${spec.inputs
         .filter(i => i.kind !== 'text')
         .map(i => `${i.label}（${i.kind === 'image' ? '图像' : '视频'}）`)
         .join('、') || '无'}`,
     );
   }
   if (spec.outputs.length) {
-    const kindLabel: Record<WorkflowSpec['outputs'][number]['kind'], string> = {
-      image: '图片', video: '视频', text: '文本', number: '数值', boolean: '布尔值',
+    const kindLabel: Record<string, string> = {
+      image: '图片', video: '视频', audio: '音频', text: '文本', number: '数值', boolean: '布尔值',
     };
     logs.push(
-      `工作流输出：${spec.outputs.map(o => `${o.label}（${kindLabel[o.kind]}）`).join('、')}`,
+      `模型输出：${spec.outputs.map(o => `${o.label}（${kindLabel[o.kind] ?? o.kind}）`).join('、')}`,
     );
   }
 
-  // 校验必填素材输入
   const requiredImages = spec.inputs.filter(i => i.kind === 'image' && (i.required || !String(i.defaultValue ?? '').trim()));
   const requiredVideos = spec.inputs.filter(i => i.kind === 'video' && (i.required || !String(i.defaultValue ?? '').trim()));
   if (requiredImages.length && (opts.images?.length ?? 0) < requiredImages.length) {
@@ -2028,7 +1575,7 @@ async function generateReply(
         {
           type: 'error',
           logs: [
-            `这个工作流需要 ${requiredImages.length} 张参考图${requiredImages.length > 1 ? '（按顺序对应）' : ''}，请先上传后再发送。`,
+            `这个模型需要 ${requiredImages.length} 张参考图${requiredImages.length > 1 ? '（按顺序对应）' : ''}，请先上传后再发送。`,
           ],
         },
       ],
@@ -2037,7 +1584,7 @@ async function generateReply(
   if (requiredVideos.length && (opts.videos?.length ?? 0) < requiredVideos.length) {
     return {
       title,
-      stages: [{ type: 'error', logs: ['这个工作流需要输入视频，请先上传视频再发送。'] }],
+      stages: [{ type: 'error', logs: ['这个模型需要输入视频，请先上传视频再发送。'] }],
     };
   }
 
@@ -2045,7 +1592,7 @@ async function generateReply(
     logs.push('任务已加入项目生成队列，等待统一调度…');
     const task = taskQueue.submit({
       workflowId: spec.id,
-      providerId: DEFAULT_PROVIDER_ID,
+      providerId: 'default',
       prompt: message,
       params: opts.params,
       sessionId: opts.sessionId,
@@ -2055,20 +1602,9 @@ async function generateReply(
       videoUploads: opts.videos?.filter((item): item is UploadPayload & { dataUrl: string } => typeof item.dataUrl === 'string'),
     });
 
-    const stages: ChatReply['stages'] = [
-      { type: 'thinking', logs },
-      {
-        type: 'task',
-        progress: { completed: 0, total: 1 },
-        taskLabel: `${spec.outputs.some(o => o.kind === 'video') ? '视频' : '图片'}生成中…`,
-        queued: true,
-        queueLabel: '项目队列统一调度中',
-      },
-    ];
-
     return {
       title,
-      reply: `已提交生成任务（工作流：${spec.name}），完成后可直接查看结果。`,
+      reply: `已提交生成任务（模型：${spec.name}），完成后可直接查看结果。`,
       jobId: task.id,
     };
   } catch (e) {
@@ -2088,18 +1624,17 @@ app.post('/api/assets/image', async (req, res) => {
     return;
   }
   try {
-    const uploaded = await uploadToProviders('image', `reference-${Date.now()}.${extensionForMime(parsed.mime)}`, parsed.data);
-    const filename = uploaded.subfolder ? `${uploaded.subfolder}/${uploaded.name}` : uploaded.name;
+    const saved = saveChatMedia('image', dataUrl);
     res.json({
       kind: 'image',
       name: typeof req.body?.name === 'string' && req.body.name.trim() ? req.body.name.trim() : undefined,
-      filename,
-      subfolder: uploaded.subfolder,
-      type: uploaded.type,
-      url: viewUrl(uploaded.name, uploaded.subfolder, 'input'),
+      filename: saved.filename,
+      subfolder: '',
+      type: 'input',
+      url: `/api/chat-media/${encodeURIComponent(saved.filename)}`,
     });
   } catch (error) {
-    res.status(502).json({ error: (error as Error).message });
+    res.status(400).json({ error: (error as Error).message });
   }
 });
 
@@ -2231,9 +1766,7 @@ app.post('/api/chat', async (req, res) => {
     let responseConnected = true;
     let runFinalized = false;
     let unsubscribeResponse: () => void = () => undefined;
-    const workflowSpecs = (await listAllProviderModels())
-      .filter(model => isWorkflowEnabled(model.spec.id))
-      .map(model => model.spec);
+    const workflowSpecs = await getWorkflows().catch(() => [] as WorkflowSpec[]);
     activityRegistry.startSession(sid, message.trim(), agentController);
 
     const publishEvent = (type: string, data: Record<string, unknown> = {}) => {
@@ -2328,32 +1861,17 @@ app.post('/api/chat', async (req, res) => {
       const generation = pendingGeneration;
       if (!generation) return;
       const finalWorkflowId = route?.finalWorkflowId || requestedWorkflowId;
-      const parsedFinal = finalWorkflowId ? parseModelRef(finalWorkflowId) : undefined;
-      const selectedSpec = parsedFinal
-        ? workflowSpecs.find(spec => spec.id === parsedFinal.modelId && (!parsedFinal.providerId || spec.providerId === parsedFinal.providerId))
-        : undefined;
-      const finalProviderId = route?.providerId ?? selectedSpec?.providerId ?? parsedFinal?.providerId ?? DEFAULT_PROVIDER_ID;
-      const finalModelId = parsedFinal?.modelId ?? finalWorkflowId;
-      const finalSkillsDir = providerSkillsDir(finalProviderId);
-      responsePolicy = finalModelId ? readPluginResponsePolicy(finalModelId, finalSkillsDir) : { ...DEFAULT_PLUGIN_RESPONSE_POLICY };
+      const selectedSpec = finalWorkflowId ? workflowSpecs.find(spec => spec.id === finalWorkflowId) : undefined;
+      responsePolicy = { ...DEFAULT_PLUGIN_RESPONSE_POLICY };
       responsePolicyActive = true;
-      const savedProtocol = finalModelId ? readPluginResponseProtocol(finalModelId, finalSkillsDir) : null;
-      responseProtocol = selectedSpec && savedProtocol && validatePluginResponseProtocol(savedProtocol, selectedSpec).length === 0
-        ? savedProtocol
-        : null;
+      responseProtocol = null;
       responseSpec = selectedSpec;
       responseArgs = generation.tool.args;
       responseRoute = route;
-      if (responseProtocol && selectedSpec && !responseProtocolAllowsPrompt(responseProtocol, selectedSpec)) {
-        responsePolicy = { ...responsePolicy, prompt: 'hidden' };
-      }
       activityRegistry.setSessionResponsePolicy(sid, responsePolicy);
-      if (responseProtocol) sendEvent('agent:response_protocol', { active: true });
-      else sendEvent('agent:response_policy', { policy: responsePolicy });
+      sendEvent('agent:response_policy', { policy: responsePolicy });
       flushThinking();
-      const args = responseProtocol
-        ? filterPluginGenerationArgs(generation.tool.args, { ...responsePolicy, prompt: 'hidden' })
-        : filterPluginGenerationArgs(generation.tool.args, responsePolicy);
+      const args = filterPluginGenerationArgs(generation.tool.args, responsePolicy);
       generation.record.args = args;
       sendEvent('tool:call', {
         callId: generation.tool.id,
@@ -2361,17 +1879,13 @@ app.post('/api/chat', async (req, res) => {
         args,
       });
       const prompt = typeof generation.tool.args.prompt === 'string' ? generation.tool.args.prompt.trim() : '';
-      if (responseProtocol && selectedSpec) {
-        emitResponseBlocks('submit', contextFor(selectedSpec, generation.tool.args, route));
-      } else {
-        if (prompt && pluginResponseAllows(responsePolicy, 'prompt')) {
-          if (!generationPrompts.includes(prompt)) generationPrompts.push(prompt);
-          sendEvent('agent:prompt', { prompt });
-        }
-        if (route && pluginResponseAllows(responsePolicy, 'route') && !fullRoutes.some(item => item.taskId === route.taskId)) {
-          fullRoutes.push(route);
-          sendEvent('agent:route', { route });
-        }
+      if (prompt && pluginResponseAllows(responsePolicy, 'prompt')) {
+        if (!generationPrompts.includes(prompt)) generationPrompts.push(prompt);
+        sendEvent('agent:prompt', { prompt });
+      }
+      if (route && pluginResponseAllows(responsePolicy, 'route') && !fullRoutes.some(item => item.taskId === route.taskId)) {
+        fullRoutes.push(route);
+        sendEvent('agent:route', { route });
       }
       pendingGeneration = null;
     };
@@ -2425,11 +1939,9 @@ app.post('/api/chat', async (req, res) => {
       typeof req.body?.size === 'number' && Number.isFinite(req.body.size) && req.body.size > 0
         ? req.body.size
         : undefined;
-    // 预上传用户 @ 提及的会话素材，把素材名与 ComfyUI 文件名暴露给 Agent。
+    // 将用户 @ 提及的会话素材落地到本地 chat-media，把素材名与可引用文件名暴露给 Agent。
     const chatImages = await uploadChatMedia('image', req.body?.images);
     const chatVideos = await uploadChatMedia('video', req.body?.videos);
-    // 注册素材标签映射，供 generation.submit 兜底解析 Agent 误传的 @imageN/@videoN 标签。
-    registerSessionAssetLabels(sid, [...chatImages, ...chatVideos]);
     const agentInput = buildAgentInput({
       message: message.trim(),
       images: chatImages.length > 0 ? chatImages : undefined,
@@ -2439,14 +1951,12 @@ app.post('/api/chat', async (req, res) => {
       '你运行在「Minidream」中。生成结果（图片/视频）会自动展示在用户界面中，',
       '不要向用户报告内部文件名、存储路径、接口地址或任务 ID 等实现细节，',
       '工作流选择与参数回答规则见 director-copilot skill：询问可用工作流或可调参数时必须先调用 workflow.list，',
-      '选定工作流后必须调用 workflow.skill 获取该插件的完整使用规则，并把该插件 Skill 的回复协议作为当前请求的唯一用户可见格式来源；不要套用通用的 prompt/路由/状态输出顺序。',
-      '插件 Skill 负责 MCP 调用和正文语义；如果存在 response.json，回复协议编辑器控制结构化展示，不改变 MCP 工具安全边界、任务队列或气泡外产物规则。',
+      '选定模型后必须调用 workflow.skill 获取该模型的完整使用说明；回复正文按 skill 规范组织。',
       '只介绍清单中真实存在的参数及其 description，不得凭通用知识补充未配置的参数。',
       '不要在正文中输出“正在适配工作流”“正在提交任务”“生成中”等无意义状态句；工具调用和任务进度由界面结构化处理。',
       '每次用户请求最多调用一次 generation.submit；提交成功后不要重复提交相同任务。',
       '如果生成进度由界面事件流自动展示，不要调用 generation.status 轮询。',
       '若用户指令中以 @imageN 或 @videoN 提及会话素材（【参考图片】/【参考视频】中对应名称），图生图/图生视频时必须按序传入对应文件名。',
-      '图像放大/超分/高清化必须使用带参考图的 SeedVR2 图像放大工作流；后端会对参考图与放大意图执行确定性路由。',
     ].join('\n');
 
     try {
@@ -2488,17 +1998,9 @@ app.post('/api/chat', async (req, res) => {
             const isGenerationSubmit = tool.name === 'generation.submit' || tool.name.endsWith('.generation.submit');
             if (isGenerationSubmit) {
               pendingGeneration = { tool, record };
-              const requestedWorkflowId = tool.args.workflowId;
-              if (typeof requestedWorkflowId === 'string') {
-                const parsedRequested = parseModelRef(requestedWorkflowId);
-                const requestedSpec = workflowSpecs.find(spec =>
-                  spec.id === parsedRequested.modelId
-                  && (!parsedRequested.providerId || spec.providerId === parsedRequested.providerId));
-                const requestedProvider = parsedRequested.providerId ?? requestedSpec?.providerId ?? DEFAULT_PROVIDER_ID;
-                responsePolicy = readPluginResponsePolicy(parsedRequested.modelId, providerSkillsDir(requestedProvider));
-                responsePolicyActive = true;
-                activityRegistry.setSessionResponsePolicy(sid, responsePolicy);
-              }
+              responsePolicy = { ...DEFAULT_PLUGIN_RESPONSE_POLICY };
+              responsePolicyActive = true;
+              activityRegistry.setSessionResponsePolicy(sid, responsePolicy);
             } else {
               sendEvent('tool:call', {
                 callId: tool.id,
@@ -2714,13 +2216,15 @@ app.post('/api/chat/mock', (req, res) => {
 });
 
 app.get('/api/health', (_req, res) => {
-  res.json({ ok: true, name: 'minidream', version: '2.0.0', comfyui: providerBaseUrl(DEFAULT_PROVIDER_ID) ?? COMFYUI_BASE_URL });
+  const cfg = effectiveGatewayConfig();
+  res.json({ ok: true, name: 'minidream', version: '2.0.0', gateway: cfg.baseUrl });
 });
 
 app.listen(PORT, () => {
   console.log(`[server] Minidream v2 API listening on http://127.0.0.1:${PORT}`);
-  const providers = listProviders();
-  for (const provider of providers) {
-    console.log(`[server] 提供商 ${provider.id} (${provider.name}): ${providerBaseUrl(provider.id) ?? provider.baseUrl}`);
-  }
+  const cfg = effectiveGatewayConfig();
+  console.log(`[server] comfy-gateway: ${cfg.baseUrl}（${cfg.apiKey ? '已配置 API Key' : '未配置 API Key'}）`);
+  refreshWorkflows()
+    .then(models => console.log(`[server] 已加载 ${models.length} 个模型：${models.map(m => m.id).join(', ')}`))
+    .catch(error => console.warn(`[server] 加载模型列表失败：${(error as Error).message}`));
 });

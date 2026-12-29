@@ -44,7 +44,7 @@ export interface ChatStage {
 }
 
 export interface GenerationOutput {
-  kind: 'image' | 'video' | 'text' | 'number' | 'boolean';
+  kind: 'image' | 'video' | 'audio' | 'text' | 'number' | 'boolean';
   label?: string;
   url?: string;
   filename?: string;
@@ -74,7 +74,7 @@ export interface TaskStage {
 }
 
 export interface TaskOutput {
-  kind: 'image' | 'video' | 'text' | 'number' | 'boolean';
+  kind: 'image' | 'video' | 'audio' | 'text' | 'number' | 'boolean';
   label?: string;
   url: string;
   filename: string;
@@ -214,7 +214,7 @@ export type StreamChatEvent =
   | {
       type: 'task:artifact';
       taskId: string;
-      kind: 'image' | 'video' | 'text' | 'number' | 'boolean';
+      kind: 'image' | 'video' | 'audio' | 'text' | 'number' | 'boolean';
       url: string;
       filename?: string;
       label?: string;
@@ -314,7 +314,7 @@ export interface WorkflowParam {
 
 export interface WorkflowOutput {
   id: string;
-  kind: 'image' | 'video' | 'text' | 'number' | 'boolean';
+  kind: 'image' | 'video' | 'audio' | 'text' | 'number' | 'boolean';
   /** ComfyUI 输出端口索引和原始类型；旧版自动识别映射可不带这两个字段 */
   slot?: number;
   type?: string;
@@ -343,12 +343,33 @@ export interface WorkflowInterfaceOutputCandidate {
   title: string;
   slot: number;
   type: string;
-  kind: 'image' | 'video' | 'text' | 'number' | 'boolean';
+  kind: 'image' | 'video' | 'audio' | 'text' | 'number' | 'boolean';
 }
 
 export interface WorkflowInterfaceCandidates {
   inputs: WorkflowInterfaceInputCandidate[];
   outputs: WorkflowInterfaceOutputCandidate[];
+}
+
+export interface WorkflowLoraRow {
+  key: string;
+  name: string;
+  strength: number;
+  on: boolean;
+}
+
+export interface WorkflowLoraGroup {
+  node: string;
+  title?: string;
+  rows: WorkflowLoraRow[];
+}
+
+export interface WorkflowLoraOverride {
+  node: string;
+  row: string;
+  name?: string;
+  strength?: number;
+  enabled?: boolean;
 }
 
 export interface WorkflowSpec {
@@ -362,6 +383,10 @@ export interface WorkflowSpec {
   inputs: WorkflowInput[];
   params: WorkflowParam[];
   outputs: WorkflowOutput[];
+  kind?: string;
+  capabilities?: Record<string, unknown>;
+  defaults?: Record<string, unknown>;
+  loras?: WorkflowLoraGroup[];
 }
 
 export interface ActiveSession {
@@ -386,9 +411,10 @@ export type ActivityStreamEvent =
 export interface ComfyStatus {
   connected: boolean;
   baseUrl: string;
-  system?: { comfyui_version?: string; python_version?: string };
+  apiKeyConfigured?: boolean;
+  modelCount?: number;
+  models?: Array<{ id: string; name: string; kind?: string }>;
   error?: string;
-  queue?: { running: number; pending: number };
 }
 
 export type JobEvent =
@@ -422,7 +448,7 @@ async function http<T>(url: string, init?: RequestInit): Promise<T> {
 export interface DraftRecord {
   id: string;
   taskId?: string;
-  kind: 'image' | 'video' | 'text';
+  kind: 'image' | 'video' | 'audio' | 'text';
   filename: string;
   mime?: string;
   size: number;
@@ -537,10 +563,8 @@ export interface WorkflowPluginRecord extends WorkflowSpec {
   available: boolean;
 }
 
-export async function fetchWorkflows(providerId?: string): Promise<WorkflowSpec[]> {
-  return http(providerId && providerId !== 'default'
-    ? `/api/workflows?provider=${encodeURIComponent(providerId)}`
-    : '/api/workflows');
+export async function fetchWorkflows(_providerId?: string): Promise<WorkflowSpec[]> {
+  return http('/api/workflows');
 }
 
 export interface ProviderRecord {
@@ -558,7 +582,7 @@ export interface ProviderHealth {
 }
 
 export async function fetchProviders(): Promise<{ providers: ProviderRecord[] }> {
-  return http('/api/providers');
+  return Promise.resolve({ providers: [{ id: 'default', name: 'comfy-gateway', baseUrl: '', enabled: true }] });
 }
 
 export async function testProvider(baseUrl: string): Promise<{ ok: boolean; health: ProviderHealth }> {
@@ -765,7 +789,7 @@ export async function deleteWorkflowPlugin(id: string, providerId?: string): Pro
 }
 
 export async function fetchComfyStatus(): Promise<ComfyStatus> {
-  return http('/api/comfyui/status');
+  return http('/api/gateway/status');
 }
 
 export interface ImageGenSettings {
@@ -787,7 +811,7 @@ export interface StorageSettings {
 export interface DraftRecord {
   id: string;
   taskId?: string;
-  kind: 'image' | 'video' | 'text';
+  kind: 'image' | 'video' | 'audio' | 'text';
   filename: string;
   mime?: string;
   size: number;
@@ -840,16 +864,13 @@ export interface PluginLoraItem {
 export type PluginConfigValue = string | string[] | PluginLoraItem[];
 
 export interface AppSettings {
-  comfyui: {
+  gateway: {
     baseUrl: string;
+    apiKey?: string;
   };
   agent?: AgentSettings;
   imageGen?: ImageGenSettings;
   storage?: StorageSettings;
-  /** 生成插件（工作流）停用状态；参数配置保存在工作流 manifest */
-  plugins?: {
-    disabled: string[];
-  };
 }
 
 export async function savePluginsSettings(
@@ -905,20 +926,30 @@ export async function fetchComfySettings(): Promise<AppSettings> {
   return http('/api/settings');
 }
 
-export async function saveComfySettings(
+export async function saveGatewaySettings(
   baseUrl: string,
+  apiKey: string,
 ): Promise<{
   ok: boolean;
-  baseUrl: string;
+  gateway: { baseUrl: string; apiKey?: string };
   connected: boolean;
   status?: ComfyStatus;
+  modelCount?: number;
   error?: string;
 }> {
-  return http('/api/settings/comfyui', {
+  return http('/api/settings/gateway', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ baseUrl }),
+    body: JSON.stringify({ baseUrl, apiKey }),
   });
+}
+
+export async function refreshGatewayModels(): Promise<{
+  ok: boolean;
+  count: number;
+  models: Array<{ id: string; name: string; kind?: string }>;
+}> {
+  return http('/api/gateway/models/refresh', { method: 'POST' });
 }
 
 export interface SendChatOptions {

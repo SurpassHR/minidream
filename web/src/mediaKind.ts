@@ -1,4 +1,4 @@
-export type MediaKind = 'image' | 'video' | 'text';
+export type MediaKind = 'image' | 'video' | 'audio' | 'text';
 export type OutputKind = MediaKind | 'number' | 'boolean';
 
 const VIDEO_FILE_PATTERN = /\.(?:mp4|m4v|webm|mov|ogv|mpeg|mpg|avi)(?:$|[?#&])/i;

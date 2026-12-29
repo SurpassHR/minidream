@@ -15,7 +15,7 @@ export interface DraftGeneration {
 export interface DraftRecord {
   id: string;
   taskId?: string;
-  kind: 'image' | 'video' | 'text';
+  kind: 'image' | 'video' | 'audio' | 'text';
   filename: string;
   path: string;
   mime?: string;
@@ -57,6 +57,10 @@ const MIME_BY_EXTENSION: Record<string, string> = {
   '.webp': 'image/webp',
   '.gif': 'image/gif',
   '.txt': 'text/plain; charset=utf-8',
+  '.wav': 'audio/wav',
+  '.mp3': 'audio/mpeg',
+  '.ogg': 'audio/ogg',
+  '.flac': 'audio/flac',
 };
 
 export function inferMimeType(filename: string, kind?: DraftRecord['kind']): string | undefined {
@@ -64,6 +68,7 @@ export function inferMimeType(filename: string, kind?: DraftRecord['kind']): str
   const byExtension = MIME_BY_EXTENSION[extension];
   if (byExtension) return byExtension;
   if (kind === 'video') return 'video/mp4';
+  if (kind === 'audio') return 'audio/wav';
   if (kind === 'image') return 'image/png';
   if (kind === 'text') return 'text/plain; charset=utf-8';
   return undefined;

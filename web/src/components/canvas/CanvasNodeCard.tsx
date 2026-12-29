@@ -9,7 +9,7 @@ import type {
   ResizeCorner,
   TextNoteTone,
 } from './canvasTypes';
-import { extractWorkflowSchema, isVideoWorkflow } from './canvasWorkflowSchema';
+import { extractWorkflowSchema, isVideoWorkflow, resolveLoraOverrides } from './canvasWorkflowSchema';
 
 const FALLBACK_MODELS = [
   { id: 'demo-flux', name: 'Flux Demo (Mock)' },
@@ -205,7 +205,7 @@ function CanvasNodeCard({
         left: node.x,
         top: node.y,
         width: node.width,
-        ...(node.kind === 'generator' ? { minHeight: node.height } : { height: node.height }),
+        ...(node.kind === 'generator' ? {} : { height: node.height }),
         zIndex: selected ? node.zIndex + 2000 : node.zIndex,
       }}
       onPointerDown={e => onNodePointerDown(e, node.id)}
@@ -452,6 +452,19 @@ function GeneratorNodeBody({
     onUpdate({ paramValues: { ...node.paramValues, [paramId]: value } });
   };
 
+  const loraOverrides = useMemo(
+    () => resolveLoraOverrides(schema.loraGroups, node.paramValues.lora_overrides),
+    [schema.loraGroups, node.paramValues.lora_overrides],
+  );
+  const updateLoraOverride = (nodeId: string, rowKey: string, patch: { enabled?: boolean; strength?: number }) => {
+    const next = loraOverrides.map(item =>
+      item.node === nodeId && item.row === rowKey ? { ...item, ...patch } : item,
+    );
+    onUpdate({ paramValues: { ...node.paramValues, lora_overrides: next } });
+  };
+  const enabledLoraCount = loraOverrides.filter(item => item.enabled).length;
+  const totalLoraCount = loraOverrides.length;
+
   const toggleParamsExpanded = () => {
     if (node.paramsExpanded) {
       onUpdate({ paramsExpanded: false, height: 260 });
@@ -657,6 +670,37 @@ function GeneratorNodeBody({
                     onChange={val => updateParamValue(param.id, val)}
                   />
                 ))}
+                {schema.loraGroups.length > 0 && (
+                  <>
+                    <div className="canvas-gen-lora-title">
+                      {t('canvas.gen.lorasTitle')}（{enabledLoraCount}/{totalLoraCount}）
+                    </div>
+                    <div className="canvas-gen-lora-list">
+                      {loraOverrides.map(item => (
+                        <label key={`${item.node}:${item.row}`} className="canvas-gen-lora-row" title={item.name || item.row}>
+                          <input
+                            type="checkbox"
+                            checked={item.enabled !== false}
+                            onChange={e => updateLoraOverride(item.node, item.row, { enabled: e.target.checked })}
+                          />
+                          <span className="canvas-gen-lora-name">
+                            {(item.name || item.row).split('/').pop()}
+                          </span>
+                          <input
+                            type="number"
+                            step="0.05"
+                            disabled={item.enabled === false}
+                            value={item.strength ?? 1}
+                            onChange={e => {
+                              const parsed = parseFloat(e.target.value);
+                              if (Number.isFinite(parsed)) updateLoraOverride(item.node, item.row, { strength: parsed });
+                            }}
+                          />
+                        </label>
+                      ))}
+                    </div>
+                  </>
+                )}
               </div>
             )}
           </div>

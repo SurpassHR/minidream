@@ -3,10 +3,9 @@ import path from 'node:path';
 import type { WorkflowSpec } from './workflow.js';
 
 import { SKILLS_ROOT } from './paths.js';
-import { DEFAULT_PROVIDER_ID, providerSkillsDir } from './providers.js';
 
-/** 默认提供商的模型 Skill 根目录；全局 skill（director-copilot/plugin-creator）仍在 SKILLS_ROOT。 */
-export const PLUGIN_SKILLS_DIR = providerSkillsDir(DEFAULT_PROVIDER_ID);
+/** 模型 Skill 根目录（按需生成，不再落盘）；全局 skill（director-copilot）仍在 SKILLS_ROOT。 */
+export const PLUGIN_SKILLS_DIR = path.join(SKILLS_ROOT, 'models');
 export const GLOBAL_SKILLS_DIR = SKILLS_ROOT;
 
 const ID_RE = /^[a-z0-9][a-z0-9_-]{0,63}$/;
@@ -15,7 +14,7 @@ function assertPluginId(id: string): void {
   if (!ID_RE.test(id)) throw new Error(`非法工作流插件 ID: ${id}`);
 }
 
-const KIND_LABEL: Record<string, string> = { image: '图像', video: '视频', text: '文本' };
+const KIND_LABEL: Record<string, string> = { image: '图像', video: '视频', audio: '音频', text: '文本' };
 
 export type PluginThinkingDisplay = 'hidden' | 'collapsed' | 'visible';
 export type PluginBinaryDisplay = 'hidden' | 'visible';

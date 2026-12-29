@@ -41,7 +41,8 @@ describe('global-skills', () => {
   it('lists global skills while skipping providers directory', () => {
     const list = listGlobalSkills(root);
     expect(list.map(s => s.id)).toEqual(['director-copilot', 'provider-model-onboarding']);
-    expect(list.every(s => s.builtin)).toBe(true);
+    expect(list.find(s => s.id === 'director-copilot')?.builtin).toBe(true);
+    expect(list.find(s => s.id === 'provider-model-onboarding')?.builtin).toBe(false);
   });
 
   it('creates, reads, edits SKILL.md and reference files, and deletes custom skill', () => {

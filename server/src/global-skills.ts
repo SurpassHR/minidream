@@ -3,7 +3,7 @@ import path from 'node:path';
 import { SKILLS_ROOT } from './paths.js';
 
 /** 内置项目级 Skill（不可删除，但允许查看与编辑） */
-export const BUILTIN_GLOBAL_SKILLS = new Set(['director-copilot', 'provider-model-onboarding']);
+export const BUILTIN_GLOBAL_SKILLS = new Set(['director-copilot']);
 /** 标记用户通过界面创建的全局 Skill，避免被旧版迁移脚本误移到 providers/default */
 export const GLOBAL_SKILL_MARKER = '.global-skill';
 

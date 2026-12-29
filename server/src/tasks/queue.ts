@@ -1,28 +1,23 @@
 import EventEmitter from 'node:events';
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
-import { dirname } from 'node:path';
+import { basename, dirname, join } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import type { TaskItem, TaskOutput, TaskOutputCandidate, TaskStage, TaskStatus, TaskSubmitInput, TaskType } from './types.js';
 import { inferMimeType, type DraftStore } from '../drafts.js';
-import { buildPrompt, buildSpecsCached, getWorkflowJson, injectResolution, type WorkflowSpec } from '../workflow.js';
-import { extractHistoryOutputs } from './history-outputs.js';
-import { computeResolution, type Resolution } from '../resolution.js';
-import {
-  cancelPrompt,
-  deleteOutput,
-  downloadOutput,
-  fileExists,
-  freeComfyMemory,
-  COMFYUI_BASE_URL,
-  getHistory,
-  submitPrompt,
-  uploadFile,
-  watchComfyUI,
-  type WsMessage,
-} from '../comfyui.js';
-import { readSessions } from '../sessions.js';
+import { getCachedWorkflow, getWorkflows, type WorkflowSpec } from '../workflow.js';
+import { computeResolution } from '../resolution.js';
 import { readSettings } from '../settings.js';
+import { readSessions } from '../sessions.js';
 import { buildGenerationMetadata } from '../image-metadata.js';
+import {
+  cancelGatewayTask,
+  createGatewayTask,
+  downloadGatewayFile,
+  getGatewayTask,
+  streamGatewayTaskEvents,
+  type GatewayTask,
+  type GatewayTaskEvent,
+} from '../gateway.js';
 
 /**
  * 会话素材标签 → 真实产物 的映射：与前端 extractSessionAssets 同口径，
@@ -76,81 +71,35 @@ export type TaskExecutor = (
   signal?: AbortSignal,
 ) => Promise<{ outputs?: TaskOutputCandidate[] }>;
 
-/** 执行期按提供商解析：地址、模型规格、工作流 JSON 与节点信息全部来自该提供商。 */
-export interface ProviderRuntime {
-  baseUrl: string;
-  specs(): Promise<WorkflowSpec[]>;
-  workflowJson(id: string): Record<string, any> | null;
-  objectInfo(): Promise<Record<string, any>>;
-}
-
 export interface TaskQueueOptions {
   dataFile: string;
   settingsFile?: string;
   /** 会话存储文件；提供后支持把 @imageN/@videoN 标签解析为会话历史中的真实产物 */
   sessionsFile?: string;
   drafts?: DraftStore;
+  /** 聊天素材落地目录（/api/chat 上传的参考图/视频），用于解析 Agent 传入的素材文件名 */
+  mediaDir?: string;
   autoStart?: boolean;
   executor?: TaskExecutor;
-  /** 多提供商解析器；未配置时沿用默认提供商的全局工作流缓存与默认 ComfyUI 地址 */
-  provider?: (providerId: string) => ProviderRuntime | undefined;
-  /** 跨模型切换时释放显存的钩子（测试注入用；真实执行默认调用 freeComfyMemory） */
-  freeMemory?: (baseUrl?: string) => Promise<void>;
-  /** 释放显存后的短暂等待毫秒数；默认 250ms */
-  vramSettleMs?: number;
 }
 
-/**
- * 从 ComfyUI history 中提取执行错误（status=error 时的 execution_error 消息）。
- * 返回 null 表示执行成功。
- */
-export function extractHistoryError(history: Record<string, any> | undefined): string | null {
-  if (history?.status?.status_str !== 'error') return null;
-  const execErrorMsg = (history.status.messages ?? []).find((m: unknown[]) => m?.[0] === 'execution_error');
-  if (!execErrorMsg) return 'ComfyUI 执行出错：未知错误';
-  const data = execErrorMsg[1] as
-    | {
-        message?: string;
-        exception_message?: string;
-        exception_type?: string;
-        node_type?: string;
-        node_id?: number | string;
-      }
-    | undefined;
-  const exception = data?.exception_message || data?.message || '未知错误';
-  const node = data?.node_type
-    ? `（节点 ${data.node_type}${data.node_id !== undefined ? ` #${data.node_id}` : ''}）`
-    : '';
-  console.error('[comfyui] 执行错误详情:', JSON.stringify(data, null, 2));
-  return `ComfyUI 执行出错：${exception}${node}`;
+function mimeForName(name: string, kind: 'image' | 'video' | 'audio' = 'image'): string {
+  const lower = name.toLowerCase();
+  if (lower.endsWith('.mp4')) return 'video/mp4';
+  if (lower.endsWith('.webm')) return 'video/webm';
+  if (lower.endsWith('.mov')) return 'video/quicktime';
+  if (lower.endsWith('.jpg') || lower.endsWith('.jpeg')) return 'image/jpeg';
+  if (lower.endsWith('.webp')) return 'image/webp';
+  if (lower.endsWith('.gif')) return 'image/gif';
+  if (lower.endsWith('.wav')) return 'audio/wav';
+  if (lower.endsWith('.mp3')) return 'audio/mpeg';
+  if (kind === 'video') return 'video/mp4';
+  if (kind === 'audio') return 'audio/wav';
+  return 'image/png';
 }
 
-const OOM_ERROR_RE = /CUDA out of memory|OutOfMemoryError|out of memory/i;
-
-/** 识别 ComfyUI 执行失败的 CUDA OOM 错误 */
-export function isOomError(error: unknown): boolean {
-  const message = error instanceof Error ? error.message : String(error ?? '');
-  return OOM_ERROR_RE.test(message);
-}
-
-/** 从 prompt 节点中探测当前宽高，作为显存不足时降分辨率的基准 */
-function probePromptResolution(prompt: Record<string, any>): Resolution {
-  for (const node of Object.values(prompt)) {
-    const inputs = (node as any)?.inputs;
-    if (!inputs || typeof inputs !== 'object') continue;
-    const width = inputs.width;
-    const height = inputs.height;
-    if (typeof width === 'number' && typeof height === 'number' && width > 0 && height > 0) {
-      return { width, height };
-    }
-  }
-  return { width: 1024, height: 1024 };
-}
-
-/** 按比例缩小分辨率并保持 64 对齐、最小 256（ComfyUI latent 友好） */
-export function scaleResolution(resolution: Resolution, scale: number): Resolution {
-  const align = (value: number) => Math.max(256, Math.round((value * scale) / 64) * 64);
-  return { width: align(resolution.width), height: align(resolution.height) };
+function toDataUrl(data: Buffer, mime: string): string {
+  return `data:${mime};base64,${data.toString('base64')}`;
 }
 
 export class TaskQueue extends EventEmitter {
@@ -158,16 +107,12 @@ export class TaskQueue extends EventEmitter {
   private settingsFile?: string;
   private sessionsFile?: string;
   private drafts?: DraftStore;
+  private mediaDir?: string;
   private tasks: Map<string, TaskItem> = new Map();
   private isProcessing = false;
   private customExecutor?: TaskExecutor;
-  private provider?: (providerId: string) => ProviderRuntime | undefined;
-  private customFreeMemory?: (baseUrl?: string) => Promise<void>;
-  private vramSettleMs: number;
-  private lastWorkflowByTarget = new Map<string, string>();
   private currentAbortController?: AbortController;
-  private currentComfyPromptId?: string;
-  private currentProviderBaseUrl?: string;
+  private currentGatewayTaskId?: string;
   private lastTimestamp = 0;
 
   constructor(options: TaskQueueOptions) {
@@ -176,10 +121,8 @@ export class TaskQueue extends EventEmitter {
     this.settingsFile = options.settingsFile;
     this.sessionsFile = options.sessionsFile;
     this.drafts = options.drafts;
+    this.mediaDir = options.mediaDir;
     this.customExecutor = options.executor;
-    this.provider = options.provider;
-    this.customFreeMemory = options.freeMemory;
-    this.vramSettleMs = options.vramSettleMs ?? 250;
 
     this.loadFromDisk();
     if (options.autoStart !== false) {
@@ -237,7 +180,8 @@ export class TaskQueue extends EventEmitter {
     return this.lastTimestamp;
   }
 
-  private inferTaskType(workflowId: string): TaskType {
+  private inferTaskType(workflowId: string, spec?: WorkflowSpec): TaskType {
+    if (spec?.outputs.some(o => o.kind === 'video')) return 'video_generation';
     if (workflowId.toLowerCase().includes('video') || workflowId.toLowerCase().includes('h3')) {
       return 'video_generation';
     }
@@ -247,7 +191,8 @@ export class TaskQueue extends EventEmitter {
   public submit(input: TaskSubmitInput): TaskItem {
     const id = `task-${randomUUID().slice(0, 8)}`;
     const now = this.nextTimestamp();
-    const type = input.type || this.inferTaskType(input.workflowId);
+    const spec = getCachedWorkflow(input.workflowId);
+    const type = input.type || this.inferTaskType(input.workflowId, spec);
 
     const initialStages: TaskStage[] = [
       { id: 'stage-prepare', name: '准备中', status: 'active', logs: ['任务已提交'] },
@@ -261,7 +206,7 @@ export class TaskQueue extends EventEmitter {
       type,
       status: 'queued',
       workflowId: input.workflowId,
-      providerId: input.providerId ?? 'default',
+      providerId: 'default',
       prompt: input.prompt,
       images: input.images,
       videos: input.videos,
@@ -269,9 +214,8 @@ export class TaskQueue extends EventEmitter {
       videoUploads: input.videoUploads,
       params: input.params,
       inputValues: input.inputValues,
-      uploaded: input.uploaded,
+      files: input.files,
       sessionId: input.sessionId,
-      promptGraph: input.promptGraph,
       ratio: input.ratio,
       size: input.size,
       stages: initialStages,
@@ -283,7 +227,6 @@ export class TaskQueue extends EventEmitter {
     this.persist();
     this.emit('task:change', task);
 
-    // 触发调度
     setImmediate(() => this.processNext());
 
     return task;
@@ -308,7 +251,7 @@ export class TaskQueue extends EventEmitter {
     return true;
   }
 
-  /** 任务提交后补充生成偏好（比例/尺寸），执行构建 prompt 时换算为分辨率。 */
+  /** 任务提交后补充生成偏好（比例/尺寸），执行时换算为分辨率。 */
   public setGenPrefs(id: string, ratio?: string, size?: number): boolean {
     const task = this.tasks.get(id);
     if (!task) return false;
@@ -346,8 +289,8 @@ export class TaskQueue extends EventEmitter {
       if (this.currentAbortController) {
         this.currentAbortController.abort();
       }
-      if (this.currentComfyPromptId) {
-        cancelPrompt(this.currentComfyPromptId, this.currentProviderBaseUrl).catch(() => {});
+      if (this.currentGatewayTaskId) {
+        cancelGatewayTask(this.currentGatewayTaskId).catch(() => undefined);
       }
       this.persist();
       this.emit('task:change', task);
@@ -411,7 +354,6 @@ export class TaskQueue extends EventEmitter {
   private async processNext(): Promise<void> {
     if (this.isProcessing) return;
 
-    // 寻找下一个排队中的任务
     const nextTask = Array.from(this.tasks.values())
       .filter(t => t.status === 'queued')
       .sort((a, b) => a.createdAt - b.createdAt)[0];
@@ -433,9 +375,6 @@ export class TaskQueue extends EventEmitter {
     );
 
     try {
-      const targetBaseUrl = this.provider?.(nextTask.providerId ?? 'default')?.baseUrl;
-      await this.maybeFreeVramOnModelSwitch(nextTask, targetBaseUrl);
-
       if (this.customExecutor) {
         const res = await this.customExecutor(
           nextTask,
@@ -456,7 +395,7 @@ export class TaskQueue extends EventEmitter {
           t.stages.forEach(s => (s.status = 'completed'));
         });
       } else {
-        await this.executeRealComfyTask(nextTask, this.currentAbortController.signal);
+        await this.executeGatewayTask(nextTask, this.currentAbortController.signal);
       }
     } catch (err: any) {
       if (this.tasks.get(nextTask.id)?.status === 'canceled') {
@@ -464,7 +403,6 @@ export class TaskQueue extends EventEmitter {
       }
       console.error(`[task:${nextTask.id}] 任务执行失败 workflowId=${nextTask.workflowId} type=${nextTask.type}`);
       console.error(`[task:${nextTask.id}] 错误:`, err);
-      if (err?.stack) console.error(`[task:${nextTask.id}] 堆栈:`, err.stack);
       this.updateTask(nextTask.id, t => {
         t.status = 'failed';
         t.error = err?.message || String(err);
@@ -477,8 +415,7 @@ export class TaskQueue extends EventEmitter {
     } finally {
       this.isProcessing = false;
       this.currentAbortController = undefined;
-      this.currentComfyPromptId = undefined;
-      this.currentProviderBaseUrl = undefined;
+      this.currentGatewayTaskId = undefined;
       setImmediate(() => this.processNext());
     }
   }
@@ -503,416 +440,363 @@ export class TaskQueue extends EventEmitter {
     this.emit('task:progress', task);
   }
 
-  private resolveTargetKey(providerId: string, baseUrl?: string): string {
-    return (baseUrl || COMFYUI_BASE_URL || providerId).replace(/\/+$/, '').toLowerCase();
-  }
+  private resolveMediaRef(
+    raw: string,
+    kind: 'image' | 'video',
+    task: TaskItem,
+    sessionLabels: Map<string, TaskOutput>,
+  ): Promise<string | null> | string | null {
+    const trimmed = String(raw ?? '').trim();
+    if (!trimmed) return null;
+    if (/^data:/i.test(trimmed)) return trimmed;
 
-  private async maybeFreeVramOnModelSwitch(task: TaskItem, baseUrl?: string): Promise<void> {
-    const freeFn = this.customFreeMemory ?? (this.customExecutor ? undefined : freeComfyMemory);
-    const providerId = task.providerId ?? 'default';
-    const key = this.resolveTargetKey(providerId, baseUrl);
-    const prevWorkflowId = this.lastWorkflowByTarget.get(key);
-    this.lastWorkflowByTarget.set(key, task.workflowId);
-    if (!freeFn || !prevWorkflowId || prevWorkflowId === task.workflowId) {
-      return;
-    }
-
-    this.updateTask(task.id, t => {
-      const stage = t.stages.find(s => s.status === 'active') ?? t.stages[0];
-      stage?.logs.push(`切换模型（${prevWorkflowId} → ${task.workflowId}），正在卸载旧模型并释放显存`);
-    });
-    console.log(`[task:${task.id}] 切换模型 ${prevWorkflowId} → ${task.workflowId}，释放显存 (${baseUrl ?? 'default'})`);
-    await freeFn(baseUrl).catch(err => {
-      console.warn(`[task:${task.id}] 切换模型释放显存失败（忽略并继续）:`, (err as Error).message);
-    });
-    if (this.vramSettleMs > 0) {
-      await new Promise(r => setTimeout(r, this.vramSettleMs));
-    }
-  }
-
-  private async executeRealComfyTask(task: TaskItem, signal: AbortSignal): Promise<void> {
-    const providerId = task.providerId ?? 'default';
-    const runtime = this.provider?.(providerId);
-    if (this.provider && !runtime) {
-      throw new Error(`找不到模型所属提供商: ${providerId}`);
-    }
-    const baseUrl = runtime?.baseUrl;
-    const specs = runtime ? await runtime.specs() : await buildSpecsCached();
-    const spec = specs.find(s => s.id === task.workflowId);
-    if (!spec) {
-      throw new Error(`提供商 ${providerId} 下找不到模型: ${task.workflowId}`);
-    }
-
-    const workflowJson = runtime ? runtime.workflowJson(spec.id) : getWorkflowJson(spec.id);
-    if (!workflowJson) {
-      throw new Error(`找不到工作流源文件: ${spec.id}`);
-    }
-
-    // 0. 计算节点屏蔽（bypass）集（与 buildPrompt 同口径）：
-    //    上传素材按顺序落到第一个“未被屏蔽”的帧输入，才能让 LLM 通过
-    //    bypass-<nodeId> 正确选择首帧/尾帧（例如只传尾帧时屏蔽首帧节点）。
-    const bypassNodeIds = new Set(
-      spec.params
-        .filter(p => p.bypass === true && (task.params?.[p.id] === true || task.params?.[p.id] === 'true'))
-        .map(p => p.nodeId),
-    );
-
-    // 1. 上传任务携带的素材（上传也属于队列执行生命周期）
-    const uploaded: Record<string, string> = { ...(task.uploaded ?? {}) };
-    const imageInputs = spec.inputs.filter(i => i.kind === 'image' && !bypassNodeIds.has(i.nodeId));
-    const videoInputs = spec.inputs.filter(i => i.kind === 'video' && !bypassNodeIds.has(i.nodeId));
-    for (let i = 0; i < (task.imageUploads?.length ?? 0) && i < imageInputs.length; i++) {
-      const upload = task.imageUploads?.[i];
-      const inputSpec = imageInputs[i];
-      if (!upload || !inputSpec) continue;
-      const parsed = /^data:([^;]+);base64,(.*)$/s.exec(upload.dataUrl);
-      if (!parsed) throw new Error('图片素材格式无效（需 data URL）');
-      const ext = upload.name?.includes('.') ? upload.name.split('.').pop() : 'bin';
-      const upRes = await uploadFile('image', `upload-${Date.now()}-${i}.${ext}`, Buffer.from(parsed[2] ?? '', 'base64'), baseUrl);
-      uploaded[inputSpec.id] = upRes.subfolder ? `${upRes.subfolder}/${upRes.name}` : upRes.name;
-    }
-    for (let i = 0; i < (task.videoUploads?.length ?? 0) && i < videoInputs.length; i++) {
-      const upload = task.videoUploads?.[i];
-      const inputSpec = videoInputs[i];
-      if (!upload || !inputSpec) continue;
-      const parsed = /^data:([^;]+);base64,(.*)$/s.exec(upload.dataUrl);
-      if (!parsed) throw new Error('视频素材格式无效（需 data URL）');
-      const ext = upload.name?.includes('.') ? upload.name.split('.').pop() : 'bin';
-      const upRes = await uploadFile('video', `upload-${Date.now()}-${i}.${ext}`, Buffer.from(parsed[2] ?? '', 'base64'), baseUrl);
-      uploaded[inputSpec.id] = upRes.subfolder ? `${upRes.subfolder}/${upRes.name}` : upRes.name;
-    }
-
-    // 1.5 兜底解析 @imageN/@videoN 会话素材标签：Agent 可能把用户指令中的引用标签
-    // 原样传入（而不是真实文件名），把它解析为会话历史中的真实产物并上传到 input 目录。
-    const logToTask = (text: string) => {
-      const stage = task.stages.find(s => s.status === 'active') ?? task.stages[task.stages.length - 1];
-      stage?.logs.push(text);
+    const readLocal = (file: string, fallbackName: string): string | null => {
+      try {
+        if (!existsSync(file)) return null;
+        return toDataUrl(readFileSync(file), mimeForName(fallbackName, kind));
+      } catch {
+        return null;
+      }
     };
-    const sessionLabels = resolveSessionAssetLabels(this.sessionsFile, task.sessionId);
-    const resolveLabel = async (raw: string, kind: 'image' | 'video'): Promise<string> => {
-      const trimmed = raw.trim();
-      if (!/^@?(image|video)\d+$/i.test(trimmed)) return raw;
+
+    // 会话素材标签 @imageN / @videoN
+    if (/^@?(image|video)\d+$/i.test(trimmed)) {
       const key = trimmed.replace(/^@/, '').toLowerCase();
       const output = sessionLabels.get(key);
-      if (!output?.filename) {
-        logToTask(`素材标签 ${trimmed} 未能在会话历史中解析到对应产物，按原值提交`);
-        console.warn(`[task:${task.id}] 无法解析会话素材标签 ${trimmed}（会话中无对应产物），按原值提交`);
-        return raw;
-      }
-      // 产物可能是本地草稿（/api/drafts/<id>/file）或 ComfyUI output 目录文件，
-      // 而 LoadImage/LoadVideo 只读 ComfyUI input 目录：统一取到字节后上传到 input。
-      let data: Buffer;
+      if (!output) return null;
       const draftMatch = /^\/api\/drafts\/([\w-]+)\/file$/.exec(output.url ?? '');
       if (draftMatch?.[1]) {
         const draftPath = this.drafts?.filePath(draftMatch[1]);
-        if (!draftPath) {
-          logToTask(`素材标签 ${trimmed} 对应草稿 ${draftMatch[1]} 不存在，按原值提交`);
-          console.warn(`[task:${task.id}] 素材标签 ${trimmed} 对应草稿不存在，按原值提交`);
-          return raw;
-        }
-        data = readFileSync(draftPath);
-      } else {
-        if (await fileExists(output.filename, 'input', baseUrl)) return output.filename;
-        const downloaded = await downloadOutput(output.filename, output.subfolder ?? '', output.type ?? 'output', baseUrl);
-        data = downloaded.data;
+        if (draftPath) return readLocal(draftPath, output.filename);
       }
-      const ext = output.filename.split('.').pop() || (kind === 'image' ? 'png' : 'mp4');
-      try {
-        const upRes = await uploadFile(kind, `asset-${Date.now()}-${Math.random().toString(36).slice(2, 6)}.${ext}`, data, baseUrl);
-        const resolved = upRes.subfolder ? `${upRes.subfolder}/${upRes.name}` : upRes.name;
-        logToTask(`素材标签 ${trimmed} → 已解析为 ${resolved}`);
-        return resolved;
-      } catch (error) {
-        logToTask(`素材标签 ${trimmed} 对应产物上传到 ComfyUI 失败（${(error as Error).message}），按原值提交`);
-        console.warn(`[task:${task.id}] 素材标签 ${trimmed} 对应产物上传失败，按原值提交:`, (error as Error).message);
-        return raw;
+      if (this.mediaDir) {
+        const local = join(this.mediaDir, basename(output.filename));
+        const data = readLocal(local, output.filename);
+        if (data) return data;
       }
-    };
-    const resolvedImages = task.images ? await Promise.all(task.images.map(v => resolveLabel(String(v), 'image'))) : undefined;
-    const resolvedVideos = task.videos ? await Promise.all(task.videos.map(v => resolveLabel(String(v), 'video'))) : undefined;
-
-    // 2. 兼容外部传入的本地路径或已上传 ComfyUI 文件名
-    for (let i = 0; i < (resolvedImages?.length ?? 0) && i < imageInputs.length; i++) {
-      const imagePath = resolvedImages?.[i];
-      const inputSpec = imageInputs[i];
-      if (!imagePath || !inputSpec || uploaded[inputSpec.id]) continue;
-      if (imagePath.startsWith('/') || imagePath.startsWith('./')) {
-        try {
-          const fileBuf = readFileSync(imagePath);
-          const upRes = await uploadFile('image', `upload-${Date.now()}-${i}.png`, fileBuf, baseUrl);
-          uploaded[inputSpec.id] = upRes.subfolder ? `${upRes.subfolder}/${upRes.name}` : upRes.name;
-        } catch {
-          uploaded[inputSpec.id] = imagePath;
-        }
-      } else {
-        uploaded[inputSpec.id] = imagePath;
-      }
-    }
-    for (let i = 0; i < (resolvedVideos?.length ?? 0) && i < videoInputs.length; i++) {
-      const videoPath = resolvedVideos?.[i];
-      const inputSpec = videoInputs[i];
-      if (!videoPath || !inputSpec || uploaded[inputSpec.id]) continue;
-      uploaded[inputSpec.id] = videoPath;
-    }
-    console.log(`[task:${task.id}] 素材映射:`, uploaded);
-
-    // 3. 读取全局 Settings，并在队列内部构建唯一 prompt 图
-    const settings = this.settingsFile ? readSettings(this.settingsFile).imageGen : undefined;
-    // combo 与普通 widget 的默认值统一保存在工作流 manifest，由节点视图维护。
-    // 生成比例+尺寸 → 目标宽高（视频工作流分辨率上限远小于图像）
-    const isVideo = spec.outputs.some(o => o.kind === 'video');
-    const maxDimension = isVideo ? 1344 : 2048;
-    const resolution = computeResolution(task.ratio, task.size, maxDimension);
-    console.log(`[task:${task.id}] 目标分辨率:`, resolution ?? '(沿用工作流默认)');
-    // 文本输入由 prompt 注入驱动（primary/启发式写入对应 text 节点），
-    // 这些节点即使被勾选为参数也不能用 default 兜底——否则参数循环会用模板默认提示词覆盖刚注入的 prompt。
-    const textInputKeys = new Set(spec.inputs.filter(i => i.kind === 'text').map(i => `${i.nodeId}:${i.field}`));
-    const defaultParams = Object.fromEntries(
-      spec.params
-        .filter(param => !textInputKeys.has(`${param.nodeId}:${param.field}`))
-        .map(param => [param.id, param.default]),
-    );
-    const objectInfoData = runtime ? await runtime.objectInfo() : undefined;
-    let prompt = task.promptGraph ?? await buildPrompt(spec, workflowJson, {
-      objectInfoData,
-      prompt: task.prompt,
-      uploaded,
-      inputValues: task.inputValues,
-      params: { ...defaultParams, ...task.params },
-      settings,
-      resolution,
-    });
-    console.log(`[task:${task.id}] 构建 prompt 图完成，共 ${Object.keys(prompt).length} 个节点:`);
-    for (const [nid, node] of Object.entries(prompt)) {
-      const n = node as any;
-      console.log(`  - ${nid}: ${n?.class_type}${n?._meta?.title ? ` (${n._meta.title})` : ''}`);
+      return null;
     }
 
-    const recordGenerationParams = (p: Record<string, any>, res: Resolution | null) => {
-      const effectiveParams: Record<string, unknown> = {};
-      for (const node of Object.values(p)) {
-        const inputs = (node as any)?.inputs;
-        if (!inputs || typeof inputs !== 'object') continue;
-        for (const field of ['seed', 'noise_seed', 'steps', 'cfg', 'denoise', 'sampler_name', 'scheduler', 'width', 'height', 'batch_size']) {
-          const value = (inputs as Record<string, unknown>)[field];
-          if (value !== undefined && value !== null && typeof value !== 'object' && effectiveParams[field] === undefined) {
-            effectiveParams[field] = value;
-          }
-        }
-      }
-      this.updateTask(task.id, current => {
-        current.generationParams = {
-          ...effectiveParams,
-          ...(res ? { width: res.width, height: res.height } : {}),
-        };
-      });
-    };
-    recordGenerationParams(prompt, resolution);
+    // 草稿文件 URL
+    const draftMatch = /^\/api\/drafts\/([\w-]+)\/file$/.exec(trimmed);
+    if (draftMatch?.[1]) {
+      const draftPath = this.drafts?.filePath(draftMatch[1]);
+      if (draftPath) return readLocal(draftPath, `${draftMatch[1]}.png`);
+      return null;
+    }
 
-    const recordLog = (text: string) => {
+    // 聊天素材目录中的文件名（Agent 传入的已上传素材文件名）
+    if (this.mediaDir && !trimmed.includes('/') && !/^https?:\/\//i.test(trimmed)) {
+      const data = readLocal(join(this.mediaDir, trimmed), trimmed);
+      if (data) return data;
+    }
+
+    // 本地文件路径
+    if (trimmed.startsWith('/') || trimmed.startsWith('./')) {
+      return readLocal(trimmed, trimmed);
+    }
+
+    // 远程 URL 直接交给网关抓取
+    if (/^https?:\/\//i.test(trimmed)) return trimmed;
+
+    return null;
+  }
+
+  private async executeGatewayTask(task: TaskItem, signal: AbortSignal): Promise<void> {
+    const specs = await getWorkflows();
+    let spec = specs.find(s => s.id === task.workflowId);
+    if (!spec) {
+      spec = (await getWorkflows({ force: true })).find(s => s.id === task.workflowId);
+    }
+    if (!spec) {
+      throw new Error(`网关未暴露模型：${task.workflowId}`);
+    }
+
+    const addLog = (text: string, stageId = 'stage-prepare') => {
       this.updateTask(task.id, t => {
-        const stage = t.stages.find(s => s.status === 'active') ?? t.stages[t.stages.length - 1];
-        stage?.logs.push(text);
+        const stage = t.stages.find(s => s.id === stageId) ?? t.stages.find(s => s.status === 'active');
+        if (stage && !stage.logs.includes(text)) stage.logs.push(text);
       });
     };
 
-    const rebuildPrompt = async (targetResolution: Resolution): Promise<Record<string, any>> => {
-      if (task.promptGraph) {
-        const cloned = JSON.parse(JSON.stringify(task.promptGraph)) as Record<string, any>;
-        injectResolution(cloned, targetResolution);
-        return cloned;
+    // 1. 参考素材 → data URL / URL，按模型 file 输入槽位顺序填槽
+    const sessionLabels = resolveSessionAssetLabels(this.sessionsFile, task.sessionId);
+    const files: Record<string, string[]> = { ...(task.files ?? {}) };
+
+    const imageSlots = spec.inputs.filter(i => i.kind === 'image').map(i => i.id);
+    const videoSlots = spec.inputs.filter(i => i.kind === 'video').map(i => i.id);
+
+    const resolvedImages: Array<string | null> = task.images
+      ? await Promise.all(task.images.map(v => this.resolveMediaRef(String(v), 'image', task, sessionLabels)))
+      : [];
+    const resolvedVideos: Array<string | null> = task.videos
+      ? await Promise.all(task.videos.map(v => this.resolveMediaRef(String(v), 'video', task, sessionLabels)))
+      : [];
+
+    for (let i = 0; i < imageSlots.length; i++) {
+      const slot = imageSlots[i]!;
+      if (files[slot]?.length) continue;
+      const raw = task.imageUploads?.[i]?.dataUrl ?? resolvedImages[i] ?? null;
+      if (!raw) continue;
+      const local = /^data:/i.test(raw) ? raw : this.resolveMediaRef(raw, 'image', task, sessionLabels);
+      const final = await local;
+      if (final) {
+        (files[slot] ??= []).push(final);
       }
-      return buildPrompt(spec, workflowJson, {
-        objectInfoData,
-        prompt: task.prompt,
-        uploaded,
-        inputValues: task.inputValues,
-        params: { ...defaultParams, ...task.params },
-        settings,
-        resolution: targetResolution,
-      });
-    };
-
-    const baseResolution = resolution ?? probePromptResolution(prompt);
-    // 错误处理策略：OOM → 释放 ComfyUI 显存并原分辨率重试 → 仍 OOM 降低分辨率重试
-    const attemptPlans: Array<{ free: boolean; scale: number; message: string }> = [
-      { free: false, scale: 1, message: '' },
-      { free: true, scale: 1, message: '检测到显存不足，已释放 ComfyUI 显存后重试' },
-      { free: true, scale: 0.75, message: '显存仍不足，降低分辨率后重试' },
-      { free: true, scale: 0.5, message: '显存仍不足，进一步降低分辨率后重试' },
-    ];
-    let lastOomError: unknown;
-
-    for (let attempt = 0; attempt < attemptPlans.length; attempt++) {
-      const plan = attemptPlans[attempt]!;
-      if (attempt > 0) {
-        if (plan.free) {
-          await freeComfyMemory(baseUrl).catch(() => undefined);
-          await new Promise(r => setTimeout(r, 300));
-        }
-        if (plan.scale < 1) {
-          const reduced = scaleResolution(baseResolution, plan.scale);
-          prompt = await rebuildPrompt(reduced);
-          recordGenerationParams(prompt, reduced);
-          recordLog(`${plan.message}（${reduced.width}×${reduced.height}）`);
-        } else {
-          recordLog(plan.message);
-        }
+    }
+    for (let i = 0; i < videoSlots.length; i++) {
+      const slot = videoSlots[i]!;
+      if (files[slot]?.length) continue;
+      const raw = task.videoUploads?.[i]?.dataUrl ?? resolvedVideos[i] ?? null;
+      if (!raw) continue;
+      const local = /^data:/i.test(raw) ? raw : this.resolveMediaRef(raw, 'video', task, sessionLabels);
+      const final = await local;
+      if (final) {
+        (files[slot] ??= []).push(final);
       }
-      if (signal.aborted) return;
+    }
 
-      // 4. 连接 WebSocket 监听执行状态（进度 + 完成信号 + 心跳）
-      const clientId = `task-client-${randomUUID().slice(0, 8)}`;
-      let stopWatch: (() => void) | undefined;
-      let activePromptId: string | undefined;
-      let wsLive = false; // WebSocket 已连接且未断开
-      let wsFinished = false; // 已收到本 prompt 执行完成的信号（executing node=null）
-      let lastActivity = Date.now();
-      const WS_QUIET_TIMEOUT = 5 * 60 * 1000;
-      const ABSOLUTE_CAP = 3 * 60 * 60 * 1000;
-      const FALLBACK_TIMEOUT = (isVideo ? 30 : 10) * 60 * 1000;
+    // 2. 组装 inputs：默认值 ← 显式参数 ← 提示词 / 分辨率 / 种子
+    const inputNames = new Set([...imageSlots, ...videoSlots]);
+    const inputs: Record<string, unknown> = {};
+    let loraOverrides: Array<Record<string, unknown>> | undefined;
 
-      try {
-        stopWatch = watchComfyUI(
-          clientId,
-          (msg: WsMessage) => {
-            lastActivity = Date.now();
-            if (msg.type === 'progress' && msg.data) {
-              const value = Number(msg.data.value);
-              const max = Number(msg.data.max);
-              if (max > 0) {
-                this.handleProgress(task.id, {
-                  stage: '采样计算',
-                  step: value,
-                  totalSteps: max,
-                  progress: Math.round((value / max) * 100),
-                });
-              }
-            }
-            if (msg.type === 'executing' && msg.data?.prompt_id === activePromptId) {
-              if (msg.data.node === null || msg.data.node === undefined) {
-                wsFinished = true;
-              }
-            }
-          },
-          () => {
-            wsLive = false;
-          },
-          () => {
-            wsLive = true;
-          },
-          baseUrl,
-        );
-      } catch {
-        wsLive = false;
-      }
-
-      // 5. 提交给 ComfyUI 执行
-      this.updateTask(task.id, t => {
-        if (t.stages[1]) t.stages[1].status = 'completed';
-        if (t.stages[2]) t.stages[2].status = 'active';
-      });
-
-      this.currentProviderBaseUrl = baseUrl;
-      try {
-        console.log(`[task:${task.id}] 提交到 ComfyUI（${baseUrl ?? COMFYUI_BASE_URL}）...${attempt > 0 ? `（第 ${attempt + 1} 次尝试）` : ''}`);
-        const subRes = await submitPrompt(prompt, clientId, baseUrl);
-        this.currentComfyPromptId = subRes.prompt_id;
-        activePromptId = subRes.prompt_id;
-        console.log(`[task:${task.id}] 已提交，prompt_id=${subRes.prompt_id}`);
-
-        if (signal.aborted) {
-          await cancelPrompt(subRes.prompt_id, baseUrl).catch(() => {});
-          return;
-        }
-
-        // 6. 等待执行完成：优先依赖 WebSocket（完成信号 + 心跳），history 轮询仅作兜底
-        let history: Record<string, any> | undefined;
-        const startTime = Date.now();
-        let lastHistoryCheck = 0;
-        while (true) {
-          if (signal.aborted) {
-            await cancelPrompt(subRes.prompt_id, baseUrl).catch(() => {});
-            return;
-          }
-
-          const shouldCheckHistory = wsFinished || !wsLive || Date.now() - lastHistoryCheck >= 30000;
-          if (shouldCheckHistory) {
-            lastHistoryCheck = Date.now();
-            const histRes = await getHistory(subRes.prompt_id, baseUrl).catch((e: unknown) => {
-              console.warn(`[task:${task.id}] 轮询 history 失败:`, (e as Error)?.message ?? e);
-              return undefined;
-            });
-            if (histRes && histRes[subRes.prompt_id]) {
-              history = histRes[subRes.prompt_id];
-              break;
-            }
-            if (wsFinished) {
-              await new Promise(r => setTimeout(r, 500));
-              continue;
-            }
-          }
-
-          if (!wsLive) {
-            if (Date.now() - startTime > FALLBACK_TIMEOUT) {
-              throw new Error(
-                isVideo
-                  ? `等待生成超过 ${FALLBACK_TIMEOUT / 60000} 分钟仍未完成（WebSocket 不可用）`
-                  : '等待生成超时或未获取到输出历史',
-              );
-            }
-            await new Promise(r => setTimeout(r, 1000));
-            continue;
-          }
-
-          if (Date.now() - lastActivity > WS_QUIET_TIMEOUT) {
-            console.warn(`[task:${task.id}] WebSocket 心跳静默超过 ${WS_QUIET_TIMEOUT / 60000} 分钟，转回轮询 history`);
-            wsLive = false;
-            continue;
-          }
-          if (Date.now() - startTime > ABSOLUTE_CAP) {
-            throw new Error(`等待生成超过 ${ABSOLUTE_CAP / 3600000} 小时仍未完成（WebSocket 在线但无完成信号）`);
-          }
-          await new Promise(r => setTimeout(r, 1000));
-        }
-
-        if (!history) {
-          throw new Error('等待生成超时或未获取到输出历史');
-        }
-
-        const historyError = extractHistoryError(history);
-        if (historyError) throw new Error(historyError);
-
-        // 未配置 manifest 的内置工作流自动识别结果全部标记为 hidden（不暴露给 Agent），
-        // 但执行完成后仍需用这些映射提取产物，否则 outputs 为空导致前端无图可显示。
-        const hasVisibleOutputMappings = spec.outputs.some(output => !output.hidden);
-        const outputs: TaskOutput[] = extractHistoryOutputs(history?.outputs || {}, spec.outputs, !hasVisibleOutputMappings);
-        console.log(`[task:${task.id}] ComfyUI 执行完成，产出:`, outputs.map(o => `${o.kind}:${o.filename}`));
-
-        const localOutputs = await this.persistOutputs(task.id, outputs);
-        this.updateTask(task.id, t => {
-          t.status = 'completed';
-          t.outputs = localOutputs;
-          t.stages.forEach(s => (s.status = 'completed'));
-        });
-        return;
-      } catch (err) {
-        if (isOomError(err) && attempt < attemptPlans.length - 1) {
-          lastOomError = err;
-          console.warn(`[task:${task.id}] 显存不足，将自动恢复并重试:`, (err as Error).message?.slice(0, 200));
+    for (const p of spec.params) {
+      if (p.default !== undefined && p.default !== null) inputs[p.id] = p.default;
+    }
+    for (const inp of spec.inputs) {
+      if (inp.kind !== 'text') continue;
+      if (inp.defaultValue !== undefined && inp.defaultValue !== null) inputs[inp.id] = inp.defaultValue;
+    }
+    const absorbOverrides = (source: Record<string, unknown> | undefined) => {
+      if (!source) return;
+      for (const [key, value] of Object.entries(source)) {
+        if (key === 'lora_overrides') {
+          if (Array.isArray(value)) loraOverrides = value as Array<Record<string, unknown>>;
           continue;
         }
-        throw err;
-      } finally {
-        if (stopWatch) stopWatch();
+        if (!inputNames.has(key) && value !== undefined) inputs[key] = value;
+      }
+    };
+    absorbOverrides(task.inputValues);
+    absorbOverrides(task.params);
+
+    const primaryPromptInput = spec.inputs.find(i => i.kind === 'text' && i.primary)
+      ?? spec.inputs.find(i => i.kind === 'text' && (i.id === 'prompt'));
+    if (primaryPromptInput && task.prompt && task.prompt.trim()) {
+      inputs[primaryPromptInput.id] = task.prompt;
+    } else if (task.prompt && task.prompt.trim() && !('prompt' in inputs) && !spec.inputs.some(i => i.kind === 'text' && i.id === 'prompt')) {
+      // 模型没有 prompt 输入时不强行注入
+    }
+
+    const isVideo = spec.outputs.some(o => o.kind === 'video');
+    const resolution = computeResolution(task.ratio, task.size, isVideo ? 1344 : 2048);
+    const paramByName = new Map(spec.params.map(p => [p.id, p]));
+    if (resolution) {
+      if (paramByName.has('width')) inputs.width = resolution.width;
+      if (paramByName.has('height')) inputs.height = resolution.height;
+      if (paramByName.has('ratio') && task.ratio) inputs.ratio = task.ratio;
+      if (paramByName.has('aspect_ratio') && task.ratio) inputs.aspect_ratio = task.ratio;
+    }
+
+    const seedParam = spec.params.find(p => p.id === 'seed' || p.type === 'SEED');
+    if (seedParam && (inputs[seedParam.id] === undefined || inputs[seedParam.id] === null || inputs[seedParam.id] === '')) {
+      const imageGen = this.settingsFile ? readSettings(this.settingsFile).imageGen : undefined;
+      inputs[seedParam.id] = imageGen?.seedMode === 'fixed' && Number.isFinite(imageGen.seed) && imageGen.seed >= 0
+        ? Math.floor(imageGen.seed)
+        : Math.floor(Math.random() * 2_147_483_647);
+    }
+
+    // 类型规整 + 丢弃空值
+    const cleaned: Record<string, unknown> = {};
+    for (const [key, value] of Object.entries(inputs)) {
+      if (value === undefined || value === null) continue;
+      if (typeof value === 'string' && value.trim() === '' && key !== 'prompt') continue;
+      const p = paramByName.get(key);
+      if (!p) {
+        cleaned[key] = value;
+        continue;
+      }
+      if (p.type === 'INT' || p.type === 'SEED') {
+        const n = Number(value);
+        if (Number.isFinite(n)) cleaned[key] = Math.trunc(n);
+      } else if (p.type === 'FLOAT') {
+        const n = Number(value);
+        if (Number.isFinite(n)) cleaned[key] = n;
+      } else if (p.type === 'BOOLEAN') {
+        cleaned[key] = value === true || value === 'true' || value === 1;
+      } else {
+        cleaned[key] = String(value);
       }
     }
-    throw lastOomError instanceof Error ? lastOomError : new Error('显存不足，重试后仍失败');
+
+    console.log(`[task:${task.id}] 提交网关 model=${spec.id} inputs=${JSON.stringify(cleaned).slice(0, 600)} files=${Object.keys(files).join(',') || '-'} loras=${loraOverrides?.length ?? 0}`);
+
+    this.updateTask(task.id, t => {
+      t.generationParams = { ...cleaned, ...(loraOverrides ? { lora_overrides: loraOverrides } : {}) };
+      if (t.stages[1]) t.stages[1].status = 'completed';
+      if (t.stages[2]) t.stages[2].status = 'active';
+    });
+
+    // 3. 创建网关任务
+    const created = await createGatewayTask({
+      workflowId: spec.id,
+      inputs: cleaned,
+      files,
+      ...(loraOverrides ? { loraOverrides: loraOverrides as any } : {}),
+      signal,
+    });
+    this.currentGatewayTaskId = created.id;
+    console.log(`[task:${task.id}] 网关任务已创建 gatewayTaskId=${created.id} status=${created.status}`);
+
+    if (signal.aborted) {
+      await cancelGatewayTask(created.id).catch(() => undefined);
+      return;
+    }
+
+    // 4. 监听 SSE 事件直到终态；SSE 失败时降级轮询
+    const terminal = await this.waitGatewayTask(task, created, signal);
+    if (signal.aborted || terminal.status === 'canceled') {
+      if (this.tasks.get(task.id)?.status !== 'canceled') {
+        throw new Error('生成任务已取消');
+      }
+      return;
+    }
+    if (terminal.status !== 'succeeded') {
+      const errMsg = typeof terminal.error === 'string'
+        ? terminal.error
+        : terminal.error?.message || '生成失败';
+      throw new Error(errMsg);
+    }
+
+    this.updateTask(task.id, t => {
+      if (t.stages[2]) { t.stages[2].status = 'completed'; t.stages[2].progress = 100; }
+      if (t.stages[3]) t.stages[3].status = 'active';
+    });
+
+    const rawOutputs = Array.isArray(terminal.outputs) ? terminal.outputs : [];
+    const outputs: TaskOutputCandidate[] = rawOutputs
+      .filter(o => o && typeof o.filename === 'string')
+      .map(o => {
+        const kind: TaskOutput['kind'] = o.kind === 'video' ? 'video'
+          : o.kind === 'audio' ? 'audio'
+          : o.kind === 'text' ? 'text'
+          : o.kind === 'number' ? 'number'
+          : o.kind === 'boolean' ? 'boolean'
+          : 'image';
+        return {
+          kind,
+          url: o.url || '',
+          filename: o.filename,
+          ...(o.mime ? { mime: o.mime } : {}),
+        };
+      });
+
+    console.log(`[task:${task.id}] 网关执行完成，产出:`, outputs.map(o => `${o.kind}:${o.filename}`));
+    const localOutputs = await this.persistOutputs(task.id, outputs);
+    this.updateTask(task.id, t => {
+      t.status = 'completed';
+      t.outputs = localOutputs;
+      t.stages.forEach(s => (s.status = 'completed'));
+    });
+  }
+
+  private async waitGatewayTask(
+    task: TaskItem,
+    created: GatewayTask,
+    signal: AbortSignal,
+  ): Promise<GatewayTask> {
+    let latest: GatewayTask = created;
+    let sawTerminal = false;
+    let lastNodeTitle = '';
+    let lastProgress = -1;
+    const isTerminal = (status?: string) => status === 'succeeded' || status === 'failed' || status === 'canceled';
+
+    const applyEvent = (ev: GatewayTaskEvent) => {
+      const status = ev.status;
+      if (status === 'running' || status === 'queued') {
+        this.updateTask(task.id, t => {
+          if (status === 'running' && t.stages[1]) t.stages[1].status = 'completed';
+          if (status === 'running' && t.stages[2]) t.stages[2].status = 'active';
+        });
+      }
+      const title = typeof ev.current_node_title === 'string' ? ev.current_node_title.trim() : '';
+      const progress = typeof ev.progress === 'number' ? ev.progress : undefined;
+      const step = typeof ev.step === 'number' ? ev.step : undefined;
+      const maxSteps = typeof ev.max_steps === 'number' ? ev.max_steps : undefined;
+      const log = title && title !== lastNodeTitle ? `节点: ${title}` : undefined;
+      if (title) lastNodeTitle = title;
+      if (progress !== undefined || step !== undefined || log) {
+        const pct = progress !== undefined ? Math.max(0, Math.min(100, Math.round(progress))) : undefined;
+        if (pct !== lastProgress || step !== undefined || log) {
+          if (pct !== undefined) lastProgress = pct;
+          this.handleProgress(task.id, {
+            stage: '采样计算',
+            ...(pct !== undefined ? { progress: pct } : {}),
+            ...(step !== undefined ? { step } : {}),
+            ...(maxSteps !== undefined ? { totalSteps: maxSteps } : {}),
+            ...(log ? { log } : {}),
+          });
+        }
+      }
+      if (isTerminal(status)) {
+        sawTerminal = true;
+        latest = {
+          ...latest,
+          status: status!,
+          ...(ev.progress !== undefined ? { progress: ev.progress } : {}),
+          ...(ev.error_message ? { error: { message: ev.error_message } } : ev.error ? { error: ev.error as GatewayTask['error'] } : {}),
+        };
+      }
+    };
+
+    let streamFailed = false;
+    try {
+      await streamGatewayTaskEvents(created.id, applyEvent, signal);
+    } catch (e) {
+      console.warn(`[task:${task.id}] 网关 SSE 中断，降级轮询:`, (e as Error).message);
+      streamFailed = true;
+    }
+
+    if (signal.aborted) {
+      return { ...latest, status: 'canceled' };
+    }
+
+    if (sawTerminal) {
+      // 拿完整终态（含 outputs）做最终确认
+      try {
+        return await getGatewayTask(created.id, signal);
+      } catch {
+        return latest;
+      }
+    }
+
+    // 轮询兜底（SSE 中断或流结束但未收到终态）
+    const startedAt = Date.now();
+    const maxWaitMs = streamFailed ? 3 * 60 * 60 * 1000 : 30 * 60 * 1000;
+    while (true) {
+      if (signal.aborted) return { ...latest, status: 'canceled' };
+      if (Date.now() - startedAt > maxWaitMs) {
+        throw new Error('等待生成超时');
+      }
+      const remote = await getGatewayTask(created.id, signal);
+      latest = remote;
+      if (remote.status === 'running' || remote.status === 'queued') {
+        applyEvent({
+          status: remote.status,
+          progress: remote.progress,
+          step: remote.step,
+          max_steps: remote.max_steps,
+          current_node_title: remote.current_node_title,
+        });
+      }
+      if (isTerminal(remote.status)) return remote;
+      await new Promise(r => setTimeout(r, 1500));
+    }
   }
 
   private async persistOutputs(taskId: string, outputs?: TaskOutputCandidate[]): Promise<TaskOutput[]> {
     const task = this.tasks.get(taskId);
-    const baseUrl = this.provider?.(task?.providerId ?? 'default')?.baseUrl;
     const generation = task ? buildGenerationMetadata(task) : undefined;
     if (!outputs?.length || !this.drafts) {
       return (outputs ?? []).map(({ data: _data, mime: _mime, ...output }) => ({
@@ -922,40 +806,35 @@ export class TaskQueue extends EventEmitter {
     }
     const local: TaskOutputCandidate[] = [];
     for (const output of outputs) {
-      // 标量接口结果是 data URL + value，不是 ComfyUI 媒体文件；直接保留，
-      // 避免把 `7-1.number` 当成文件再次下载或写入草稿。
       if (output.kind === 'number' || output.kind === 'boolean') {
-        local.push({
-          ...output,
-          ...(generation ? { generation } : {}),
-        });
+        local.push({ ...output, ...(generation ? { generation } : {}) });
         continue;
       }
       let data = output.data;
       let mime = output.mime;
       if (!data && output.filename) {
-        const downloaded = await downloadOutput(output.filename, output.subfolder ?? '', output.type ?? 'output', baseUrl);
-        data = downloaded.data;
-        mime = downloaded.mime;
+        try {
+          const downloaded = await downloadGatewayFile({ url: output.url, filename: output.filename, mime: output.mime });
+          data = downloaded.data;
+          mime = downloaded.mime ?? mime;
+        } catch (e) {
+          const msg = (e as Error).message;
+          if (this.tasks.get(taskId)?.status === 'canceled') return local.map(({ data: _d, mime: _m, ...o }) => o);
+          throw new Error(`下载产物失败（${output.filename}）：${msg}`);
+        }
       }
       if (!data) {
-        local.push({
-          ...output,
-          ...(generation ? { generation } : {}),
-        });
+        local.push({ ...output, ...(generation ? { generation } : {}) });
         continue;
       }
       const draft = await this.drafts.saveFromBuffer({
         taskId,
-        kind: output.kind,
+        kind: output.kind as 'image' | 'video' | 'audio' | 'text',
         sourceName: output.filename,
         mime,
         data,
         generation,
       });
-      if (!output.data && output.filename) {
-        await deleteOutput(output.filename, output.subfolder ?? '', output.type ?? 'output', baseUrl).catch(() => undefined);
-      }
       local.push({
         ...output,
         ...(generation ? { generation } : {}),

@@ -2,7 +2,7 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { DEFAULT_SETTINGS, readSettings, updateAgentSettings, updatePluginsSettings, updateStorageSettings, writeSettings } from './settings.js';
+import { DEFAULT_SETTINGS, readSettings, updateAgentSettings, updateGatewaySettings, updateStorageSettings } from './settings.js';
 
 let dir: string;
 let file: string;
@@ -34,7 +34,7 @@ describe('agent settings', () => {
       fabricatedEnabled: false,
       fabricatedHistory: [],
     });
-    expect(readSettings(file).comfyui).toEqual(DEFAULT_SETTINGS.comfyui);
+    expect(readSettings(file).gateway).toEqual(DEFAULT_SETTINGS.gateway);
     expect(readSettings(file).imageGen).toEqual(DEFAULT_SETTINGS.imageGen);
   });
 
@@ -163,7 +163,7 @@ describe('storage settings', () => {
     const updated = updateStorageSettings(file, { outputDir });
 
     expect(updated.storage.outputDir).toBe(outputDir);
-    expect(readSettings(file).comfyui).toEqual(DEFAULT_SETTINGS.comfyui);
+    expect(readSettings(file).gateway).toEqual(DEFAULT_SETTINGS.gateway);
     expect(JSON.parse(readFileSync(file, 'utf8')).storage.outputDir).toBe(outputDir);
   });
 
@@ -172,23 +172,25 @@ describe('storage settings', () => {
   });
 });
 
-describe('plugins settings', () => {
-  it('缺少配置时默认全部启用，且不创建旧 combo 配置', () => {
-    expect(readSettings(file).plugins).toEqual({ disabled: [] });
+describe('gateway settings', () => {
+  it('缺少配置时使用默认网关地址', () => {
+    expect(readSettings(file).gateway).toEqual({ baseUrl: 'http://127.0.0.1:8788' });
   });
 
-  it('保存停用插件列表并删除旧 combo 配置', () => {
-    writeSettings(file, {
-      ...DEFAULT_SETTINGS,
-      plugins: { disabled: [], config: { demo: { 'sampler-1': 'euler' } } },
-    });
-    const updated = updatePluginsSettings(file, { disabled: ['image_krea2_turbo_t2i', 'video-minimax-h3-t2v'] });
-    expect(updated.plugins).toEqual({ disabled: ['image_krea2_turbo_t2i', 'video-minimax-h3-t2v'] });
-    expect(readSettings(file).plugins).toEqual({ disabled: ['image_krea2_turbo_t2i', 'video-minimax-h3-t2v'] });
+  it('保存网关地址与 API Key 并保留其他设置', () => {
+    const updated = updateGatewaySettings(file, { baseUrl: ' http://192.168.1.10:8788/ ', apiKey: ' secret ' });
+    expect(updated.gateway).toEqual({ baseUrl: 'http://192.168.1.10:8788', apiKey: 'secret' });
+    expect(readSettings(file).gateway).toEqual(updated.gateway);
+    expect(readSettings(file).agent).toEqual(DEFAULT_SETTINGS.agent);
   });
 
-  it('过滤无效 id 并去重空串', () => {
-    const updated = updatePluginsSettings(file, { disabled: ['  ', 'image_krea2_turbo_t2i', '', 123 as never] });
-    expect(updated.plugins.disabled).toEqual(['image_krea2_turbo_t2i']);
+  it('拒绝非法网关地址', () => {
+    expect(() => updateGatewaySettings(file, { baseUrl: 'localhost:8788' })).toThrow(/http/);
+    expect(() => updateGatewaySettings(file, { baseUrl: '' })).toThrow();
+  });
+
+  it('忽略旧版 comfyui.baseUrl，使用默认网关地址', () => {
+    writeFileSync(file, JSON.stringify({ comfyui: { baseUrl: 'http://127.0.0.1:8188' } }), 'utf8');
+    expect(readSettings(file).gateway.baseUrl).toBe('http://127.0.0.1:8788');
   });
 });
