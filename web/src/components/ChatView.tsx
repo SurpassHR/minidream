@@ -794,7 +794,13 @@ export default function ChatView({
   const [mentionPreview, setMentionPreview] = useState<SessionAsset | null>(null);
 
   const scrollToBottom = useCallback(() => {
-    bottomRef.current?.scrollIntoView({ behavior: 'smooth' });
+    // 直接定位到底部，进入页面/切换会话时不播放入场滚动动画
+    const container = bottomRef.current?.closest('.chat-scroll') as HTMLElement | null;
+    if (container) {
+      container.scrollTop = container.scrollHeight;
+    } else {
+      bottomRef.current?.scrollIntoView({ block: 'end' });
+    }
   }, []);
 
   useEffect(() => {

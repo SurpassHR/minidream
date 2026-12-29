@@ -51,6 +51,8 @@ import { extractSessionAssets, findMentionedSessionAssets, type SessionAsset } f
 import './App.css';
 
 const ASSETS_RATIO_KEY = 'minidream.assetsRatio';
+const NAV_STORAGE_KEY = 'minidream.activeNav';
+const NAV_IDS = new Set(['inspiration', 'generate', 'drafts', 'assets', 'canvas']);
 const DEFAULT_ASSETS_RATIO = 0.5;
 const MIN_ASSETS_RATIO = 0.28;
 const MAX_ASSETS_RATIO = 0.72;
@@ -295,7 +297,14 @@ export default function App() {
   const { t } = useTranslation();
   const [data, setData] = useState<GenerateData | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const [activeNav, setActiveNav] = useState('generate');
+  const [activeNav, setActiveNav] = useState(() => {
+    try {
+      const saved = localStorage.getItem(NAV_STORAGE_KEY);
+      return saved && NAV_IDS.has(saved) ? saved : 'generate';
+    } catch {
+      return 'generate';
+    }
+  });
   const [input, setInput] = useState('');
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [sending, setSending] = useState(false);
@@ -480,6 +489,15 @@ export default function App() {
   useEffect(() => {
     activeConvRef.current = activeConv;
   }, [activeConv]);
+
+  // 记住当前页面路由，刷新后停留在原页面
+  useEffect(() => {
+    try {
+      localStorage.setItem(NAV_STORAGE_KEY, activeNav);
+    } catch {
+      /* ignore */
+    }
+  }, [activeNav]);
 
   // 刷新后重新订阅仍在运行的会话；后端会先回放断线期间的事件。
   useEffect(() => {
