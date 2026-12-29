@@ -27,7 +27,7 @@ describe('canvas-ops', () => {
     expect(first.created[1]!.x).toBe(STAGE_COLUMN_X.asset);
     expect(first.created[1]!.stage).toBe('asset');
     expect(first.created[2]!.x).toBe(STAGE_COLUMN_X.asset);
-    expect(first.created[2]!.y).toBeGreaterThan(first.created[1]!.y + first.created[1]!.height - 1);
+    expect(first.created[2]!.y).toBeGreaterThan(first.created[1]!.y + 560);
   });
 
   it('rejects generator -> generator connections and allows real image -> generator', () => {
@@ -73,6 +73,51 @@ describe('canvas-ops', () => {
     const deleted = deleteCanvasNodes(updated.nodes, edges, ['img-1']);
     expect(deleted.deleted).toEqual(['img-1']);
     expect(deleted.edges).toHaveLength(0);
+  });
+
+  it('persists generator lora_overrides from top-level or paramValues into node paramValues', () => {
+    const added = addCanvasNodes([], [{
+      kind: 'generator',
+      title: 'B 温和',
+      workflowId: 'moss-t2i',
+      paramValues: { width: 1024, lora_overrides: [{ node: '1606', row: 'lora_6', strength: 0.5, enabled: true }] },
+    }, {
+      kind: 'generator',
+      title: 'C 激进',
+      workflowId: 'moss-t2i',
+      paramValues: { width: 1024 },
+      lora_overrides: [{ node: '1606', row: 'lora_9', strength: -1.5, enabled: true }],
+    }]);
+    expect(added.created[0]!.paramValues.lora_overrides).toEqual([
+      { node: '1606', row: 'lora_6', strength: 0.5, enabled: true },
+    ]);
+    expect(added.created[1]!.paramValues.lora_overrides).toEqual([
+      { node: '1606', row: 'lora_9', strength: -1.5, enabled: true },
+    ]);
+
+    const updated = updateCanvasNodes(added.nodes, [{
+      id: added.created[0]!.id,
+      paramValues: { seed: 12345 },
+      lora_overrides: [{ node: '1606', row: 'lora_6', strength: 0.8, enabled: true }],
+    }]);
+    const node = updated.nodes.find(n => n.id === added.created[0]!.id)!;
+    expect(node.paramValues.seed).toBe(12345);
+    expect(node.paramValues.lora_overrides).toEqual([
+      { node: '1606', row: 'lora_6', strength: 0.8, enabled: true },
+    ]);
+
+    const doc = {
+      id: 'c-lora',
+      title: 'LoRA 对比',
+      version: 1 as const,
+      nodes: updated.nodes,
+      edges: [],
+      viewport: { x: 0, y: 0, scale: 1 },
+      createdAt: 1,
+      updatedAt: 2,
+    };
+    const summary = summarizeCanvasForLlm(doc) as { nodes: Array<Record<string, any>> };
+    expect(summary.nodes.find(n => n.id === added.created[0]!.id)?.paramValues.lora_overrides).toHaveLength(1);
   });
 
   it('appends completed task outputs to canvas and strips data URLs in LLM summary', () => {

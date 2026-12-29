@@ -83,7 +83,7 @@ import {
   type RenderedResponseBlock,
   type ResponseTiming,
 } from './workflow-response.js';
-import { formatFormSummary, normalizeFormSubmission } from './workflow-form.js';
+import { formatFormSummary, normalizeFormSubmission, resolveLoraOverrides } from './workflow-form.js';
 import { ErrorLogStore, type ErrorLogSource } from './error-log.js';
 import { DEFAULT_AGENT_SYSTEM_PROMPT, resolveAgentSystemPrompt } from './agent/system-prompt.js';
 import { listAgentModels, runAgentStream, buildAgentInput, generateConversationTitle, toolCallFingerprint, runCanvasPromptOptimizer, type AgentStreamEvent } from './agent/bridge.js';
@@ -184,14 +184,15 @@ function extensionForMime(mime: string): string {
   return 'png';
 }
 
-function saveChatMedia(kind: 'image' | 'video', dataUrl: string): { filename: string; mime: string } {
+function saveChatMedia(kind: 'image' | 'video', dataUrl: string): { filename: string; mime: string; path: string } {
   const parsed = parseDataUrl(dataUrl);
   if (!parsed) throw new Error('素材格式无效（需 data URL）');
   const ext = extensionForMime(parsed.mime || (kind === 'video' ? 'video/mp4' : 'image/png'));
   const filename = `chat-${Date.now()}-${randomUUID().slice(0, 6)}.${ext}`;
   mkdirSync(CHAT_MEDIA_DIR, { recursive: true });
-  writeFileSync(path.join(CHAT_MEDIA_DIR, filename), parsed.data);
-  return { filename, mime: parsed.mime };
+  const filePath = path.join(CHAT_MEDIA_DIR, filename);
+  writeFileSync(filePath, parsed.data);
+  return { filename, mime: parsed.mime, path: filePath };
 }
 
 /**
@@ -201,9 +202,9 @@ function saveChatMedia(kind: 'image' | 'video', dataUrl: string): { filename: st
 async function uploadChatMedia(
   kind: 'image' | 'video',
   items: unknown,
-): Promise<Array<{ name: string; filename: string; slotId?: string; slotLabel?: string }>> {
+): Promise<Array<{ name: string; filename: string; path?: string; slotId?: string; slotLabel?: string }>> {
   if (!Array.isArray(items)) return [];
-  const result: Array<{ name: string; filename: string; slotId?: string; slotLabel?: string }> = [];
+  const result: Array<{ name: string; filename: string; path?: string; slotId?: string; slotLabel?: string }> = [];
   for (let i = 0; i < items.length; i++) {
     const item = items[i] as { name?: string; dataUrl?: string; slotId?: string; slotLabel?: string } | string | undefined;
     const fallback = `${kind}${i + 1}`;
@@ -227,12 +228,35 @@ async function uploadChatMedia(
     }
     try {
       const saved = saveChatMedia(kind, dataUrl);
-      result.push({ name, filename: saved.filename, ...slotMeta });
+      result.push({ name, filename: saved.filename, path: saved.path, ...slotMeta });
     } catch {
       result.push({ name, filename: name, ...slotMeta });
     }
   }
   return result;
+}
+
+function resolveCanvasMediaFilePath(node: AnyCanvasNode): string | undefined {
+  const url = typeof node.url === 'string' ? node.url : '';
+  if (typeof node.assetId === 'string' && node.assetId.trim()) {
+    const filePath = draftStore.filePath(node.assetId.trim());
+    if (filePath && existsSync(filePath)) return filePath;
+  }
+  const draftMatch = /^\/api\/drafts\/([\w-]+)\/file$/.exec(url);
+  if (draftMatch?.[1]) {
+    const filePath = draftStore.filePath(draftMatch[1]);
+    if (filePath && existsSync(filePath)) return filePath;
+  }
+  const chatMediaMatch = /^\/api\/chat-media\/([^/?#]+)$/.exec(url);
+  if (chatMediaMatch?.[1]) {
+    const safeName = decodeURIComponent(chatMediaMatch[1]);
+    if (safeName !== path.basename(safeName) || safeName.includes('..')) return undefined;
+    const root = path.resolve(CHAT_MEDIA_DIR);
+    const candidate = path.resolve(root, safeName);
+    if (!candidate.startsWith(`${root}${path.sep}`)) return undefined;
+    if (existsSync(candidate)) return candidate;
+  }
+  return undefined;
 }
 
 export function validateWorkflowMediaRequirements(
@@ -381,11 +405,22 @@ async function submitCanvasNodeTask(input: {
     }
   }
 
+  const params: Record<string, unknown> = input.params && typeof input.params === 'object'
+    ? { ...input.params }
+    : {};
+  const aliasLora = params.loraOverrides;
+  delete params.loraOverrides;
+  if (spec?.loras?.some(group => group.rows.length > 0)) {
+    params.lora_overrides = resolveLoraOverrides(spec.loras, params.lora_overrides !== undefined ? params.lora_overrides : aliasLora);
+  } else if (aliasLora !== undefined && params.lora_overrides === undefined) {
+    params.lora_overrides = aliasLora;
+  }
+
   return taskQueue.submit({
     workflowId: modelId,
     providerId: 'default',
     prompt: typeof input.prompt === 'string' ? input.prompt : '',
-    params: input.params,
+    params: Object.keys(params).length > 0 ? params : undefined,
     inputValues,
     files,
     ratio: typeof input.ratio === 'string' ? input.ratio : undefined,
@@ -2460,9 +2495,10 @@ app.post('/api/chat', async (req, res) => {
       : undefined;
     const boundCanvasId = reqCanvasId ?? sessionAfterAppend?.canvasId;
     let canvasContext: string | undefined;
+    let boundDoc: CanvasDocument | undefined;
     if (boundCanvasId) {
       try {
-        const boundDoc = canvasStore.get(boundCanvasId);
+        boundDoc = canvasStore.get(boundCanvasId) ?? undefined;
         if (boundDoc) canvasContext = formatCanvasContextForAgent(boundDoc);
       } catch {
         /* ignore invalid canvas id */
@@ -2485,7 +2521,36 @@ app.post('/api/chat', async (req, res) => {
           '本次直接生成（generation.submit）或创建对应类型画布生成节点（canvas.add_nodes）时，必须优先使用该 workflowId，并先调用 workflow.skill 获取完整参数与提示词规则；除非用户请求的模态与该模型完全不兼容（例如用纯生图模型生成视频），否则不得擅自替换为其他模型。',
         ].join('\n')
       : undefined;
-    const agentContext = [modelContext, canvasContext].filter(Boolean).join('\n\n') || undefined;
+    const imageAttachments: Array<{ path: string; label: string }> = [];
+    const seenAttachmentPaths = new Set<string>();
+    const addImageAttachment = (filePath: string | undefined, label: string) => {
+      if (!filePath || imageAttachments.length >= 10) return;
+      const resolved = path.resolve(filePath);
+      if (seenAttachmentPaths.has(resolved) || !existsSync(resolved)) return;
+      seenAttachmentPaths.add(resolved);
+      imageAttachments.push({ path: resolved, label });
+    };
+    for (const item of chatImages) {
+      addImageAttachment(item.path, `用户上传参考图 [${item.name}]`);
+    }
+    if (boundDoc) {
+      const imageNodes = (boundDoc.nodes as AnyCanvasNode[]).filter(node => node.kind === 'image');
+      const orderedNodes = [
+        ...imageNodes.filter(node => node.selected === true),
+        ...imageNodes.filter(node => node.selected !== true),
+      ];
+      for (const node of orderedNodes) {
+        addImageAttachment(resolveCanvasMediaFilePath(node), `画布图片节点「${node.title || node.id}」`);
+      }
+    }
+    const attachmentContext = imageAttachments.length > 0
+      ? [
+          '【已附带的视觉图片】',
+          '以下图片已作为真实图像附件随本消息一并传入（按顺序对应），你可以直接查看画面内容、比较差异并基于实际画面回答；不要声称自己没有视觉能力或只能读取画布状态：',
+          ...imageAttachments.map((item, index) => `${index + 1}. ${item.label}`),
+        ].join('\n')
+      : undefined;
+    const agentContext = [modelContext, canvasContext, attachmentContext].filter(Boolean).join('\n\n') || undefined;
     const agentInput = buildAgentInput({
       message: message.trim(),
       images: chatImages.length > 0 ? chatImages : undefined,
@@ -2502,6 +2567,7 @@ app.post('/api/chat', async (req, res) => {
         rebuildContext: contextVersion > 0,
         signal: agentController.signal,
         mcpServerUrl: mcpUrl,
+        imageFiles: imageAttachments.length > 0 ? imageAttachments.map(item => item.path) : undefined,
         seedHistory: fabricatedHistory.length > 0 ? fabricatedHistory : undefined,
         systemPrompt: agentSystemPrompt,
         model: typeof req.body?.agentModel === 'string' && req.body.agentModel.trim()

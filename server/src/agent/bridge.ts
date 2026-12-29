@@ -204,6 +204,8 @@ export interface RunAgentOptions {
   rebuildContext?: boolean;
   cwd?: string;
   env?: Record<string, string>;
+  /** 随本次消息附带、供模型直接查看的本地图片路径 */
+  imageFiles?: string[];
   signal?: AbortSignal;
   idleTimeoutMs?: number;
   /** Pi 推理强度；默认 minimal，设置为 off 可优先响应速度。 */
@@ -561,6 +563,12 @@ export async function runAgentStream(
     args.push('--session-id', options.sessionId);
   } else {
     args.push('--no-session');
+  }
+
+  if (options.imageFiles && options.imageFiles.length > 0) {
+    for (const file of options.imageFiles) {
+      if (file && fs.existsSync(file)) args.push(`@${file}`);
+    }
   }
 
   if (options.systemPrompt?.trim()) {

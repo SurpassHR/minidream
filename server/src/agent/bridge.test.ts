@@ -361,4 +361,27 @@ describe('Agent Bridge', () => {
     const { existsSync } = await import('node:fs');
     expect(existsSync(mcpConfigPath)).toBe(false);
   });
+
+  it('runAgentStream 把本地图片作为 @file 附件传给 Pi，并跳过不存在的文件', async () => {
+    const child = createFakeChild();
+    spawnMock.mockReturnValue(child);
+    const { mkdtempSync, writeFileSync, rmSync } = await import('node:fs');
+    const { tmpdir } = await import('node:os');
+    const { join } = await import('node:path');
+    const dir = mkdtempSync(join(tmpdir(), 'bridge-image-'));
+    const imagePath = join(dir, 'sample.png');
+    writeFileSync(imagePath, Buffer.from([0x89, 0x50, 0x4e, 0x47]));
+
+    const resultPromise = runAgentStream('看看这些图', {
+      imageFiles: [imagePath, join(dir, 'missing.png')],
+      idleTimeoutMs: 1000,
+    });
+    const spawnArgs = spawnMock.mock.calls[0]?.[1] as string[];
+    expect(spawnArgs).toContain(`@${imagePath}`);
+    expect(spawnArgs).not.toContain(`@${join(dir, 'missing.png')}`);
+
+    child.stdout.write(JSON.stringify({ type: 'agent_end' }) + '\n');
+    await resultPromise;
+    rmSync(dir, { recursive: true, force: true });
+  });
 });

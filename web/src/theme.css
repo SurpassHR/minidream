@@ -4501,10 +4501,18 @@
     width: fit-content;
     max-width: 100%;
   }
+  .task-media-region.has-loading {
+    width: min(100%, 360px);
+  }
   .task-media-region:has(.result-figure + .result-figure) {
     width: 100%;
     max-width: none;
   }
+}
+.task-media-region.has-loading:not(.leaving) {
+  width: min(100%, 360px);
+  max-width: min(100%, 360px);
+  max-height: 360px;
 }
 
 /* ============================================================

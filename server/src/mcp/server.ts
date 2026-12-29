@@ -302,14 +302,14 @@ const MCP_TOOLS: McpToolDescriptor[] = [
   },
   {
     name: 'canvas.add_nodes',
-    description: '在画布上新增 text（剧本/笔记）或 generator（生成器）节点；支持按 stage（script/asset/scene/video）自动分列排布',
+    description: '在画布上新增 text（剧本/笔记）或 generator（生成器）节点；支持按 stage（script/asset/scene/video）自动分列排布。generator 节点的 LoRA 覆盖写入 paramValues.lora_overrides（也可直接在节点对象上传 lora_overrides，服务端会归一化到 paramValues）',
     inputSchema: {
       type: 'object',
       properties: {
         canvasId: { type: 'string', description: '画布 ID，缺省为 default' },
         nodes: {
           type: 'array',
-          description: '要创建的节点数组，每项支持 kind(text|generator)、title、stage(script|asset|scene|video)、content/tone 或 workflowId/prompt/textInputs/paramValues/ratio',
+          description: '要创建的节点数组，每项支持 kind(text|generator)、title、stage(script|asset|scene|video)、content/tone 或 workflowId/prompt/textInputs/paramValues/paramValues.lora_overrides(或顶层 lora_overrides)/ratio',
           items: { type: 'object' },
         },
       },
@@ -318,7 +318,7 @@ const MCP_TOOLS: McpToolDescriptor[] = [
   },
   {
     name: 'canvas.update_nodes',
-    description: '修改画布上已有节点的标题、位置、内容、提示词、参数或工作流',
+    description: '修改画布上已有节点的标题、位置、内容、提示词、参数、LoRA 覆盖或工作流。更新 generator 的 LoRA 时把 lora_overrides 写入 paramValues.lora_overrides，也可在更新项顶层直接传 lora_overrides（服务端会归一化落库）',
     inputSchema: {
       type: 'object',
       properties: {
@@ -370,7 +370,7 @@ const MCP_TOOLS: McpToolDescriptor[] = [
   },
   {
     name: 'canvas.run_node',
-    description: '触发画布上某个 generator 节点提交到统一任务队列执行，完成后会自动在画布上生成真实 image/video 结果节点并建立 output 连线',
+    description: '触发画布上某个 generator 节点提交到统一任务队列执行，完成后会自动在画布上生成真实 image/video 结果节点并建立 output 连线。执行时会读取节点 paramValues（含 lora_overrides）并与网关预设合并后提交',
     inputSchema: {
       type: 'object',
       properties: {

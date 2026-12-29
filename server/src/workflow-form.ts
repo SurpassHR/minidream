@@ -164,6 +164,49 @@ export function defaultLoraOverrides(groups: WorkflowSpec['loras'] = []): Workfl
   return overrides;
 }
 
+/**
+ * 用节点/请求提供的部分覆盖项合并网关预设，生成完整的 lora_overrides 数组。
+ * 未匹配到的行保持网关预设；支持按 (node,row) 匹配，旧节点 id 可按 row 回退匹配。
+ */
+export function resolveLoraOverrides(
+  groups: WorkflowSpec['loras'] = [],
+  value?: unknown,
+): WorkflowLoraOverride[] {
+  const groupList = (groups ?? []).filter(group => group.rows.length > 0);
+  if (groupList.length === 0) return [];
+  const saved = Array.isArray(value)
+    ? value.filter((item): item is Record<string, unknown> =>
+        Boolean(item && typeof item === 'object' && !Array.isArray(item)))
+    : [];
+  return groupList.flatMap(group => group.rows.map(row => {
+    const rowKey = row.key;
+    const match = saved.find(item => {
+      const itemRow = typeof item.row === 'string' ? item.row : '';
+      const itemNode = typeof item.node === 'string' ? item.node : '';
+      if (rowKey) return itemRow === rowKey && (!itemNode || itemNode === group.node);
+      return !itemRow && (!itemNode || itemNode === group.node);
+    }) ?? (rowKey && group.rows.length > 1
+      ? saved.find(item => typeof item.row === 'string' && item.row === rowKey)
+      : undefined);
+    const name = match && typeof match.name === 'string' && match.name.trim()
+      ? match.name.trim()
+      : row.name;
+    const strength = match && typeof match.strength === 'number' && Number.isFinite(match.strength)
+      ? match.strength
+      : row.strength;
+    const enabled = match && typeof match.enabled === 'boolean'
+      ? match.enabled
+      : row.on;
+    return {
+      node: group.node,
+      ...(rowKey ? { row: rowKey } : {}),
+      name,
+      strength,
+      enabled,
+    };
+  }));
+}
+
 function loraGroupsForForm(spec: WorkflowSpec): WorkflowLoraGroupField[] {
   return (spec.loras ?? [])
     .filter(group => group.rows.length > 0)

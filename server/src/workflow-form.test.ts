@@ -3,6 +3,7 @@ import {
   buildWorkflowInputForm,
   formatFormSummary,
   normalizeFormSubmission,
+  resolveLoraOverrides,
   validateWorkflowForm,
 } from './workflow-form.js';
 import type { WorkflowSpec } from './workflow.js';
@@ -167,5 +168,29 @@ describe('workflow-form', () => {
     }));
     expect(unsupported.ok).toBe(false);
     if (!unsupported.ok) expect(unsupported.errors[0]?.code).toBe('INVALID_LORA');
+  });
+
+  it('resolves partial lora overrides against gateway presets', () => {
+    const resolved = resolveLoraOverrides(mossSpec.loras, [
+      { node: 'old-node', row: 'lora_2', strength: 0.5, enabled: true },
+      { node: '1606', row: 'unknown', strength: 9, enabled: true },
+    ]);
+    expect(resolved).toEqual([
+      { node: '1606', row: 'lora_1', name: 'MOSS/lenovo_moss.safetensors', strength: 0.6, enabled: true },
+      { node: '1606', row: 'lora_2', name: 'MOSS/off.safetensors', strength: 0.5, enabled: true },
+    ]);
+
+    const resolvedDefault = resolveLoraOverrides(mossSpec.loras, undefined);
+    expect(resolvedDefault).toHaveLength(2);
+    expect(resolvedDefault[0]?.enabled).toBe(true);
+    expect(resolvedDefault[1]?.enabled).toBe(false);
+
+    const single = resolveLoraOverrides([{
+      node: '88',
+      rows: [{ key: '', name: 'single.safetensors', strength: 1, on: true }],
+    }], [{ node: '88', strength: 0.4 }]);
+    expect(single).toEqual([
+      { node: '88', name: 'single.safetensors', strength: 0.4, enabled: true },
+    ]);
   });
 });

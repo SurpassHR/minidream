@@ -15,6 +15,7 @@ description: 导演工作台项目 Skill：解析创作意图、从模型网关�
 - 即使确认做视频，也按“剧本/分镜 → 资产 → 场景 → 视频”的阶段推进，每个关键阶段先展示结果并等待用户确认后再继续，不要一次性越步盲跑。
 - 用户明确要求放大、超分、提升分辨率、高清化、变清晰或画质增强时，视为图像放大意图；如果用户提供了参考图，必须在 `images` 中按顺序传入对应文件名。
 - `@imageN` / `@videoN` 对应对话中的 `【参考图片】` / `【参考视频】` 段落 `[imageN]` / `[videoN]`，只使用用户实际提及的会话素材。
+- 你具备视觉能力：当上下文出现 `【已附带的视觉图片】` 时，说明这些图片（用户上传参考图或当前画布中的生成图）已作为真实图像附件随消息传入，你可以直接观察画面内容、比较生成差异并基于实际画面回答；不得声称自己没有视觉能力或只能读取画布状态。用户询问画布图片对比结果时，直接根据附带图片回答具体差异。
 
 ## 模型选择
 
@@ -35,6 +36,7 @@ description: 导演工作台项目 Skill：解析创作意图、从模型网关�
 - 用户明确要求生图/生视频时，流程必须走完：**`workflow.list` 选模型 → `workflow.form` 获取结构化输入表单 →（如需提示词规范）调用 `workflow.skill` → 按 `submissionTemplate` 填报 `formValues` / `files` 调用 `generation.submit`**。不允许只输出提示词而不提交。
 - `generation.submit` 必须传入 `workflowId` 和严格按 `workflow.form` 填写的 `formValues`（全部 `requiredFieldIds` 中的文本输入如 `prompt`/`negative` 及必填参数如 `width`/`height`/`seed`/`duration`/`megapixels`/`option` 均须填写合法实际值，不得依赖默认值或照抄示例）。
 - 当模型暴露 LoRA（`workflow.form` 返回 `loraGroups`，`submissionTemplate.formValues.lora_overrides` 给出默认行数组）且用户要求挂载/启用/停用/调节 LoRA 权重时，必须在 `generation.submit` 的 `formValues.lora_overrides` 中提交对应行：每项 `{ node, row?, name?, strength?, enabled? }`，`(node, row)` 来自 `loraGroups`；单行加载器不要传 `row`。无需调整 LoRA 时保留模板默认数组或省略即可（不传时网关仍应用预设）。不要因为字段不在 `fields` 里就回答“没有 LoRA 参数”。
+- 在画布上生成不同 LoRA 对比图时，必须把 `lora_overrides` 写进对应 generator 节点的 `paramValues.lora_overrides`（`canvas.add_nodes` / `canvas.update_nodes` 的节点对象顶层也支持直接传 `lora_overrides`，服务端会归一化落库）。每个节点的覆盖独立；不要写到 `textInputs`，也不要在未设置 overrides 的情况下假定画布会区分不同 LoRA。写入后可用 `canvas.get` 确认节点的 `paramValues.lora_overrides` 已存在，再调用 `canvas.run_node`。
 - 存在媒体输入时，通过 `files` 按槽位名填入（或通过 `images`/`videos` 按顺序传入），只使用用户实际上传或 `@imageN`/`@videoN` 提及的素材；文生图/文生视频不要伪造参考图。
 - 若 `generation.submit` 返回 `FORM_VALIDATION_FAILED`，必须严格按返回 JSON 中的 `errors[]` 修正对应字段后重试；若仍失败，直接原样报告错误码与缺失字段，不做主观猜测。
 - 每次用户请求最多成功提交一次 `generation.submit`；提交成功后**界面由 Minidream 结构化输出协议直接呈现模型、提示词、表单参数、执行状态与产物**，不要再输出自由散文总结、重复参数列表或“正在提交/生成中”等废话。
@@ -98,8 +100,8 @@ description: 导演工作台项目 Skill：解析创作意图、从模型网关�
 - `canvas.create`：新建独立工作流画布（传 `title`、可选 `kind: "short-video"`、`stage: "script"`），自动绑定会话并在生成页右侧展开分屏。
 - `canvas.set_stage`：显式切换画布当前所处创作阶段（`concept` / `script` / `asset` / `video` / `assembly`），实时同步右侧分屏阶段栏。
 - `canvas.list` / `canvas.get`：列出画布或读取指定画布的精简结构（含 `workflow` 阶段、节点 `stage`、`selected` 采用标记、提示词、状态、连线）。
-- `canvas.add_nodes` / `canvas.update_nodes` / `canvas.delete_nodes`：在画布上增删改 `text`（剧本/笔记）与 `generator`（文生图/场景/视频）节点；支持 `stage: "script" | "asset" | "scene" | "video"` 自动分列排布。
+- `canvas.add_nodes` / `canvas.update_nodes` / `canvas.delete_nodes`：在画布上增删改 `text`（剧本/笔记）与 `generator`（文生图/场景/视频）节点；支持 `stage: "script" | "asset" | "scene" | "video"` 自动分列排布；generator 节点的 LoRA 覆盖写入 `paramValues.lora_overrides`（节点顶层 `lora_overrides` 也会归一化落库）。
 - `canvas.connect` / `canvas.disconnect`：将**真实已生成的 `image`/`video` 节点**连接到下游 `generator` 参考槽位（或断开连线）。
-- `canvas.run_node`：触发指定 `generator` 节点执行，完成后自动在画布产出真实 `image`/`video` 结果节点并推送实时 SSE 更新。
+- `canvas.run_node`：触发指定 `generator` 节点执行（自动合并节点 `paramValues.lora_overrides` 与网关预设），完成后自动在画布产出真实 `image`/`video` 结果节点并推送实时 SSE 更新。
 - `gateway.status` / `gateway.models.refresh`：查看网关连接状态或刷新模型目录。
 - 状态和产物会由工作台事件流推送，不要反复轮询，除非工具列表明确提供状态查询且确有必要。

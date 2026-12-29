@@ -39,13 +39,24 @@ function nextZ(nodes: AnyCanvasNode[]): number {
   return nodes.reduce((max, n) => Math.max(max, Number(n.zIndex) || 0), 0) + 1;
 }
 
-function findNextYInColumn(nodes: AnyCanvasNode[], x: number, gap = 52, startY = 80): number {
+export const MAX_GENERATOR_NODE_HEIGHT = 560;
+
+function findNextYInColumn(
+  nodes: AnyCanvasNode[],
+  x: number,
+  gap = 52,
+  startY = 80,
+  kind?: AddCanvasNodeInput['kind'],
+): number {
   const inColumn = nodes.filter(n => Math.abs((Number(n.x) || 0) - x) < 240);
   if (inColumn.length === 0) return startY;
-  const maxBottom = inColumn.reduce(
-    (max, n) => Math.max(max, (Number(n.y) || 0) + (Number(n.height) || 260)),
-    startY,
-  );
+  const maxBottom = inColumn.reduce((max, n) => {
+    const storedHeight = Number(n.height) || 260;
+    const effectiveHeight = n.kind === 'generator' || kind === 'generator'
+      ? Math.max(MAX_GENERATOR_NODE_HEIGHT, storedHeight)
+      : storedHeight;
+    return Math.max(max, (Number(n.y) || 0) + effectiveHeight);
+  }, startY);
   return Math.round(maxBottom + gap);
 }
 
@@ -146,7 +157,35 @@ export interface AddCanvasNodeInput {
   prompt?: string;
   textInputs?: Record<string, string>;
   paramValues?: Record<string, unknown>;
+  lora_overrides?: unknown;
+  loraOverrides?: unknown;
   ratio?: string;
+}
+
+function loraPatchOf(input: { lora_overrides?: unknown; loraOverrides?: unknown }): unknown {
+  if (input.lora_overrides !== undefined) return input.lora_overrides;
+  return input.loraOverrides;
+}
+
+function mergeParamValues(
+  prev: Record<string, unknown> | undefined,
+  patch: Record<string, unknown> | undefined,
+  lora: unknown,
+): Record<string, unknown> | undefined {
+  const hasPatch = patch !== undefined && patch !== null && typeof patch === 'object';
+  if (!hasPatch && lora === undefined) return prev;
+  const next: Record<string, unknown> = { ...(prev ?? {}) };
+  if (hasPatch) {
+    Object.assign(next, patch);
+    if (patch.loraOverrides !== undefined && patch.lora_overrides === undefined) {
+      delete next.loraOverrides;
+      next.lora_overrides = patch.loraOverrides;
+    } else if (patch.lora_overrides !== undefined) {
+      delete next.loraOverrides;
+    }
+  }
+  if (lora !== undefined) next.lora_overrides = lora;
+  return next;
 }
 
 export function addCanvasNodes(
@@ -167,7 +206,7 @@ export function addCanvasNodes(
       : STAGE_COLUMN_X[defaultStage];
     const colY = typeof input.y === 'number' && Number.isFinite(input.y)
       ? Math.round(input.y)
-      : findNextYInColumn(nextNodes, colX);
+      : findNextYInColumn(nextNodes, colX, 52, 80, input.kind);
     const id = input.id?.trim() || makeId(input.kind === 'text' ? 'text' : 'gen');
 
     if (input.kind === 'text') {
@@ -211,7 +250,11 @@ export function addCanvasNodes(
         mode: input.mode ?? 'image',
         prompt,
         textInputs,
-        paramValues: input.paramValues && typeof input.paramValues === 'object' ? { ...input.paramValues } : {},
+        paramValues: mergeParamValues(
+          undefined,
+          input.paramValues && typeof input.paramValues === 'object' ? input.paramValues : undefined,
+          loraPatchOf(input),
+        ) ?? {},
         paramsExpanded: false,
         ratio: input.ratio ?? '16:9',
         status: 'idle',
@@ -239,6 +282,8 @@ export interface UpdateCanvasNodeInput {
   prompt?: string;
   textInputs?: Record<string, string>;
   paramValues?: Record<string, unknown>;
+  lora_overrides?: unknown;
+  loraOverrides?: unknown;
   ratio?: string;
 }
 
@@ -281,8 +326,13 @@ export function updateCanvasNodes(
         next.textInputs = { ...(node.textInputs ?? {}), ...patch.textInputs };
         if (next.textInputs.prompt !== undefined) next.prompt = next.textInputs.prompt;
       }
-      if (patch.paramValues !== undefined) {
-        next.paramValues = { ...(node.paramValues ?? {}), ...patch.paramValues };
+      const nextParams = mergeParamValues(
+        node.paramValues && typeof node.paramValues === 'object' ? node.paramValues : undefined,
+        patch.paramValues !== undefined ? patch.paramValues : undefined,
+        loraPatchOf(patch),
+      );
+      if (nextParams !== undefined) {
+        next.paramValues = nextParams;
       }
       if (patch.ratio !== undefined) next.ratio = patch.ratio;
     }

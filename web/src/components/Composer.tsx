@@ -97,6 +97,7 @@ const Composer = forwardRef<ComposerHandle, {
   const [uploadError, setUploadError] = useState<string | null>(null);
   // 输入法组合态：用不透明高亮层盖住浏览器给组合文本涂的系统高亮背景
   const [composing, setComposing] = useState(false);
+  const composingRef = useRef(false);
   const uploadedAssetsRef = useRef<SessionAsset[]>([]);
   const taRef = useRef<HTMLTextAreaElement>(null);
   const highlightRef = useRef<HTMLDivElement>(null);
@@ -857,8 +858,16 @@ const Composer = forwardRef<ComposerHandle, {
           placeholder={t('composer.placeholder')}
           value={value}
           onChange={onInputChange}
-          onCompositionStart={() => setComposing(true)}
-          onCompositionEnd={() => setComposing(false)}
+          onCompositionStart={() => {
+            composingRef.current = true;
+            setComposing(true);
+          }}
+          onCompositionEnd={() => {
+            setComposing(false);
+            window.setTimeout(() => {
+              composingRef.current = false;
+            }, 0);
+          }}
           onPaste={handlePaste}
           onScroll={event => {
             if (highlightRef.current) {
@@ -872,6 +881,9 @@ const Composer = forwardRef<ComposerHandle, {
             window.setTimeout(() => setMention(null), 120);
           }}
           onKeyDown={e => {
+            if (e.nativeEvent.isComposing || composingRef.current || e.keyCode === 229) {
+              return;
+            }
             // 阻止光标进入已识别的 @素材 token，并让 Backspace/Delete 一次删除整个引用。
             const caret = e.currentTarget.selectionStart ?? 0;
             const selectionEnd = e.currentTarget.selectionEnd ?? caret;

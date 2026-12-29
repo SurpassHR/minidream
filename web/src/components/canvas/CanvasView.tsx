@@ -47,19 +47,20 @@ import {
   screenToWorld,
   zoomAroundPoint,
 } from './canvasGeometry';
-import type {
-  AlignAction,
-  AssetDragPayload,
-  CanvasEdge,
-  CanvasNode,
-  CanvasPoint,
-  CanvasSnapshot,
-  CanvasTool,
-  CanvasViewport,
-  ConnectingState,
-  GeneratorCanvasNode,
-  ResizeCorner,
-  SnapGuide,
+import {
+  GENERATOR_NODE_MAX_HEIGHT,
+  type AlignAction,
+  type AssetDragPayload,
+  type CanvasEdge,
+  type CanvasNode,
+  type CanvasPoint,
+  type CanvasSnapshot,
+  type CanvasTool,
+  type CanvasViewport,
+  type ConnectingState,
+  type GeneratorCanvasNode,
+  type ResizeCorner,
+  type SnapGuide,
 } from './canvasTypes';
 import {
   defaultParamValues,
@@ -615,6 +616,10 @@ export default function CanvasView({
       if (target?.closest('.canvas-assets-drawer, .canvas-toolbar, .canvas-selection-bar, .canvas-minimap-wrap, textarea, select')) {
         return;
       }
+      const scrollArea = target?.closest('.canvas-gen-scroll') as HTMLElement | null;
+      if (scrollArea && scrollArea.scrollHeight > scrollArea.clientHeight + 1) {
+        return;
+      }
       e.preventDefault();
       const rect = el.getBoundingClientRect();
       const shouldPan = e.shiftKey || (!e.ctrlKey && !e.metaKey && Math.abs(e.deltaX) > 2);
@@ -774,9 +779,10 @@ export default function CanvasView({
       let changed = false;
       const next = prev.map(n => {
         if (n.id !== nodeId || n.kind !== 'generator') return n;
-        if (Math.abs(n.height - height) <= 1) return n;
+        const bounded = Math.min(GENERATOR_NODE_MAX_HEIGHT, Math.max(260, height));
+        if (Math.abs(n.height - bounded) <= 1) return n;
         changed = true;
-        return { ...n, height };
+        return { ...n, height: bounded };
       });
       return changed ? next : prev;
     });

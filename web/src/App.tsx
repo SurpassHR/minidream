@@ -60,8 +60,9 @@ import GenerateSplitPanel, { type GenerateSplitTab } from './components/Generate
 import { extractSessionAssets, findMentionedSessionAssets, type SessionAsset } from './sessionAssets';
 import './App.css';
 
-const ASSETS_RATIO_KEY = 'minidream.assetsRatio';
-const WORKFLOW_RATIO_KEY = 'minidream.workflowRatio';
+const SPLIT_RATIO_KEY = 'minidream.splitRatio';
+const LEGACY_WORKFLOW_RATIO_KEY = 'minidream.workflowRatio';
+const LEGACY_ASSETS_RATIO_KEY = 'minidream.assetsRatio';
 const NAV_STORAGE_KEY = 'minidream.activeNav';
 const NAV_IDS = new Set(['inspiration', 'generate', 'drafts', 'assets', 'canvas']);
 const DEFAULT_CANVAS_ID = 'default';
@@ -108,14 +109,15 @@ function upsertCanvasSummary(list: CanvasSummary[], summary: CanvasSummary): Can
   next.push(summary);
   return next.sort((a, b) => b.updatedAt - a.updatedAt);
 }
-const DEFAULT_ASSETS_RATIO = 0.5;
-const DEFAULT_WORKFLOW_RATIO = 0.58;
+const DEFAULT_SPLIT_RATIO = 0.5;
 const MIN_ASSETS_RATIO = 0.28;
 const MAX_ASSETS_RATIO = 0.75;
 
 function readStoredRatio(key: string, fallback: number): number {
   try {
-    const saved = Number(localStorage.getItem(key));
+    const raw = localStorage.getItem(key);
+    if (raw === null) return fallback;
+    const saved = Number(raw);
     if (Number.isFinite(saved) && saved >= MIN_ASSETS_RATIO && saved <= MAX_ASSETS_RATIO) return saved;
   } catch {
     /* ignore unavailable storage */
@@ -123,12 +125,14 @@ function readStoredRatio(key: string, fallback: number): number {
   return fallback;
 }
 
-function readAssetsRatio(): number {
-  return readStoredRatio(ASSETS_RATIO_KEY, DEFAULT_ASSETS_RATIO);
-}
-
-function readWorkflowRatio(): number {
-  return readStoredRatio(WORKFLOW_RATIO_KEY, DEFAULT_WORKFLOW_RATIO);
+function readSplitRatio(): number {
+  // 统一分栏宽度；首次升级时兼容旧的按标签分别保存的比例
+  const unified = localStorage.getItem(SPLIT_RATIO_KEY);
+  if (unified !== null) return readStoredRatio(SPLIT_RATIO_KEY, DEFAULT_SPLIT_RATIO);
+  return readStoredRatio(
+    LEGACY_WORKFLOW_RATIO_KEY,
+    readStoredRatio(LEGACY_ASSETS_RATIO_KEY, DEFAULT_SPLIT_RATIO),
+  );
 }
 
 function clampAssetsRatio(ratio: number, areaWidth: number): number {
@@ -391,8 +395,7 @@ export default function App() {
   const [sidebarOpen, setSidebarOpen] = useState(() => window.innerWidth > 900);
   const [assetsOpen, setAssetsOpen] = useState(false);
   const [splitTab, setSplitTab] = useState<GenerateSplitTab>('assets');
-  const [assetsRatio, setAssetsRatio] = useState(readAssetsRatio);
-  const [workflowRatio, setWorkflowRatio] = useState(readWorkflowRatio);
+  const [splitRatio, setSplitRatio] = useState(readSplitRatio);
   const [assetsResizing, setAssetsResizing] = useState(false);
   const [pendingAssets, setPendingAssets] = useState<SessionAsset[]>([]);
   const sessionAssets = useMemo(() => [...extractSessionAssets(messages), ...pendingAssets], [messages, pendingAssets]);
@@ -400,7 +403,7 @@ export default function App() {
     () => conversations.find(c => c.id === activeConv)?.canvasId ?? null,
     [conversations, activeConv],
   );
-  const activeSplitRatio = splitTab === 'assets' ? assetsRatio : workflowRatio;
+  const activeSplitRatio = splitRatio;
   const [theme, setTheme] = useState<'light' | 'dark'>(() => {
     const saved = localStorage.getItem('theme');
     const t: 'light' | 'dark' =
@@ -424,7 +427,7 @@ export default function App() {
   const sheetAreaRef = useRef<HTMLDivElement>(null);
   const splitTabRef = useRef<GenerateSplitTab>(splitTab);
   splitTabRef.current = splitTab;
-  const assetsRatioRef = useRef(activeSplitRatio);
+  const assetsRatioRef = useRef(splitRatio);
   const assetsResizeRef = useRef<{ left: number; width: number; pointerId: number } | null>(null);
 
   useEffect(() => {
@@ -440,8 +443,8 @@ export default function App() {
   }, []);
 
   useEffect(() => {
-    assetsRatioRef.current = activeSplitRatio;
-  }, [activeSplitRatio]);
+    assetsRatioRef.current = splitRatio;
+  }, [splitRatio]);
 
   useEffect(() => {
     const count = sessionAssets.length;
@@ -456,14 +459,12 @@ export default function App() {
 
   const applyAssetsRatio = (next: number) => {
     assetsRatioRef.current = next;
-    if (splitTabRef.current === 'assets') setAssetsRatio(next);
-    else setWorkflowRatio(next);
+    setSplitRatio(next);
   };
 
   const persistAssetsRatio = () => {
     try {
-      const key = splitTabRef.current === 'assets' ? ASSETS_RATIO_KEY : WORKFLOW_RATIO_KEY;
-      localStorage.setItem(key, String(Number(assetsRatioRef.current.toFixed(4))));
+      localStorage.setItem(SPLIT_RATIO_KEY, String(Number(assetsRatioRef.current.toFixed(4))));
     } catch {
       /* ignore unavailable storage */
     }
@@ -503,7 +504,7 @@ export default function App() {
     event.preventDefault();
     const width = sheetAreaRef.current?.getBoundingClientRect().width ?? 0;
     const next = event.key === 'Home'
-      ? DEFAULT_ASSETS_RATIO
+      ? DEFAULT_SPLIT_RATIO
       : assetsRatioRef.current + (event.key === 'ArrowLeft' ? 0.02 : -0.02);
     applyAssetsRatio(clampAssetsRatio(next, width));
     persistAssetsRatio();
@@ -511,8 +512,7 @@ export default function App() {
 
   const resetAssetsRatio = () => {
     const width = sheetAreaRef.current?.getBoundingClientRect().width ?? 0;
-    const fallback = splitTabRef.current === 'assets' ? DEFAULT_ASSETS_RATIO : DEFAULT_WORKFLOW_RATIO;
-    applyAssetsRatio(clampAssetsRatio(fallback, width));
+    applyAssetsRatio(clampAssetsRatio(DEFAULT_SPLIT_RATIO, width));
     persistAssetsRatio();
   };
 

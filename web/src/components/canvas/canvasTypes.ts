@@ -21,6 +21,7 @@ export interface CanvasRect {
 }
 
 export type TextNoteTone = 'neutral' | 'blue' | 'amber' | 'green';
+export const GENERATOR_NODE_MAX_HEIGHT = 560;
 export type GeneratorStatus = 'idle' | 'queued' | 'running' | 'done';
 export type ResizeCorner = 'nw' | 'ne' | 'sw' | 'se';
 export type CanvasStageColumn = 'script' | 'asset' | 'scene' | 'video';
