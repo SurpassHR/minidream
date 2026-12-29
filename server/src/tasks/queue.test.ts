@@ -389,4 +389,63 @@ describe('TaskQueue 网关执行', () => {
       await new Promise<void>(resolve => server.close(() => resolve()));
     }
   });
+
+  it('保留必填非主文本输入（如 negative）的空字符串并兜底发送给网关', async () => {
+    const { createServer } = await import('node:http');
+    let submittedBody: any = null;
+    const server = createServer((req, res) => {
+      let raw = '';
+      req.on('data', c => (raw += c));
+      req.on('end', () => {
+        const url = req.url ?? '';
+        res.setHeader('Content-Type', 'application/json');
+        if (url === '/api/v1/workflows') {
+          res.end(JSON.stringify({
+            workflows: [{
+              id: 'moss-t2i',
+              kind: 'image',
+              label: 'Moss T2I',
+              exposed: true,
+              inputs: [
+                { name: 'prompt', role: 'prompt', type: 'string', required: true },
+                { name: 'negative', role: 'negative', type: 'string', required: true },
+              ],
+              output_modalities: ['image'],
+            }],
+          }));
+          return;
+        }
+        if (url === '/api/v1/tasks' && req.method === 'POST') {
+          submittedBody = JSON.parse(raw);
+          res.statusCode = 202;
+          res.end(JSON.stringify({ id: 'gt-neg', status: 'queued' }));
+          return;
+        }
+        if (url === '/api/v1/tasks/gt-neg/events') {
+          res.setHeader('Content-Type', 'text/event-stream');
+          res.write('event: succeeded\ndata: {"status":"succeeded","outputs":[]}\n\n');
+          res.end();
+          return;
+        }
+        if (url === '/api/v1/tasks/gt-neg') {
+          res.end(JSON.stringify({ id: 'gt-neg', status: 'succeeded', outputs: [] }));
+          return;
+        }
+        res.statusCode = 404;
+        res.end('{}');
+      });
+    });
+    await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
+    const addr = server.address() as { port: number };
+    configureGateway({ baseUrl: `http://127.0.0.1:${addr.port}` });
+    invalidateModelCache();
+    try {
+      const queue = new TaskQueue({ dataFile: file, autoStart: true });
+      const task = queue.submit({ workflowId: 'moss-t2i', prompt: 'hello', params: { negative: '' } });
+      await waitFor(queue, task.id, t => t.status === 'completed');
+      expect(submittedBody?.inputs).toHaveProperty('negative', '');
+    } finally {
+      await new Promise<void>(resolve => server.close(() => resolve()));
+    }
+  });
 });

@@ -51,7 +51,7 @@ import {
 import AppSidebar, { type Conversation } from './components/AppSidebar';
 import BrandMark from './components/BrandMark';
 import SettingsModal from './components/SettingsModal';
-import Composer, { type ComposerSubmitOpts } from './components/Composer';
+import Composer, { type ComposerHandle, type ComposerSubmitOpts } from './components/Composer';
 import ChatView from './components/ChatView';
 import DraftsView from './components/DraftsView';
 import AssetsView from './components/AssetsView';
@@ -413,6 +413,7 @@ export default function App() {
     return t;
   });
   const chatRef = useRef<HTMLDivElement>(null);
+  const composerRef = useRef<ComposerHandle>(null);
   const streamAbortRef = useRef<AbortController | null>(null);
   const sessionEventUnsubscribeRef = useRef<(() => void) | null>(null);
   /** 当前展示的会话（ref 同步，供流式回调判断事件归属，避免闭包读到旧值） */
@@ -1156,10 +1157,27 @@ export default function App() {
   const handleRevertMessage = async (index: number) => {
     if (!activeConv || sending || messageActionPending) return;
     if (!window.confirm(t('app.confirmRevertMessage'))) return;
+    const target = messages[index];
     setMessageActionPending(true);
     try {
       const result = await revertSession(activeConv, index);
       setMessages(result.messages);
+      if (target && target.role === 'user') {
+        const restoredText = target.content ?? '';
+        setInput(restoredText);
+        if (target.assets?.length) {
+          const remainingUrls = new Set(extractSessionAssets(result.messages).map(a => a.url));
+          const restoredAssets = target.assets.filter(a => a.url && !remainingUrls.has(a.url));
+          if (restoredAssets.length > 0) {
+            setPendingAssets(prev => {
+              const seen = new Set(prev.map(a => a.url));
+              return [...prev, ...restoredAssets.filter(a => !seen.has(a.url))];
+            });
+            composerRef.current?.restoreAssets(restoredAssets, restoredText);
+          }
+        }
+        requestAnimationFrame(() => composerRef.current?.focus());
+      }
     } catch {
       /* ignore */
     } finally {
@@ -1723,6 +1741,7 @@ export default function App() {
           {activeNav === 'generate' && (
             <div className="composer-wrap">
               <Composer
+                ref={composerRef}
                 composer={data.composer}
                 workflows={workflows}
                 sessionId={activeConv}

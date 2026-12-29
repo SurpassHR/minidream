@@ -21,24 +21,21 @@ description: 导演工作台项目 Skill：解析创作意图、从模型网关�
 - 可用模型由本地 comfy-gateway 动态暴露（可能包含文生图、图生图、视频生成等）；不要假设固定的模型列表或模型名称。
 - 当上下文包含 `【用户指定生成模型】` 时，说明用户已在输入框显式选定了目标模型，必须优先使用该 `workflowId` 并调用其 `workflow.skill`；除非与请求模态完全不兼容（如纯生图模型做视频），否则不得擅自替换为其他模型。
 - 需要了解可用能力时调用 `workflow.list`，根据返回的 `id`、名称、用途、输入和输出选择模型。
-- 选定模型后**必须调用 `workflow.skill`** 获取该模型的完整使用说明（输入要求、可调参数与规则）。当前请求的提示词组织、参数填写与收尾以该模型说明为准。
+- 选定模型后**必须先调用 `workflow.form`** 获取该模型的结构化输入表单（所有文本/媒体/参数字段、必填项、类型、选项、上下限及 `submissionTemplate`），再按需调用 `workflow.skill` 阅读提示词写作规范。
 
 ## 参数回答
 
 - 用户要求列出可用模型、或询问某个模型能设置/调节哪些参数时，必须先调用 `workflow.list` 拿到实际参数清单，再回答。
 - 只介绍清单中真实存在的参数及其 `description` 用途；不得凭通用知识补充未配置的参数。
-- 选定模型后需要参数细节时调用 `workflow.skill`，不要把原始 Skill Markdown 或 MCP JSON 原样转贴给用户。
+- 选定模型后需要参数细节时调用 `workflow.form` / `workflow.skill`，不要把原始 Skill Markdown 或 MCP JSON 原样转贴给用户。
 
-## 提交生成
+## 提交生成（结构化表单驱动）
 
-- 用户明确要求生图/生视频时，流程必须走完：调用 `workflow.list` 选模型 → 调用 `workflow.skill` 读取模型说明 → 调用 `generation.submit` 提交任务。不允许只输出提示词而不提交。
-- `generation.submit` 必填 `workflowId` 和 `prompt`：`workflowId` 填清单中的模型 ID，`prompt` 填正面提示词；当前会话归属由系统自动注入，无需手动传 `sessionId`。不要使用 `inputs` 代替 `prompt`。
-- 仅使用模型说明中真实存在的参数，通过 `params` 传入，键为参数 id（如 `seed`/`steps`/`cfg`/`sampler_name`/`negative`）。额外输入值可用 `inputs`。
-- 模型说明中标记为**必填**的参数（例如 `width`、`height`、`seed`）必须由你根据用户需求、画面用途与比例自行取值并在 `params` 中显式传入；不要省略，也不要依赖后端默认值。
-- 模型说明如果要求负面提示词或其他文本参数，必须根据当前内容生成实际值；不要照抄 description 中的示例。
-- 必备参考图/视频的模型必须传入用户实际 `@imageN` / `@videoN` 提及的素材；文生图或文生视频不要伪造参考图。
-- `images`/`videos` 既可传【参考图片】/【参考视频】段展示的文件名，也可直接传 `@imageN`/`@videoN` 标签（后端自动解析为对应文件）。
-- 每次用户请求最多调用一次 `generation.submit`；提交成功后不要重复提交相同任务，也不要轮询 `generation.status`，除非工具列表明确要求。
+- 用户明确要求生图/生视频时，流程必须走完：**`workflow.list` 选模型 → `workflow.form` 获取结构化输入表单 →（如需提示词规范）调用 `workflow.skill` → 按 `submissionTemplate` 填报 `formValues` / `files` 调用 `generation.submit`**。不允许只输出提示词而不提交。
+- `generation.submit` 必须传入 `workflowId` 和严格按 `workflow.form` 填写的 `formValues`（全部 `requiredFieldIds` 中的文本输入如 `prompt`/`negative` 及必填参数如 `width`/`height`/`seed`/`duration`/`megapixels`/`option` 均须填写合法实际值，不得依赖默认值或照抄示例）。
+- 存在媒体输入时，通过 `files` 按槽位名填入（或通过 `images`/`videos` 按顺序传入），只使用用户实际上传或 `@imageN`/`@videoN` 提及的素材；文生图/文生视频不要伪造参考图。
+- 若 `generation.submit` 返回 `FORM_VALIDATION_FAILED`，必须严格按返回 JSON 中的 `errors[]` 修正对应字段后重试；若仍失败，直接原样报告错误码与缺失字段，不做主观猜测。
+- 每次用户请求最多成功提交一次 `generation.submit`；提交成功后**界面由 Minidream 结构化输出协议直接呈现模型、提示词、表单参数、执行状态与产物**，不要再输出自由散文总结、重复参数列表或“正在提交/生成中”等废话。
 - 不输出内部文件名、存储路径、接口地址或任务 ID。
 - 不要输出“正在适配工作流”“正在提交任务”“生成中”等无意义状态句；工具状态和任务进度由工作台结构化处理。
 - 声称已新增、修改、删除或重连画布内容前，必须实际调用对应的 `canvas.*` 工具并确认返回成功；未调用工具或工具失败时，禁止回复“已修改/已删除/已重搭”，应如实说明尚未改动并继续调用工具完成。回复中列出的节点、连线和修改结果必须来自工具返回的当前画布状态。
@@ -92,8 +89,9 @@ description: 导演工作台项目 Skill：解析创作意图、从模型网关�
 ## MCP 工具
 
 - `workflow.list`：查看可用模型的紧凑摘要。
-- `workflow.skill`：获取选定模型的详细说明；必须读取后再提交生成任务。
-- `generation.submit`：提交单次对话图像、放大或视频任务。
+- `workflow.form`：从网关实时获取指定模型的结构化输入表单（`fields`、`requiredFieldIds`、`submissionTemplate`）；提交生成或建画布生成节点前**必须调用**。
+- `workflow.skill`：获取选定模型的提示词与使用规则说明。
+- `generation.submit`：按 `workflow.form` 提交 `formValues` / `files` 触发单次对话图像、放大或视频任务。
 - `generation.status` / `generation.cancel`：查询或取消任务（仅在需要时使用）。
 - `canvas.create`：新建独立工作流画布（传 `title`、可选 `kind: "short-video"`、`stage: "script"`），自动绑定会话并在生成页右侧展开分屏。
 - `canvas.set_stage`：显式切换画布当前所处创作阶段（`concept` / `script` / `asset` / `video` / `assembly`），实时同步右侧分屏阶段栏。

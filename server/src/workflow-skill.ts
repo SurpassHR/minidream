@@ -154,6 +154,10 @@ function deriveRules(spec: WorkflowSpec): string[] {
   if (isRefVideo) {
     rules.push('这是参考图生视频模型：prompt 必须严格按 moody-h3-prompt-writing Skill 的六段式 Ref2V 格式编写（依次为 subject_definitions、summary、retention_analysis、detailed_description、overall_soundscape、non_diegetic_music），正文用英文；参考图用 <Picture 1>/<Picture 2>… 引用，主体用 <Subject 1>/<Subject 2>… 定义，禁止只写一段普通场景描述。');
   }
+  const requiredTextInputs = textInputs.filter(i => !i.primary && i.required);
+  if (requiredTextInputs.length > 0) {
+    rules.push(`以下文本输入标记为必填，必须在 \`generation.submit\` 的 \`params\` 或 \`inputs\` 中根据当前画面内容显式传入，不能省略：${requiredTextInputs.map(i => `\`${i.id}\`（${i.label}）`).join('、')}。`);
+  }
   const requiredParams = spec.params.filter(p => p.required && !p.hidden && p.llm !== false && !p.bypass);
   if (requiredParams.length > 0) {
     rules.push(`以下参数标记为必填，必须在 \`generation.submit\` 的 \`params\` 中显式提供，不能省略：${requiredParams.map(p => `\`${p.id}\``).join('、')}。请根据用户需求与画面/视频比例自行决定合理取值。`);
@@ -168,8 +172,9 @@ export function generatePluginSkill(spec: WorkflowSpec): string {
   const description = (spec.description ?? `工作流插件 ${spec.id}`).trim().replace(/\s+/g, ' ');
   const inputs = spec.inputs.filter(i => !i.hidden);
   const inputLines = inputs.map(i => {
-    const bits: string[] = [`类型 ${KIND_LABEL[i.kind] ?? i.kind}`];
+    const bits: string[] = [`id \`${i.id}\``, `类型 ${KIND_LABEL[i.kind] ?? i.kind}`];
     if (i.kind === 'text' && i.primary) bits.push('提示词占位节点（primary，注入主提示词）');
+    if (i.kind === 'text' && !i.primary && i.required) bits.push('必填（通过 `params` 或 `inputs` 传入）');
     if (i.kind !== 'text' && (i.required || !String(i.defaultValue ?? '').trim())) bits.push('必传');
     if (i.defaultValue !== undefined && String(i.defaultValue).trim()) bits.push('默认值非空（模板内置）');
     return `- **${i.label}**（${bits.join('；')}）${i.description ? `\n  - ${i.description}` : ''}`;
@@ -177,10 +182,12 @@ export function generatePluginSkill(spec: WorkflowSpec): string {
   const outputs = spec.outputs.filter(o => !o.hidden);
   const outputLines = outputs.map(o => `- **${o.label}**（${KIND_LABEL[o.kind] ?? o.kind}）${o.description ? `\n  - ${o.description}` : ''}`).join('\n');
   const requiredMediaInputs = inputs.filter(i => i.kind !== 'text' && i.required);
+  const requiredTextInputs = inputs.filter(i => i.kind === 'text' && !i.primary && i.required);
   const requiredParams = spec.params.filter(p => p.required && !p.hidden && p.llm !== false && !p.bypass);
   const requiredLines = [
     ...requiredMediaInputs.map(i => `- 素材输入：\`${i.id}\`（${i.kind === 'video' ? '参考视频' : '参考图片'}，通过 \`images\`/\`videos\` 按顺序传入）`),
-    ...requiredParams.map(p => `- 参数：\`${p.id}\`（通过 \`params.\${p.id}\` 传入）`),
+    ...requiredTextInputs.map(i => `- 文本输入：\`${i.id}\`（${i.label}，通过 \`params.${i.id}\` 或 \`inputs.${i.id}\` 传入）`),
+    ...requiredParams.map(p => `- 参数：\`${p.id}\`（通过 \`params.${p.id}\` 传入）`),
   ];
 
   return [

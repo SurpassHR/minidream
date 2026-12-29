@@ -45,6 +45,8 @@ export interface PluginResponseContext {
   generation: {
     prompt?: unknown;
     negativePrompt?: unknown;
+    formSummary?: unknown;
+    error?: unknown;
     workflowName?: unknown;
     intent?: unknown;
   };
@@ -75,7 +77,7 @@ export interface RenderedResponseBlock {
   timing: ResponseTiming;
 }
 
-const SOURCE_RE = /^(plugin\.(?:name|description)|input\.[a-z0-9][a-z0-9_-]{0,63}|param\.[a-z0-9][a-z0-9_-]{0,63}|generation\.(?:prompt|negativePrompt|workflowName|intent)|route\.(?:requestedWorkflow|finalWorkflow|reason)|result\.(?:count|types|status)|assistant\.reply)$/;
+const SOURCE_RE = /^(plugin\.(?:name|description)|input\.[a-z0-9][a-z0-9_-]{0,63}|param\.[a-z0-9][a-z0-9_-]{0,63}|generation\.(?:prompt|negativePrompt|formSummary|error|workflowName|intent)|route\.(?:requestedWorkflow|finalWorkflow|reason)|result\.(?:count|types|status)|assistant\.reply)$/;
 const MAX_BLOCKS = 100;
 const MAX_TEXT = 10_000;
 const MAX_ID = 80;
@@ -187,6 +189,58 @@ export function defaultPluginResponseProtocol(): PluginResponseProtocol {
   };
 }
 
+export function structuredGenerationResponseProtocol(): PluginResponseProtocol {
+  return {
+    version: 1,
+    thinking: {
+      enabled: true,
+      container: 'collapsible',
+      format: 'plain',
+      defaultOpen: false,
+    },
+    blocks: [
+      baseBlock({
+        id: 'generation-route',
+        type: 'template',
+        template: '{{plugin.name}} ({{route.finalWorkflow}})',
+        label: '模型',
+        timing: 'submit',
+      }),
+      baseBlock({
+        id: 'generation-prompt',
+        type: 'field',
+        source: 'generation.prompt',
+        label: '提示词',
+        format: 'code',
+        language: 'text',
+        timing: 'submit',
+        visibleWhen: { source: 'generation.prompt', operator: 'not-empty' },
+      }),
+      baseBlock({
+        id: 'generation-form',
+        type: 'field',
+        source: 'generation.formSummary',
+        label: '提交表单参数',
+        container: 'collapsible',
+        format: 'code',
+        language: 'text',
+        defaultOpen: false,
+        timing: 'submit',
+        visibleWhen: { source: 'generation.formSummary', operator: 'not-empty' },
+      }),
+      baseBlock({
+        id: 'generation-status',
+        type: 'template',
+        template: '{{result.status}}',
+        label: '执行状态',
+        timing: 'complete',
+        visibleWhen: { source: 'result.status', operator: 'not-empty' },
+      }),
+    ],
+    result: { display: 'outside-bubble' },
+  };
+}
+
 export function responseProtocolAllowsPrompt(protocol: PluginResponseProtocol, spec: WorkflowSpec): boolean {
   const primaryIds = new Set(spec.inputs.filter(input => !input.hidden && input.primary).map(input => input.id));
   return protocol.blocks.some(block => {
@@ -223,8 +277,11 @@ function visibleInputIds(spec: WorkflowSpec): Set<string> {
 }
 
 function hasNegativePrompt(spec: WorkflowSpec): boolean {
-  return spec.params.some(param =>
-    !param.hidden && param.llm !== false && /负面|反面|negative/i.test(`${param.label} ${param.description ?? ''}`),
+  return (
+    spec.inputs.some(input => !input.hidden && input.kind === 'text' && /negative/i.test(`${input.id} ${input.label}`)) ||
+    spec.params.some(param =>
+      !param.hidden && param.llm !== false && /负面|反面|negative/i.test(`${param.label} ${param.description ?? ''}`),
+    )
   );
 }
 

@@ -3,6 +3,12 @@ import type { AddressInfo } from 'node:net';
 import type { TaskQueue } from '../tasks/queue.js';
 import { getWorkflows, refreshWorkflows, type WorkflowSpec } from '../workflow.js';
 import { generatePluginSkill } from '../workflow-skill.js';
+import {
+  buildWorkflowInputForm,
+  normalizeFormSubmission,
+  validateWorkflowForm,
+} from '../workflow-form.js';
+import type { ErrorLogStore } from '../error-log.js';
 import { summarizeCanvasForLlm, type AddCanvasNodeInput, type ConnectCanvasInput, type UpdateCanvasNodeInput } from '../canvas-ops.js';
 import type { CanvasDocument, CanvasSummary, ShortVideoStage } from '../canvas-store.js';
 import { SHORT_VIDEO_STAGES } from '../canvas-store.js';
@@ -73,6 +79,7 @@ export interface McpServerOptions {
   sessionAssetResolver?: (sessionId: string | undefined, label: string) => string | undefined;
   canvas?: CanvasMcpBridge;
   gateway?: GatewayMcpBridge;
+  errorLog?: ErrorLogStore;
 }
 
 export interface McpRequestContext {
@@ -103,7 +110,7 @@ function summarizeModels(models: WorkflowSpec[]): unknown[] {
       ...(i.primary ? { primary: true } : {}),
       description: i.description,
     })),
-    requiredInputs: spec.inputs.filter(i => !i.hidden && i.kind !== 'text' && i.required).map(i => i.id),
+    requiredInputs: spec.inputs.filter(i => !i.hidden && !i.primary && i.required).map(i => i.id),
     requiredParams: spec.params.filter(p => !p.hidden && p.llm !== false && !p.bypass && p.required).map(p => p.id),
     params: spec.params.filter(p => !p.hidden && p.llm !== false && !p.bypass).map(p => ({
       id: p.id,
@@ -131,8 +138,19 @@ const MCP_TOOLS: McpToolDescriptor[] = [
     inputSchema: { type: 'object', properties: {} },
   },
   {
+    name: 'workflow.form',
+    description: '从网关实时获取指定模型的结构化输入表单（包含全部文本/媒体/参数字段、必填项、类型、枚举选项、范围与 submissionTemplate）。执行 generation.submit 或创建画布生成节点前必须先调用本工具，并严格按表单填写 formValues。',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        workflowId: { type: 'string', description: '模型 ID（来自 workflow.list）' },
+      },
+      required: ['workflowId'],
+    },
+  },
+  {
     name: 'workflow.skill',
-    description: '获取某个模型的详细使用说明（Skill）：输入素材要求、可调参数（默认值/范围/选项/用途）与使用规则。选定 workflowId 后调用本工具了解完整参数；不要原样转贴给用户。',
+    description: '获取某个模型的详细使用说明（Skill）：提示词风格规则与使用注意事项。填报字段以 workflow.form 返回的结构化表单为准；不要原样转贴给用户。',
     inputSchema: {
       type: 'object',
       properties: {
@@ -143,12 +161,20 @@ const MCP_TOOLS: McpToolDescriptor[] = [
   },
   {
     name: 'generation.submit',
-    description: '创建并提交生成任务入队（支持图片生成、图片参考编辑与视频生成）',
+    description: '按 workflow.form 返回的结构化输入表单提交生成任务入队（支持图片生成、图片参考编辑与视频生成）。优先传入 formValues 与 files，兼容 prompt/images/videos/params。',
     inputSchema: {
       type: 'object',
       properties: {
         workflowId: { type: 'string', description: '模型 ID（来自 workflow.list）' },
-        prompt: { type: 'string', description: '主提示词（已由导演扩写增强）' },
+        formValues: {
+          type: 'object',
+          description: '按 workflow.form 的 submissionTemplate.formValues 逐项填写的结构化表单值（含全部必填文本如 prompt/negative 与必填参数）。',
+        },
+        files: {
+          type: 'object',
+          description: '按 workflow.form 的 submissionTemplate.files 填写的媒体槽位映射，键为槽位 id，值为文件名或文件名数组。',
+        },
+        prompt: { type: 'string', description: '主提示词（兼容字段；若已在 formValues.prompt 填写可省略）' },
         images: {
           type: 'array',
           items: { type: 'string' },
@@ -161,18 +187,18 @@ const MCP_TOOLS: McpToolDescriptor[] = [
         },
         params: {
           type: 'object',
-          description: '可选的参数覆盖项，键为 workflow.list 返回的参数 id（如 seed/steps/cfg/sampler_name/width/height/negative 等）。',
+          description: '可选的参数覆盖项（兼容字段，建议统一写入 formValues）。',
         },
         inputs: {
           type: 'object',
-          description: '可选的输入值覆盖项，键为模型输入名；主提示词仍通过 prompt 传入。',
+          description: '可选的输入值覆盖项（兼容字段，建议统一写入 formValues）。',
         },
         sessionId: {
           type: 'string',
           description: '当前对话的会话 ID（通常由服务端自动注入，仅为兼容手动调用保留；使用 @imageN/@videoN 时由后端据此解析会话素材）。',
         },
       },
-      required: ['workflowId', 'prompt'],
+      required: ['workflowId'],
     },
   },
   {
@@ -386,6 +412,17 @@ export function createMcpServer(options: McpServerOptions): McpServerInstance {
         return { content: [{ type: 'text', text: JSON.stringify(summarizeModels(models), null, 2) }] };
       }
 
+      case 'workflow.form': {
+        if (typeof args.workflowId !== 'string' || !args.workflowId.trim()) {
+          return { content: [{ type: 'text', text: '错误: workflowId 为必填参数' }], isError: true };
+        }
+        const spec = await findModel(String(args.workflowId));
+        if (!spec) {
+          return { content: [{ type: 'text', text: `未找到模型: ${args.workflowId}` }], isError: true };
+        }
+        return { content: [{ type: 'text', text: JSON.stringify(buildWorkflowInputForm(spec), null, 2) }] };
+      }
+
       case 'workflow.skill': {
         if (typeof args.workflowId !== 'string' || !args.workflowId.trim()) {
           return { content: [{ type: 'text', text: '错误: workflowId 为必填参数' }], isError: true };
@@ -394,22 +431,33 @@ export function createMcpServer(options: McpServerOptions): McpServerInstance {
         if (!spec) {
           return { content: [{ type: 'text', text: `未找到模型: ${args.workflowId}` }], isError: true };
         }
-        return { content: [{ type: 'text', text: generatePluginSkill(spec) }] };
+        const skillText = `${generatePluginSkill(spec)}\n> 提示：提交任务前必须调用 \`workflow.form\` 获取结构化输入表单并按 \`submissionTemplate.formValues\` 填写。\n`;
+        return { content: [{ type: 'text', text: skillText }] };
       }
 
       case 'generation.submit': {
-        if (!args.workflowId || !args.prompt) {
-          return { content: [{ type: 'text', text: '错误: workflowId 与 prompt 为必填参数' }], isError: true };
+        if (!args.workflowId) {
+          return { content: [{ type: 'text', text: '错误: workflowId 为必填参数' }], isError: true };
         }
         const requestedWorkflowId = String(args.workflowId);
         const spec = await findModel(requestedWorkflowId);
         if (!spec) {
           return { content: [{ type: 'text', text: `未找到模型: ${requestedWorkflowId}` }], isError: true };
         }
+        const boundSessionId = context?.sessionId || (args.sessionId ? String(args.sessionId) : undefined);
+        const initialNormalized = normalizeFormSubmission(spec, {
+          formValues: args.formValues && typeof args.formValues === 'object' ? args.formValues : undefined,
+          files: args.files && typeof args.files === 'object' ? args.files : undefined,
+          prompt: typeof args.prompt === 'string' ? args.prompt : undefined,
+          params: args.params && typeof args.params === 'object' ? args.params : undefined,
+          inputs: args.inputs && typeof args.inputs === 'object' ? args.inputs : undefined,
+          images: Array.isArray(args.images) ? args.images : undefined,
+          videos: Array.isArray(args.videos) ? args.videos : undefined,
+        });
         let workflowId = spec.id;
-        const promptText = String(args.prompt || '');
-        const hasImages = Array.isArray(args.images) && args.images.length > 0;
-        const hasVideos = Array.isArray(args.videos) && args.videos.length > 0;
+        const promptText = initialNormalized.prompt;
+        const hasImages = initialNormalized.images.length > 0;
+        const hasVideos = initialNormalized.videos.length > 0;
         const intent: WorkflowRouteIntent = hasVideos
           ? (hasImages ? 'image_to_video' : 'text_to_video')
           : hasImages
@@ -426,73 +474,80 @@ export function createMcpServer(options: McpServerOptions): McpServerInstance {
             routedReason = '检测到参考图与放大意图，自动路由到支持参考图的放大模型';
           }
         }
-        if (!routed && hasImages && spec.inputs.every(i => i.kind !== 'image')) {
-          return {
-            content: [{ type: 'text', text: `错误: 模型 ${spec.id} 不接受参考图输入，请选择支持参考图的模型` }],
-            isError: true,
-          };
-        }
         const submitSpec = routed ? (await findModel(workflowId)) ?? spec : spec;
-        const missingParts: string[] = [];
-        const requiredMedia = submitSpec.inputs.filter(i => !i.hidden && i.kind !== 'text' && (i.required || (typeof i.min === 'number' && i.min > 0)));
-        const requiredCountOf = (i: { required?: boolean; min?: number }) =>
-          Math.max(i.required ? 1 : 0, typeof i.min === 'number' && i.min > 0 ? i.min : 0);
-        const requiredImgCount = requiredMedia
-          .filter(i => i.kind === 'image')
-          .reduce((sum, i) => sum + requiredCountOf(i), 0);
-        const requiredVidCount = requiredMedia
-          .filter(i => i.kind === 'video')
-          .reduce((sum, i) => sum + requiredCountOf(i), 0);
-        if ((Array.isArray(args.images) ? args.images.length : 0) < requiredImgCount) {
-          missingParts.push(`参考图 ${requiredImgCount} 张（images）`);
-        }
-        if ((Array.isArray(args.videos) ? args.videos.length : 0) < requiredVidCount) {
-          missingParts.push(`参考视频 ${requiredVidCount} 个（videos）`);
-        }
-        for (const param of submitSpec.params.filter(p => !p.hidden && p.llm !== false && !p.bypass && p.required)) {
-          const provided =
-            (args.params && typeof args.params === 'object' && args.params[param.id] !== undefined && args.params[param.id] !== null && args.params[param.id] !== '')
-            || (args.inputs && typeof args.inputs === 'object' && args.inputs[param.id] !== undefined && args.inputs[param.id] !== null && args.inputs[param.id] !== '');
-          if (!provided) {
-            const optionsHint = param.options?.length ? `（可选值：${param.options.join(' / ')}）` : '';
-            missingParts.push(`${param.id}${optionsHint}`);
-          }
-        }
-        if (missingParts.length > 0) {
+        const normalized = routed
+          ? normalizeFormSubmission(submitSpec, {
+              formValues: args.formValues && typeof args.formValues === 'object' ? args.formValues : undefined,
+              files: args.files && typeof args.files === 'object' ? args.files : undefined,
+              prompt: typeof args.prompt === 'string' ? args.prompt : undefined,
+              params: args.params && typeof args.params === 'object' ? args.params : undefined,
+              inputs: args.inputs && typeof args.inputs === 'object' ? args.inputs : undefined,
+              images: Array.isArray(args.images) ? args.images : undefined,
+              videos: Array.isArray(args.videos) ? args.videos : undefined,
+            })
+          : initialNormalized;
+
+        const validation = validateWorkflowForm(submitSpec, normalized);
+        if (!validation.ok) {
+          const summaryMsg = validation.errors.map(e => e.message).join('；');
+          options.errorLog?.record({
+            source: 'mcp_form_validation',
+            code: 'FORM_VALIDATION_FAILED',
+            workflowId: submitSpec.id,
+            sessionId: boundSessionId,
+            message: `模型 ${submitSpec.id} 表单校验失败：${summaryMsg}`,
+            details: {
+              errors: validation.errors,
+              submittedFormValues: normalized.formValues,
+              submittedFileSlots: Object.keys(normalized.files),
+            },
+          });
           return {
-            content: [{ type: 'text', text: `错误: 模型 ${submitSpec.id} 缺少必填项：${missingParts.join('、')}。请先根据 workflow.skill 与用户需求补齐后再调用 generation.submit。` }],
+            content: [{
+              type: 'text',
+              text: JSON.stringify({
+                ok: false,
+                code: 'FORM_VALIDATION_FAILED',
+                workflowId: submitSpec.id,
+                errors: validation.errors,
+                requiredFieldIds: validation.form.requiredFieldIds,
+                hint: '请先调用 workflow.form 获取结构化输入表单，按 fields 补齐全部必填项与合法取值后重试 generation.submit。',
+              }, null, 2),
+            }],
             isError: true,
           };
         }
-        const boundSessionId = context?.sessionId || (args.sessionId ? String(args.sessionId) : undefined);
+
         const resolveAssetLabel = (raw: string): string => {
           const trimmed = raw.trim();
           if (!/^@?(image|video)\d+$/i.test(trimmed)) return raw;
           return sessionAssetResolver?.(boundSessionId, trimmed) ?? raw;
         };
+        const resolvedImages = validation.data.images.map(resolveAssetLabel);
+        const resolvedVideos = validation.data.videos.map(resolveAssetLabel);
         console.log(
           `[generation.submit] workflowId=${requestedWorkflowId}${routed ? ` -> ${workflowId}` : ''} ` +
-            `intent=${intent} images=${hasImages ? args.images.length : 0} videos=${hasVideos ? args.videos.length : 0} ` +
-            `prompt=${promptText.slice(0, 300)}`,
+            `intent=${intent} images=${resolvedImages.length} videos=${resolvedVideos.length} ` +
+            `prompt=${validation.data.prompt.slice(0, 300)}`,
         );
         const route: WorkflowRoute = {
           requestedWorkflowId,
           finalWorkflowId: workflowId,
           providerId: 'default',
           intent,
-          referenceImageCount: hasImages ? args.images.length : 0,
-          referenceVideoCount: hasVideos ? args.videos.length : 0,
+          referenceImageCount: resolvedImages.length,
+          referenceVideoCount: resolvedVideos.length,
           forced: routed,
           reason: routedReason,
         };
         const task = taskQueue.submit({
           workflowId,
           providerId: 'default',
-          prompt: promptText,
-          images: Array.isArray(args.images) ? args.images.map(v => resolveAssetLabel(String(v))) : undefined,
-          videos: Array.isArray(args.videos) ? args.videos.map(v => resolveAssetLabel(String(v))) : undefined,
-          params: args.params && typeof args.params === 'object' ? args.params : undefined,
-          inputValues: args.inputs && typeof args.inputs === 'object' ? args.inputs : undefined,
+          prompt: validation.data.prompt,
+          images: resolvedImages.length > 0 ? resolvedImages : undefined,
+          videos: resolvedVideos.length > 0 ? resolvedVideos : undefined,
+          params: Object.keys(validation.data.params).length > 0 ? validation.data.params : undefined,
+          inputValues: Object.keys(validation.data.inputValues).length > 0 ? validation.data.inputValues : undefined,
           sessionId: boundSessionId,
         });
         console.log(`[generation.submit] 已入队 taskId=${task.id} status=${task.status}`);
@@ -501,6 +556,7 @@ export function createMcpServer(options: McpServerOptions): McpServerInstance {
           content: [{
             type: 'text',
             text: JSON.stringify({
+              ok: true,
               taskId: task.id,
               status: task.status,
               workflowId: task.workflowId,
@@ -770,6 +826,16 @@ export function createMcpServer(options: McpServerOptions): McpServerInstance {
         return { jsonrpc: '2.0', id, error: { code: -32602, message: 'Invalid params: missing tool name' } };
       }
       const callRes = await handleToolCall(toolName, toolArgs, context);
+      if (callRes.isError && toolName !== 'generation.submit') {
+        options.errorLog?.record({
+          source: 'mcp_tool',
+          code: 'MCP_TOOL_ERROR',
+          workflowId: typeof toolArgs?.workflowId === 'string' ? toolArgs.workflowId : undefined,
+          sessionId: context?.sessionId,
+          message: `${toolName}: ${callRes.content?.[0]?.text ?? '工具调用失败'}`,
+          details: { toolName, args: toolArgs },
+        });
+      }
       return { jsonrpc: '2.0', id, result: callRes };
     }
 

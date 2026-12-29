@@ -10,6 +10,7 @@ import { readSettings } from '../settings.js';
 import { readPromptStore } from '../prompts.js';
 import { readSessions } from '../sessions.js';
 import { buildGenerationMetadata } from '../image-metadata.js';
+import type { ErrorLogStore } from '../error-log.js';
 import {
   cancelGatewayTask,
   createGatewayTask,
@@ -81,6 +82,7 @@ export interface TaskQueueOptions {
   drafts?: DraftStore;
   /** 聊天素材落地目录（/api/chat 上传的参考图/视频），用于解析 Agent 传入的素材文件名 */
   mediaDir?: string;
+  errorLog?: ErrorLogStore;
   autoStart?: boolean;
   executor?: TaskExecutor;
 }
@@ -139,6 +141,7 @@ export class TaskQueue extends EventEmitter {
   private sessionsFile?: string;
   private drafts?: DraftStore;
   private mediaDir?: string;
+  private errorLog?: ErrorLogStore;
   private tasks: Map<string, TaskItem> = new Map();
   private isProcessing = false;
   private customExecutor?: TaskExecutor;
@@ -154,6 +157,7 @@ export class TaskQueue extends EventEmitter {
     this.sessionsFile = options.sessionsFile;
     this.drafts = options.drafts;
     this.mediaDir = options.mediaDir;
+    this.errorLog = options.errorLog;
     this.customExecutor = options.executor;
 
     this.loadFromDisk();
@@ -435,6 +439,20 @@ export class TaskQueue extends EventEmitter {
       }
       console.error(`[task:${nextTask.id}] 任务执行失败 workflowId=${nextTask.workflowId} type=${nextTask.type}`);
       console.error(`[task:${nextTask.id}] 错误:`, err);
+      this.errorLog?.record({
+        source: 'task_queue',
+        code: 'GATEWAY_TASK_FAILED',
+        workflowId: nextTask.workflowId,
+        taskId: nextTask.id,
+        gatewayTaskId: this.currentGatewayTaskId,
+        sessionId: nextTask.sessionId,
+        message: err?.message || String(err),
+        details: {
+          params: nextTask.generationParams ?? nextTask.params,
+          imageCount: nextTask.images?.length ?? 0,
+          videoCount: nextTask.videos?.length ?? 0,
+        },
+      });
       this.updateTask(nextTask.id, t => {
         t.status = 'failed';
         t.error = err?.message || String(err);
@@ -681,11 +699,14 @@ export class TaskQueue extends EventEmitter {
         : Math.floor(Math.random() * 2_147_483_647);
     }
 
-    // 类型规整 + 丢弃空值
+    // 类型规整 + 丢弃空值（保留必填文本输入如 negative，避免网关报缺少取值）
+    const requiredTextIds = new Set(
+      spec.inputs.filter(i => i.kind === 'text' && !i.hidden && i.required).map(i => i.id),
+    );
     const cleaned: Record<string, unknown> = {};
     for (const [key, value] of Object.entries(inputs)) {
       if (value === undefined || value === null) continue;
-      if (typeof value === 'string' && value.trim() === '' && key !== 'prompt') continue;
+      if (typeof value === 'string' && value.trim() === '' && key !== 'prompt' && !requiredTextIds.has(key)) continue;
       const p = paramByName.get(key);
       if (!p) {
         cleaned[key] = value;
@@ -702,6 +723,9 @@ export class TaskQueue extends EventEmitter {
       } else {
         cleaned[key] = String(value);
       }
+    }
+    for (const reqId of requiredTextIds) {
+      if (!(reqId in cleaned)) cleaned[reqId] = '';
     }
 
     console.log(`[task:${task.id}] 提交网关 model=${spec.id} inputs=${JSON.stringify(cleaned).slice(0, 600)} files=${Object.keys(files).join(',') || '-'} loras=${loraOverrides?.length ?? 0}`);

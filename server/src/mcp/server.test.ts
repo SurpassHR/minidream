@@ -57,6 +57,20 @@ beforeAll(async () => {
             ],
             output_modalities: ['video'],
           },
+          {
+            id: 'moss-t2i',
+            kind: 'image',
+            label: 'Moss T2I',
+            exposed: true,
+            inputs: [
+              { name: 'prompt', role: 'prompt', type: 'string', required: true },
+              { name: 'negative', role: 'negative', type: 'string', required: true, title: '反向提示词' },
+              { name: 'width', role: 'width', type: 'integer', required: true },
+              { name: 'height', role: 'height', type: 'integer', required: true },
+              { name: 'seed', role: 'seed', type: 'integer', required: true },
+            ],
+            output_modalities: ['image'],
+          },
         ],
       }));
       return;
@@ -92,7 +106,7 @@ describe('Director MCP Server', () => {
     const res = (await mcp.handleRpcMessage({ jsonrpc: '2.0', id: 1, method: 'tools/list' })) as JsonRpcResponse;
     const names = ((res.result as { tools: Array<{ name: string }> }).tools).map(t => t.name);
     expect(names).toEqual(expect.arrayContaining([
-      'workflow.list', 'workflow.skill', 'generation.submit', 'generation.status', 'generation.cancel',
+      'workflow.list', 'workflow.form', 'workflow.skill', 'generation.submit', 'generation.status', 'generation.cancel',
       'canvas.list', 'canvas.run_node', 'gateway.status', 'gateway.models.refresh',
     ]));
     expect(names.some(n => n.startsWith('provider.') || n.startsWith('model.'))).toBe(false);
@@ -102,7 +116,8 @@ describe('Director MCP Server', () => {
     const { text, isError } = await call('workflow.list');
     expect(isError).toBe(false);
     const parsed = JSON.parse(text);
-    expect(parsed.map((m: any) => m.id)).toEqual(['krea2-t2i', 'mmh3-fl2v']);
+    expect(parsed.map((m: any) => m.id)).toEqual(['krea2-t2i', 'mmh3-fl2v', 'moss-t2i']);
+    expect(parsed[2].requiredInputs).toContain('negative');
     expect(parsed[0].params.map((p: any) => p.id)).toEqual(['width', 'seed', 'steps']);
     expect(parsed[1].inputs.find((i: any) => i.id === 'image0')?.required).toBe(true);
   });
@@ -139,17 +154,40 @@ describe('Director MCP Server', () => {
       prompt: 'a cat',
     });
     expect(missingParams.isError).toBe(true);
-    expect(missingParams.text).toContain('缺少必填项');
-    expect(missingParams.text).toContain('width');
-    expect(missingParams.text).toContain('seed');
+    const missingParsed = JSON.parse(missingParams.text);
+    expect(missingParsed.code).toBe('FORM_VALIDATION_FAILED');
+    expect(missingParsed.errors.map((e: any) => e.fieldId)).toEqual(expect.arrayContaining(['width', 'seed']));
 
     const missingImages = await call('generation.submit', {
       workflowId: 'mmh3-fl2v',
       prompt: 'a cat running',
     });
     expect(missingImages.isError).toBe(true);
-    expect(missingImages.text).toContain('缺少必填项');
-    expect(missingImages.text).toContain('参考图');
+    const missingImgParsed = JSON.parse(missingImages.text);
+    expect(missingImgParsed.code).toBe('FORM_VALIDATION_FAILED');
+    expect(missingImgParsed.errors.map((e: any) => e.fieldId)).toContain('image0');
+
+    const mossForm = await call('workflow.form', { workflowId: 'moss-t2i' });
+    expect(mossForm.isError).toBe(false);
+    const formJson = JSON.parse(mossForm.text);
+    expect(formJson.requiredFieldIds).toEqual(expect.arrayContaining(['prompt', 'negative', 'width', 'height', 'seed']));
+    expect(formJson.submissionTemplate.formValues).toHaveProperty('negative', '');
+
+    const missingNegative = await call('generation.submit', {
+      workflowId: 'moss-t2i',
+      formValues: { prompt: 'a cat', width: 1024, height: 1024, seed: 42 },
+    });
+    expect(missingNegative.isError).toBe(true);
+    const negParsed = JSON.parse(missingNegative.text);
+    expect(negParsed.code).toBe('FORM_VALIDATION_FAILED');
+    expect(negParsed.errors.map((e: any) => e.fieldId)).toContain('negative');
+
+    const withFormValues = await call('generation.submit', {
+      workflowId: 'moss-t2i',
+      formValues: { prompt: 'a cat', negative: 'blurry, low quality', width: 1024, height: 1024, seed: 42 },
+    });
+    expect(withFormValues.isError).toBe(false);
+    expect(JSON.parse(withFormValues.text).ok).toBe(true);
   });
 
   it('generation.cancel 取消排队任务', async () => {

@@ -77,11 +77,14 @@ import {
 } from './workflow-skill.js';
 import {
   renderResponseBlocks,
+  structuredGenerationResponseProtocol,
   type PluginResponseContext,
   type PluginResponseProtocol,
   type RenderedResponseBlock,
   type ResponseTiming,
 } from './workflow-response.js';
+import { formatFormSummary, normalizeFormSubmission } from './workflow-form.js';
+import { ErrorLogStore, type ErrorLogSource } from './error-log.js';
 import { DEFAULT_AGENT_SYSTEM_PROMPT, resolveAgentSystemPrompt } from './agent/system-prompt.js';
 import { listAgentModels, runAgentStream, buildAgentInput, generateConversationTitle, toolCallFingerprint, runCanvasPromptOptimizer, type AgentStreamEvent } from './agent/bridge.js';
 import {
@@ -148,6 +151,7 @@ export const draftStore = new DraftStore({
   indexFile: DRAFTS_INDEX_FILE,
   outputDir: initialSettings.storage.outputDir,
 });
+export const errorLogStore = new ErrorLogStore(path.join(DATA_ROOT, 'error-logs.jsonl'));
 export const canvasStore = new CanvasStore(path.join(DATA_ROOT, 'canvases'));
 export const taskQueue = new TaskQueue({
   dataFile: TASKS_FILE,
@@ -156,6 +160,7 @@ export const taskQueue = new TaskQueue({
   sessionsFile: SESSIONS_FILE,
   drafts: draftStore,
   mediaDir: CHAT_MEDIA_DIR,
+  errorLog: errorLogStore,
 });
 
 export const activityRegistry = new ActivityRegistry(taskQueue);
@@ -595,6 +600,7 @@ export const mcpServer: McpServerInstance = createDirectorMCPServer(
         return { count: models.length, models: models.map(m => ({ id: m.id, name: m.name, kind: m.kind })) };
       },
     },
+    errorLog: errorLogStore,
   },
 );
 
@@ -1754,7 +1760,14 @@ app.post('/api/canvases/:id/export', async (req, res) => {
       canvas: updatedCanvas ?? doc,
     });
   } catch (error) {
-    res.status(500).json({ error: (error as Error).message });
+    const errMsg = (error as Error).message;
+    errorLogStore.record({
+      source: 'video_export',
+      code: 'VIDEO_EXPORT_FAILED',
+      message: errMsg,
+      details: { canvasId: req.params.id, clipNodeIds },
+    });
+    res.status(500).json({ error: errMsg });
   } finally {
     try {
       rmSync(tempDir, { recursive: true, force: true });
@@ -2058,6 +2071,26 @@ app.post('/api/assets/video', async (req, res) => {
   }
 });
 
+app.get('/api/logs/errors', (req, res) => {
+  const limitRaw = Number(req.query.limit ?? 50);
+  const limit = Number.isFinite(limitRaw) ? limitRaw : 50;
+  const source = typeof req.query.source === 'string' && req.query.source.trim()
+    ? (req.query.source.trim() as ErrorLogSource)
+    : undefined;
+  const workflowId = typeof req.query.workflowId === 'string' && req.query.workflowId.trim()
+    ? req.query.workflowId.trim()
+    : undefined;
+  const taskId = typeof req.query.taskId === 'string' && req.query.taskId.trim()
+    ? req.query.taskId.trim()
+    : undefined;
+  res.json({ errors: errorLogStore.list({ limit, source, workflowId, taskId }) });
+});
+
+app.delete('/api/logs/errors', (_req, res) => {
+  errorLogStore.clear();
+  res.json({ ok: true });
+});
+
 app.post('/api/chat', async (req, res) => {
   const message = typeof req.body?.message === 'string' ? req.body.message : '';
   if (!message.trim()) {
@@ -2075,9 +2108,15 @@ app.post('/api/chat', async (req, res) => {
       const vidCount = Array.isArray(req.body?.videos) ? req.body.videos.length : 0;
       const missingMedia = validateWorkflowMediaRequirements(targetSpec, imgCount, vidCount);
       if (missingMedia.length > 0) {
-        res.status(400).json({
-          error: `模型「${targetSpec.name}」缺少必填媒体输入：${missingMedia.join('；')}`,
+        const messageText = `模型「${targetSpec.name}」缺少必填媒体输入：${missingMedia.join('；')}`;
+        errorLogStore.record({
+          source: 'chat_preflight',
+          code: 'MISSING_REQUIRED_MEDIA',
+          workflowId: targetSpec.id,
+          message: messageText,
+          details: { imgCount, vidCount, missingMedia },
         });
+        res.status(400).json({ error: messageText });
         return;
       }
     }
@@ -2247,43 +2286,65 @@ app.post('/api/chat', async (req, res) => {
       task?: TaskItem,
       status?: string,
     ): PluginResponseContext => {
-      const rawParams = args.params && typeof args.params === 'object' ? args.params as Record<string, unknown> : {};
+      const normalized = normalizeFormSubmission(spec, {
+        formValues: args.formValues && typeof args.formValues === 'object' ? args.formValues as Record<string, unknown> : undefined,
+        files: args.files && typeof args.files === 'object' ? args.files as Record<string, unknown> : undefined,
+        prompt: typeof args.prompt === 'string' ? args.prompt : undefined,
+        params: args.params && typeof args.params === 'object' ? args.params as Record<string, unknown> : undefined,
+        inputs: args.inputs && typeof args.inputs === 'object' ? args.inputs as Record<string, unknown> : undefined,
+        images: Array.isArray(args.images) ? args.images : undefined,
+        videos: Array.isArray(args.videos) ? args.videos : undefined,
+      });
       const manifestDefaults = Object.fromEntries(
         spec.params.filter(item => !item.hidden && item.llm !== false).map(item => [item.id, item.default]),
       );
       const effectiveParams = task?.generationParams && typeof task.generationParams === 'object'
-        ? { ...manifestDefaults, ...rawParams, ...task.generationParams }
-        : { ...manifestDefaults, ...rawParams };
+        ? { ...manifestDefaults, ...normalized.formValues, ...task.generationParams }
+        : { ...manifestDefaults, ...normalized.formValues };
       const input: Record<string, unknown> = {};
-      const primary = spec.inputs.find(item => !item.hidden && item.kind === 'text' && item.primary)
-        ?? spec.inputs.find(item => !item.hidden && item.kind === 'text');
-      if (primary && typeof args.prompt === 'string') input[primary.id] = args.prompt;
+      for (const item of spec.inputs) {
+        if (item.hidden || item.kind !== 'text') continue;
+        const val = effectiveParams[item.id];
+        if (val !== undefined) input[item.id] = val;
+      }
       const param: Record<string, unknown> = {};
       for (const item of spec.params) {
         if (item.hidden || item.llm === false) continue;
         const value = effectiveParams[item.id] !== undefined ? effectiveParams[item.id] : effectiveParams[item.field];
         if (value !== undefined) param[item.id] = value;
       }
-      const negative = spec.params.find(item => !item.hidden && item.llm !== false && /负面|反面|negative/i.test(`${item.label} ${item.description ?? ''}`));
+      const negativeKey = spec.inputs.find(item => !item.hidden && item.kind === 'text' && /negative/i.test(`${item.id} ${item.label}`))?.id
+        ?? spec.params.find(item => !item.hidden && item.llm !== false && /负面|反面|negative/i.test(`${item.label} ${item.description ?? ''}`))?.id;
+      const statusText = status === 'completed'
+        ? `已完成（产出 ${task?.outputs?.length ?? 0} 项${task?.outputs?.length ? `：${task.outputs.map(o => o.kind).join(', ')}` : ''}）`
+        : status === 'failed'
+          ? `失败：${task?.error || '未知错误'}`
+          : status === 'canceled'
+            ? '已取消'
+            : status === 'submitted'
+              ? '已提交至队列'
+              : status;
       return {
         plugin: { name: spec.name, description: spec.description },
         input,
         param,
         generation: {
-          prompt: args.prompt,
-          negativePrompt: negative ? param[negative.id] : undefined,
+          prompt: normalized.prompt || (typeof args.prompt === 'string' ? args.prompt : undefined),
+          negativePrompt: negativeKey ? effectiveParams[negativeKey] : undefined,
+          formSummary: formatFormSummary(spec, effectiveParams, normalized.files),
+          error: task?.error,
           workflowName: spec.name,
           intent: route?.intent,
         },
         route: {
           requestedWorkflow: route?.requestedWorkflowId,
-          finalWorkflow: route?.finalWorkflowId,
+          finalWorkflow: route?.finalWorkflowId ?? spec.id,
           reason: route?.reason,
         },
         result: {
           count: task?.outputs?.length,
           types: task?.outputs?.map(output => output.kind).join(', '),
-          status: status ?? task?.status,
+          status: statusText,
         },
         assistant: { reply: fullText },
       };
@@ -2302,12 +2363,15 @@ app.post('/api/chat', async (req, res) => {
       const selectedSpec = finalWorkflowId ? workflowSpecs.find(spec => spec.id === finalWorkflowId) : undefined;
       responsePolicy = { ...DEFAULT_PLUGIN_RESPONSE_POLICY };
       responsePolicyActive = true;
-      responseProtocol = null;
+      responseProtocol = selectedSpec ? structuredGenerationResponseProtocol() : null;
       responseSpec = selectedSpec;
       responseArgs = generation.tool.args;
       responseRoute = route;
       activityRegistry.setSessionResponsePolicy(sid, responsePolicy);
       sendEvent('agent:response_policy', { policy: responsePolicy });
+      if (responseProtocol) {
+        sendEvent('agent:response_protocol', { active: true });
+      }
       flushThinking();
       const args = filterPluginGenerationArgs(generation.tool.args, responsePolicy);
       generation.record.args = args;
@@ -2316,7 +2380,14 @@ app.post('/api/chat', async (req, res) => {
         name: generation.tool.name,
         args,
       });
-      const prompt = typeof generation.tool.args.prompt === 'string' ? generation.tool.args.prompt.trim() : '';
+      const rawFormPrompt = generation.tool.args.formValues && typeof generation.tool.args.formValues === 'object'
+        ? (generation.tool.args.formValues as Record<string, unknown>).prompt
+        : undefined;
+      const prompt = typeof generation.tool.args.prompt === 'string' && generation.tool.args.prompt.trim()
+        ? generation.tool.args.prompt.trim()
+        : typeof rawFormPrompt === 'string'
+          ? rawFormPrompt.trim()
+          : '';
       if (prompt && pluginResponseAllows(responsePolicy, 'prompt')) {
         if (!generationPrompts.includes(prompt)) generationPrompts.push(prompt);
         sendEvent('agent:prompt', { prompt });
@@ -2324,6 +2395,9 @@ app.post('/api/chat', async (req, res) => {
       if (route && pluginResponseAllows(responsePolicy, 'route') && !fullRoutes.some(item => item.taskId === route.taskId)) {
         fullRoutes.push(route);
         sendEvent('agent:route', { route });
+      }
+      if (responseProtocol && selectedSpec) {
+        emitResponseBlocks('submit', contextFor(selectedSpec, generation.tool.args, route, undefined, 'submitted'));
       }
       pendingGeneration = null;
     };

@@ -1,5 +1,5 @@
 import Button from './Button';
-import { forwardRef, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { forwardRef, useEffect, useImperativeHandle, useLayoutEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { useTranslation } from 'react-i18next';
 import { uploadImageAsset, uploadVideoAsset, type GenerateData, type WorkflowInput, type WorkflowSpec } from '../api';
@@ -22,6 +22,7 @@ function readStoredWorkflowId(): string {
 
 export interface ComposerHandle {
   focus: () => void;
+  restoreAssets: (assets: SessionAsset[], text: string) => void;
 }
 
 export interface ComposerSubmitOpts {
@@ -136,6 +137,73 @@ const Composer = forwardRef<ComposerHandle, {
   const unifiedSlotTitle = mediaSlots
     .map(slot => `${slot.label}${slotMinRequired(slot) > 0 ? ` (${t('composer.slotRequiredBadge')})` : ''}`)
     .join(' / ');
+
+  useImperativeHandle(ref, () => ({
+    focus: () => {
+      const ta = taRef.current;
+      if (!ta) return;
+      ta.focus();
+      const len = ta.value.length;
+      ta.setSelectionRange(len, len);
+    },
+    restoreAssets: (assets: SessionAsset[], text: string) => {
+      if (assets.length === 0) return;
+      const seenUploaded = new Set(uploadedAssetsRef.current.map(a => a.url));
+      const mergedUploaded = [...uploadedAssetsRef.current];
+      for (const asset of assets) {
+        if (!asset.url || seenUploaded.has(asset.url)) continue;
+        seenUploaded.add(asset.url);
+        mergedUploaded.push(asset);
+      }
+      uploadedAssetsRef.current = mergedUploaded;
+
+      if (mediaSlots.length === 0) return;
+      const toRestore = assets.filter(asset => {
+        if (!asset.url) return false;
+        const escapedName = asset.name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+        const mentionedInline = new RegExp(`@${escapedName}(?![\\w])`, 'i').test(text);
+        return !mentionedInline;
+      });
+      if (toRestore.length === 0) return;
+
+      setSlotMedia(prev => {
+        const counts: Record<string, number> = {};
+        const existingUrls = new Set<string>();
+        for (const slot of mediaSlots) {
+          const list = prev[slot.id] ?? [];
+          counts[slot.id] = list.length;
+          for (const item of list) existingUrls.add(item.url);
+        }
+        let next: Record<string, SlotMediaItem[]> | null = null;
+        for (const asset of toRestore) {
+          if (existingUrls.has(asset.url)) continue;
+          const openSameKind = mediaSlots.filter(
+            slot => slot.kind === asset.kind && (counts[slot.id] ?? 0) < slotMaxCap(slot),
+          );
+          if (openSameKind.length === 0) continue;
+          const target =
+            openSameKind.find(slot => (counts[slot.id] ?? 0) < slotMinRequired(slot)) ??
+            openSameKind[0]!;
+          const item: SlotMediaItem = {
+            id: `${target.id}-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+            kind: asset.kind,
+            name: asset.name,
+            filename: asset.filename ?? asset.name,
+            url: asset.url,
+            dataUrl: asset.url.startsWith('data:') ? asset.url : '',
+            slotId: target.id,
+            slotLabel: target.label,
+          };
+          if (!next) next = { ...prev };
+          const isList = target.type === 'file_list';
+          next[target.id] = isList ? [...(next[target.id] ?? []), item] : [item];
+          counts[target.id] = (counts[target.id] ?? 0) + 1;
+          existingUrls.add(asset.url);
+        }
+        return next ?? prev;
+      });
+    },
+  }));
 
   useEffect(() => {
     uploadedAssetsRef.current = [];
@@ -402,10 +470,17 @@ const Composer = forwardRef<ComposerHandle, {
     const usedNames = new Set<string>();
     for (const slot of mediaSlots) {
       for (const item of slotMedia[slot.id] ?? []) {
+        const dataUrl = item.dataUrl || await fetchAssetDataUrl({
+          kind: item.kind,
+          url: item.url,
+          name: item.name,
+          filename: item.filename,
+        });
+        if (!dataUrl) continue;
         usedNames.add(item.name);
         const payload = {
           name: item.name,
-          dataUrl: item.dataUrl,
+          dataUrl,
           slotId: item.slotId,
           slotLabel: item.slotLabel,
         };

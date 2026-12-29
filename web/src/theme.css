@@ -1482,14 +1482,18 @@
   border-color: var(--border);
   border-radius: 8px;
   color: var(--text-primary);
-  background: var(--surface-2);
+  background-color: var(--surface-2);
   font-size: 12.5px;
   transition: border-color 0.15s, background-color 0.15s;
+}
+.settings-select {
+  line-height: 34px;
+  cursor: pointer;
 }
 .settings-input:focus,
 .settings-select:focus {
   border-color: color-mix(in srgb, var(--brand) 65%, var(--border));
-  background: var(--bg-card);
+  background-color: var(--bg-card);
 }
 .settings-select option {
   background: var(--bg-card);
@@ -4684,9 +4688,11 @@
   padding: 0 10px;
   border: 1px solid var(--border);
   border-radius: 8px;
-  background: var(--surface-2);
+  background-color: var(--surface-2);
   color: var(--text-primary);
   font-size: 12px;
+  line-height: 28px;
+  cursor: pointer;
 }
 
 /* ---------- WorkflowStageBar ---------- */
