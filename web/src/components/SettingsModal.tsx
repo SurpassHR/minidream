@@ -32,6 +32,7 @@ import {
   type WorkflowSpec,
 } from '../api';
 import WorkflowMappingModal from './WorkflowMappingModal';
+import SkillsSettingsPanel from './SkillsSettingsPanel';
 
 interface Category {
   id: string;
@@ -63,6 +64,15 @@ const CATEGORIES: Category[] = [
     ),
   },
   {
+    id: 'skills',
+    icon: (
+      <svg width="18" height="18" viewBox="0 0 18 18" fill="none">
+        <path d="M3.5 3.5h8.2a2 2 0 0 1 2 2v9h-8.2a2 2 0 0 1-2-2v-9Z" stroke="currentColor" strokeWidth="1.3" strokeLinejoin="round" />
+        <path d="M6.2 6.8h4.8M6.2 9.5h4.8M6.2 12.2h3" stroke="currentColor" strokeWidth="1.25" strokeLinecap="round" />
+      </svg>
+    ),
+  },
+  {
     id: 'storage',
     icon: (
       <svg width="18" height="18" viewBox="0 0 18 18" fill="none">
@@ -83,6 +93,7 @@ const PLUGIN_KIND_LABEL: Record<string, string> = {
 const CATEGORY_KEY: Record<string, string> = {
   comfyui: 'settings.catComfyui',
   agent: 'settings.catAgent',
+  skills: 'settings.catSkills',
   storage: 'settings.catStorage',
 };
 const ROLE_KEY: Record<string, string> = {
@@ -1093,6 +1104,8 @@ export default function SettingsModal({
                 {agentTip && <div className="settings-tip">{agentTip}</div>}
               </section>
             )}
+
+            {active === 'skills' && <SkillsSettingsPanel />}
 
             {active === 'storage' && (
               <section className="settings-section">

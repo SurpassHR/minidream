@@ -1449,6 +1449,61 @@ export function openCanvasEvents(
   return () => es.close();
 }
 
+/* ---------------- 全局 Skill 管理 API ---------------- */
+
+export interface GlobalSkillSummary {
+  id: string;
+  name: string;
+  description: string;
+  builtin: boolean;
+  references: string[];
+  updatedAt: number;
+}
+
+export interface GlobalSkillDetail extends GlobalSkillSummary {
+  content: string;
+  referenceFiles: Array<{ name: string; content: string }>;
+}
+
+export async function fetchGlobalSkills(): Promise<{ skills: GlobalSkillSummary[] }> {
+  return http('/api/skills');
+}
+
+export async function fetchGlobalSkill(id: string): Promise<{ skill: GlobalSkillDetail }> {
+  return http(`/api/skills/${encodeURIComponent(id)}`);
+}
+
+export async function createGlobalSkill(payload: {
+  id: string;
+  name?: string;
+  description?: string;
+  content?: string;
+}): Promise<{ ok: boolean; skill: GlobalSkillDetail }> {
+  return http('/api/skills', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+}
+
+export async function saveGlobalSkill(
+  id: string,
+  content: string,
+  refFile?: string,
+): Promise<{ ok: boolean; skill: GlobalSkillDetail }> {
+  return http(`/api/skills/${encodeURIComponent(id)}`, {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ content, refFile }),
+  });
+}
+
+export async function deleteGlobalSkill(id: string): Promise<{ ok: boolean }> {
+  return http(`/api/skills/${encodeURIComponent(id)}`, {
+    method: 'DELETE',
+  });
+}
+
 export interface CanvasPromptOptimizePayload {
   providerId?: string;
   workflowId?: string;

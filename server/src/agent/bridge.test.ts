@@ -548,7 +548,7 @@ description: 测试
     expect(spawnArgs).toContain('--no-skills');
     expect(spawnArgs).toContain('--no-context-files');
     const skillIndex = spawnArgs.indexOf('--skill');
-    expect(spawnArgs[skillIndex + 1]).toMatch(/\.pi\/skills\/plugin-creator\/SKILL\.md$/);
+    expect(spawnArgs[skillIndex + 1]).toMatch(/\.pi\/skills\/provider-model-onboarding\/SKILL\.md$/);
     expect(spawnArgs).not.toContain('--session-id');
 
     // 用户 prompt 写入 stdin

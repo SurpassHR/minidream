@@ -1,6 +1,7 @@
 import { spawn, spawnSync, type ChildProcess } from 'node:child_process';
 import os from 'node:os';
 import { createInterface } from 'node:readline';
+import { listDirectorSkillPaths } from '../global-skills.js';
 import path from 'node:path';
 import fs from 'node:fs';
 import { fileURLToPath } from 'node:url';
@@ -84,16 +85,14 @@ const MOODY_H3_SKILL_PATH = path.resolve(
 );
 const PLUGIN_SKILL_CREATOR_PATH = path.resolve(
   path.dirname(fileURLToPath(import.meta.url)),
-  '../../../.pi/skills/plugin-creator/SKILL.md',
+  '../../../.pi/skills/provider-model-onboarding/SKILL.md',
 );
 
 function appendSkillIsolationArgs(args: string[], includeProjectSkill: boolean): void {
   args.push('--no-skills');
   if (includeProjectSkill) {
-    for (const skillPath of [PROJECT_SKILL_PATH, SHORT_VIDEO_SCRIPT_SKILL_PATH, MOODY_H3_SKILL_PATH]) {
-      if (fs.existsSync(skillPath)) {
-        args.push('--skill', skillPath);
-      }
+    for (const skillPath of listDirectorSkillPaths()) {
+      args.push('--skill', skillPath);
     }
   }
 }
@@ -341,8 +340,8 @@ function serializeSpecForSkillCreator(spec: WorkflowSpec): string {
 
 /** 抑制前言/解释，要求直接输出 SKILL.md 本体 */
 const PLUGIN_SKILL_CREATOR_SYSTEM_PROMPT = [
-  '你是工作流插件的 Skill 作者。',
-  '严格按照 plugin-creator skill 的规则为输入的插件 manifest 生成 SKILL.md。',
+  '你是提供商与模型的 Skill 作者。',
+  '严格按照 provider-model-onboarding skill 的规则为输入的模型 manifest 生成 SKILL.md。',
   '直接输出 SKILL.md 的完整内容本身：第一行必须是 ---（frontmatter 起始），',
   '不要任何前言、解释、分析、问候语或 Markdown 代码围栏（```）。',
   '不要输出思考过程。',
@@ -545,7 +544,7 @@ export async function runPluginSkillCreator(
         setTimeout(() => {
           if (child.exitCode === null) child.kill('SIGKILL');
         }, 3000).unref();
-        finish(new Error('plugin-creator 生成超时'));
+        finish(new Error('模型 Skill 生成超时'));
       }, timeoutMs);
 
     const rl = createInterface({ input: child.stdout!, crlfDelay: Infinity });
@@ -602,10 +601,10 @@ export async function runPluginSkillCreator(
     const content = await runOnce();
     if (content && looksLikeSkillMd(content)) return sanitizePluginSkillToSpec(spec, content);
     if (attempt === 1) {
-      throw new Error('plugin-creator 未返回有效 SKILL.md 内容');
+      throw new Error('provider-model-onboarding 未返回有效 SKILL.md 内容');
     }
   }
-  throw new Error('plugin-creator 未返回有效 SKILL.md 内容');
+  throw new Error('provider-model-onboarding 未返回有效 SKILL.md 内容');
 }
 
 export interface CanvasPromptOptimizeOptions {
@@ -1039,7 +1038,7 @@ export async function runPluginCreatorSuggestions(
       setTimeout(() => {
         if (child.exitCode === null) child.kill('SIGKILL');
       }, 3000).unref();
-      finish(new Error('plugin-creator 配置建议生成超时'));
+      finish(new Error('模型映射建议生成超时'));
     }, timeoutMs);
 
     const rl = createInterface({ input: child.stdout!, crlfDelay: Infinity });

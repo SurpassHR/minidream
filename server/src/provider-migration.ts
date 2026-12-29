@@ -6,7 +6,7 @@ import { DEFAULT_PROVIDER_ID, PROVIDERS_FILE, ensureDefaultProvider } from './pr
 /** 全局 skill，不归属任何提供商，迁移时必须保留在原位。 */
 export const GLOBAL_SKILL_IDS = new Set([
   'director-copilot',
-  'plugin-creator',
+  'provider-model-onboarding',
   'short-video-script',
   'moody-h3-prompt-writing',
 ]);
@@ -103,6 +103,7 @@ export function migratePluginLayout(options: {
       if (!entry.isDirectory()) continue;
       if (entry.name === 'providers' || GLOBAL_SKILL_IDS.has(entry.name)) continue;
       const source = path.join(skillsRoot, entry.name);
+      if (fs.existsSync(path.join(source, '.global-skill'))) continue;
       const target = path.join(defaultSkillsDir, entry.name);
       if (fs.existsSync(target)) continue;
       moveDir(source, target);

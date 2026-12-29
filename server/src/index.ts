@@ -29,6 +29,7 @@ import {
 import {
   buildSpecsCached,
   getWorkflowJson,
+  introspectWorkflow,
   invalidateComfyCaches,
   workflowCatalogOptions,
   type WorkflowSpec,
@@ -50,9 +51,26 @@ import {
 import { TaskQueue } from './tasks/queue.js';
 import type { TaskItem } from './tasks/types.js';
 import { createDirectorMCPServer, type McpServerInstance, type WorkflowRoute } from './mcp/server.js';
-import { createWorkflowPluginRouter } from './workflow-plugin-api.js';
+import { createWorkflowPluginRouter, validateWorkflowManifest } from './workflow-plugin-api.js';
+import {
+  deleteImportedWorkflow,
+  deleteManifest,
+  readManifest,
+  readWorkflowJson,
+  writeManifest,
+  writeWorkflowJson,
+  type WorkflowManifestRecord,
+} from './workflow-plugin-store.js';
+import { buildWorkflowGraph } from './workflow-graph.js';
 import { migrateLegacyPluginConfig } from './workflow-plugin-migration.js';
-import { DATA_ROOT } from './paths.js';
+import { DATA_ROOT, SKILLS_ROOT } from './paths.js';
+import {
+  createGlobalSkill,
+  deleteGlobalSkill,
+  getGlobalSkill,
+  listGlobalSkills,
+  saveGlobalSkillFile,
+} from './global-skills.js';
 import {
   DEFAULT_PROVIDER_ID,
   PROVIDERS_FILE,
@@ -74,10 +92,10 @@ import {
   type ProviderRecord,
 } from './providers.js';
 import { migratePluginLayout } from './provider-migration.js';
-import { ensurePluginSkills, DEFAULT_PLUGIN_RESPONSE_POLICY, filterPluginGenerationArgs, generatePluginSkill, pluginResponseAllows, readPluginResponsePolicy, readPluginSkill, PLUGIN_SKILLS_DIR, type PluginResponsePolicy } from './workflow-skill.js';
-import { readPluginResponseProtocol, renderResponseBlocks, responseProtocolAllowsPrompt, syncPluginResponseProtocol, validatePluginResponseProtocol, type PluginResponseContext, type PluginResponseProtocol, type RenderedResponseBlock, type ResponseTiming } from './workflow-response.js';
+import { ensurePluginSkills, DEFAULT_PLUGIN_RESPONSE_POLICY, deletePluginSkill, filterPluginGenerationArgs, generatePluginSkill, pluginResponseAllows, readPluginResponsePolicy, readPluginSkill, syncPluginSkill, writeCustomSkill, PLUGIN_SKILLS_DIR, type PluginResponsePolicy } from './workflow-skill.js';
+import { deletePluginResponseProtocol, readPluginResponseProtocol, renderResponseBlocks, responseProtocolAllowsPrompt, syncPluginResponseProtocol, validatePluginResponseProtocol, type PluginResponseContext, type PluginResponseProtocol, type RenderedResponseBlock, type ResponseTiming } from './workflow-response.js';
 import { listAgentModels, runAgentStream, buildAgentInput, generateConversationTitle, toolCallFingerprint, runCanvasPromptOptimizer, runPluginSkillChat, runPluginSkillCreator, runPluginCreatorSuggestions, type AgentStreamEvent } from './agent/bridge.js';
-import { serializeAnalysisForLlm } from './plugin-creator.js';
+import { buildPluginAnalysis, serializeAnalysisForLlm } from './plugin-creator.js';
 import {
   SessionError,
   appendAssistantVersion,
@@ -536,6 +554,196 @@ export const mcpServer: McpServerInstance = createDirectorMCPServer(
         });
 
         return { taskId: task.id, status: task.status };
+      },
+    },
+    onboarding: {
+      listProviders: () => listProviders().map(p => ({
+        id: p.id,
+        name: p.name,
+        baseUrl: p.baseUrl,
+        enabled: p.enabled !== false,
+      })),
+      testProvider: async ({ providerId, baseUrl }) => {
+        const targetUrl = baseUrl?.trim()
+          ? normalizeBaseUrl(baseUrl)
+          : (providerId ? providerBaseUrl(providerId) : undefined);
+        if (!targetUrl) {
+          throw new Error(providerId ? `未找到提供商：${providerId}` : '请提供 baseUrl 或 providerId');
+        }
+        const health = await checkHealth(targetUrl);
+        return { ok: health.connected, baseUrl: targetUrl, health };
+      },
+      createProvider: async ({ name, baseUrl }) => {
+        const provider = createProvider({ name, baseUrl });
+        invalidateComfyCaches();
+        const health = await checkHealth(provider.baseUrl);
+        return { provider, health };
+      },
+      updateProvider: async ({ id, name, baseUrl, enabled }) => {
+        const provider = updateProvider(id, { name, baseUrl, enabled });
+        invalidateComfyCaches();
+        return { provider };
+      },
+      deleteProvider: async ({ id }) => {
+        removeProvider(id);
+        invalidateComfyCaches();
+        return { ok: true };
+      },
+      importModel: async ({ providerId, id, name, filePath, workflowJson }) => {
+        const pid = providerId?.trim() || DEFAULT_PROVIDER_ID;
+        if (!getProvider(pid)) throw new Error(`未找到提供商：${pid}`);
+        let raw: Record<string, any>;
+        let defaultSlug = id?.trim() || '';
+        if (filePath?.trim()) {
+          const resolvedPath = path.resolve(filePath.trim());
+          if (!existsSync(resolvedPath)) throw new Error(`工作流文件不存在：${resolvedPath}`);
+          raw = JSON.parse(readFileSync(resolvedPath, 'utf8')) as Record<string, any>;
+          if (!defaultSlug) defaultSlug = path.basename(resolvedPath, path.extname(resolvedPath));
+        } else if (typeof workflowJson === 'string') {
+          raw = JSON.parse(workflowJson) as Record<string, any>;
+        } else if (workflowJson && typeof workflowJson === 'object') {
+          raw = workflowJson;
+        } else {
+          throw new Error('请提供 filePath 或 workflowJson');
+        }
+        const slug = (defaultSlug || `model-${Date.now().toString(36)}`)
+          .toLowerCase()
+          .replace(/[^a-z0-9_-]+/g, '-')
+          .replace(/^-+|-+$/g, '')
+          .slice(0, 64);
+        if (!slug) throw new Error('无法生成有效的模型 ID');
+
+        const baseUrl = providerBaseUrl(pid);
+        const oi = baseUrl ? await getObjectInfo(baseUrl).catch(() => ({})) : {};
+        const detected = await introspectWorkflow(raw, oi);
+        const manifest: WorkflowManifestRecord = {
+          ...detected,
+          id: slug,
+          name: name?.trim() || detected.name || slug,
+          description: detected.description,
+          source: { type: 'imported', workflowFile: `${slug}.json` },
+          providerId: pid,
+          hasManifest: true,
+          editable: true,
+        };
+        const validationError = await validateWorkflowManifest(manifest, raw, oi, false);
+        if (validationError) throw new Error(validationError);
+
+        const dataRoot = providerRoot(pid);
+        const modelsDir = providerModelsDir(pid);
+        const skillsDir = providerSkillsDir(pid);
+        writeWorkflowJson(dataRoot, slug, raw);
+        writeManifest(modelsDir, manifest);
+        try {
+          syncPluginSkill(manifest, skillsDir);
+          syncPluginResponseProtocol(manifest, skillsDir);
+        } catch (error) {
+          console.error(`[model.import] 生成 ${pid}/${slug} Skill 失败:`, error);
+        }
+        invalidateComfyCaches();
+        return {
+          providerId: pid,
+          model: {
+            id: manifest.id,
+            name: manifest.name,
+            description: manifest.description,
+            inputCount: manifest.inputs.length,
+            paramCount: manifest.params.length,
+            outputCount: manifest.outputs.length,
+          },
+        };
+      },
+      analyzeModel: async ({ providerId, modelId }) => {
+        const pid = providerId?.trim() || DEFAULT_PROVIDER_ID;
+        if (!getProvider(pid)) throw new Error(`未找到提供商：${pid}`);
+        const dataRoot = providerRoot(pid);
+        const modelsDir = providerModelsDir(pid);
+        const raw = readWorkflowJson(dataRoot, modelId) ?? getWorkflowJson(modelId, pid);
+        if (!raw) throw new Error(`未找到模型工作流：${pid}/${modelId}`);
+        const baseUrl = providerBaseUrl(pid);
+        const oi = baseUrl ? await getObjectInfo(baseUrl).catch(() => ({})) : {};
+        const manifestRead = readManifest(modelsDir, modelId);
+        const spec = manifestRead.status === 'valid'
+          ? manifestRead.manifest
+          : await introspectWorkflow(raw, oi);
+        const graph = buildWorkflowGraph(raw, oi, spec);
+        const analysis = buildPluginAnalysis({ spec, graph, format: Array.isArray(raw.nodes) ? 'ui' : 'api' });
+        return {
+          providerId: pid,
+          modelId,
+          analysis,
+        };
+      },
+      configureModel: async ({ providerId, modelId, name, description, inputs, params, outputs }) => {
+        const pid = providerId?.trim() || DEFAULT_PROVIDER_ID;
+        if (!getProvider(pid)) throw new Error(`未找到提供商：${pid}`);
+        const dataRoot = providerRoot(pid);
+        const modelsDir = providerModelsDir(pid);
+        const skillsDir = providerSkillsDir(pid);
+        const raw = readWorkflowJson(dataRoot, modelId) ?? getWorkflowJson(modelId, pid);
+        if (!raw) throw new Error(`未找到模型工作流：${pid}/${modelId}`);
+        const baseUrl = providerBaseUrl(pid);
+        const oi = baseUrl ? await getObjectInfo(baseUrl).catch(() => ({})) : {};
+        const existingRead = readManifest(modelsDir, modelId);
+        const baseSpec = existingRead.status === 'valid'
+          ? existingRead.manifest
+          : await introspectWorkflow(raw, oi);
+        const manifest: WorkflowManifestRecord = {
+          ...baseSpec,
+          id: modelId,
+          name: name?.trim() || baseSpec.name || modelId,
+          description: description !== undefined ? description : baseSpec.description,
+          inputs: inputs ?? baseSpec.inputs,
+          params: params ?? baseSpec.params,
+          outputs: outputs ?? baseSpec.outputs,
+          source: existingRead.status === 'valid'
+            ? existingRead.manifest.source
+            : { type: 'imported', workflowFile: `${modelId}.json` },
+          providerId: pid,
+          hasManifest: true,
+          editable: true,
+        };
+        const validationError = await validateWorkflowManifest(manifest, raw, oi, false);
+        if (validationError) throw new Error(validationError);
+        writeManifest(modelsDir, manifest);
+        try {
+          syncPluginSkill(manifest, skillsDir);
+          syncPluginResponseProtocol(manifest, skillsDir);
+        } catch (error) {
+          console.error(`[model.configure] 同步 ${pid}/${modelId} Skill 失败:`, error);
+        }
+        invalidateComfyCaches();
+        return {
+          providerId: pid,
+          model: {
+            id: manifest.id,
+            name: manifest.name,
+            description: manifest.description,
+            inputs: manifest.inputs,
+            params: manifest.params,
+            outputs: manifest.outputs,
+          },
+        };
+      },
+      updateModelSkill: async ({ providerId, modelId, content }) => {
+        const pid = providerId?.trim() || DEFAULT_PROVIDER_ID;
+        if (!getProvider(pid)) throw new Error(`未找到提供商：${pid}`);
+        const skillsDir = providerSkillsDir(pid);
+        writeCustomSkill(modelId, content, skillsDir);
+        return { ok: true, providerId: pid, modelId };
+      },
+      deleteModel: async ({ providerId, modelId }) => {
+        const pid = providerId?.trim() || DEFAULT_PROVIDER_ID;
+        if (!getProvider(pid)) throw new Error(`未找到提供商：${pid}`);
+        const dataRoot = providerRoot(pid);
+        const modelsDir = providerModelsDir(pid);
+        const skillsDir = providerSkillsDir(pid);
+        deleteManifest(modelsDir, modelId);
+        deleteImportedWorkflow(dataRoot, modelId);
+        deletePluginSkill(modelId, skillsDir);
+        deletePluginResponseProtocol(modelId, skillsDir);
+        invalidateComfyCaches();
+        return { ok: true };
       },
     },
   },
@@ -1362,6 +1570,78 @@ app.get('/api/tasks/:id/events', (req, res) => {
   });
 });
 
+
+/* ---------------- 全局 Skill 管理 API (/api/skills) ---------------- */
+
+app.get('/api/skills', (_req, res) => {
+  res.json({ skills: listGlobalSkills(SKILLS_ROOT) });
+});
+
+app.get('/api/skills/:id', (req, res) => {
+  try {
+    const skill = getGlobalSkill(req.params.id, SKILLS_ROOT);
+    if (!skill) {
+      res.status(404).json({ error: 'Skill not found' });
+      return;
+    }
+    res.json({ skill });
+  } catch (error) {
+    res.status(400).json({ error: (error as Error).message });
+  }
+});
+
+app.post('/api/skills', (req, res) => {
+  const body = (req.body ?? {}) as Record<string, unknown>;
+  const id = typeof body.id === 'string' ? body.id : '';
+  if (!id.trim()) {
+    res.status(400).json({ error: 'Skill id is required' });
+    return;
+  }
+  try {
+    const skill = createGlobalSkill(
+      {
+        id,
+        name: typeof body.name === 'string' ? body.name : undefined,
+        description: typeof body.description === 'string' ? body.description : undefined,
+        content: typeof body.content === 'string' ? body.content : undefined,
+      },
+      SKILLS_ROOT,
+    );
+    res.json({ ok: true, skill });
+  } catch (error) {
+    res.status(400).json({ error: (error as Error).message });
+  }
+});
+
+app.put('/api/skills/:id', (req, res) => {
+  const body = (req.body ?? {}) as Record<string, unknown>;
+  const content = typeof body.content === 'string' ? body.content : null;
+  if (content === null) {
+    res.status(400).json({ error: 'content is required' });
+    return;
+  }
+  const refFile = typeof body.refFile === 'string' && body.refFile.trim() ? body.refFile.trim() : undefined;
+  try {
+    const skill = saveGlobalSkillFile(req.params.id, content, refFile, SKILLS_ROOT);
+    res.json({ ok: true, skill });
+  } catch (error) {
+    const message = (error as Error).message;
+    res.status(message.includes('不存在') ? 404 : 400).json({ error: message });
+  }
+});
+
+app.delete('/api/skills/:id', (req, res) => {
+  try {
+    const removed = deleteGlobalSkill(req.params.id, SKILLS_ROOT);
+    if (!removed) {
+      res.status(404).json({ error: 'Skill not found' });
+      return;
+    }
+    res.json({ ok: true });
+  } catch (error) {
+    res.status(400).json({ error: (error as Error).message });
+  }
+});
 
 /* ---------------- 画布持久化与真实生成 API (/api/canvases, /api/canvas/generate) ---------------- */
 

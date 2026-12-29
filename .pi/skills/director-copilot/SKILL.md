@@ -69,14 +69,20 @@ description: 导演工作台项目 Skill：解析创作意图、选择工作流�
    - **严禁将尚未生成内容的 `generator` 节点直接连接到另一个 `generator` 节点**；下游只能连接上游真实产出的 `image`/`video` 节点。
    - 跨模型切换时（如文生图 → 放大 → MiniMax H3 R2V），后端 `TaskQueue` 会按 ComfyUI 提供商维度自动释放显存；同模型连续运行保持热加载。
 
+## 提供商与模型接入
+
+当用户要求添加/测试/修改 ComfyUI 提供商、导入工作流 JSON 并映射为模型、或编写/修订模型 `SKILL.md` 时，遵循 `provider-model-onboarding` Skill 的规范操作，先测试连通性、先展示映射分析并等待用户确认后再落盘或删除。
+
 ## MCP 工具
 
-- `workflow.list`：查看可用工作流插件的紧凑摘要。
-- `workflow.skill`：获取选定插件的详细 Skill；必须读取后再提交生成任务。
+- `workflow.list`：查看可用工作流模型的紧凑摘要。
+- `workflow.skill`：获取选定模型的详细 Skill；必须读取后再提交生成任务。
 - `generation.submit`：提交单次对话图像、放大或视频任务。
 - `generation.cancel`：用户明确要求停止时取消任务。
 - `canvas.list` / `canvas.get`：列出画布或读取指定画布的精简结构（节点、提示词、状态、连线）。
 - `canvas.add_nodes` / `canvas.update_nodes` / `canvas.delete_nodes`：在画布上增删改 `text`（剧本/笔记）与 `generator`（文生图/场景/视频）节点；支持 `stage: "script" | "asset" | "scene" | "video"` 自动分列排布。
 - `canvas.connect` / `canvas.disconnect`：将**真实已生成的 `image`/`video` 节点**连接到下游 `generator` 参考槽位（或断开连线）。
 - `canvas.run_node`：触发指定 `generator` 节点执行，完成后自动在画布产出真实 `image`/`video` 结果节点并推送实时 SSE 更新。
+- `provider.list` / `provider.test` / `provider.create` / `provider.update` / `provider.delete`：管理与测试 ComfyUI 提供商服务器。
+- `model.import` / `model.analyze` / `model.configure` / `model.update_skill` / `model.delete`：导入工作流、分析候选结构、确认保存模型映射、更新模型 `SKILL.md` 与删除模型。
 - 状态和产物会由工作台事件流推送，不要反复轮询，除非工具列表明确提供状态查询且确有必要。

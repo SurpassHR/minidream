@@ -9,6 +9,33 @@ import { summarizeCanvasForLlm, type AddCanvasNodeInput, type ConnectCanvasInput
 import type { CanvasDocument, CanvasSummary } from '../canvas-store.js';
 import type { JsonRpcRequest, JsonRpcResponse, McpCallToolResult, McpToolDescriptor } from './types.js';
 
+export interface OnboardingMcpBridge {
+  listProviders(): Array<{ id: string; name: string; baseUrl: string; enabled: boolean }>;
+  testProvider(args: { providerId?: string; baseUrl?: string }): Promise<{ ok: boolean; baseUrl: string; health: unknown }>;
+  createProvider(args: { name?: string; baseUrl: string }): Promise<{ provider: unknown; health: unknown }>;
+  updateProvider(args: { id: string; name?: string; baseUrl?: string; enabled?: boolean }): Promise<{ provider: unknown }>;
+  deleteProvider(args: { id: string }): Promise<{ ok: boolean }>;
+  importModel(args: {
+    providerId?: string;
+    id?: string;
+    name?: string;
+    filePath?: string;
+    workflowJson?: Record<string, any> | string;
+  }): Promise<{ providerId: string; model: unknown }>;
+  analyzeModel(args: { providerId?: string; modelId: string }): Promise<unknown>;
+  configureModel(args: {
+    providerId?: string;
+    modelId: string;
+    name?: string;
+    description?: string;
+    inputs?: any[];
+    params?: any[];
+    outputs?: any[];
+  }): Promise<{ providerId: string; model: unknown }>;
+  updateModelSkill(args: { providerId?: string; modelId: string; content: string }): Promise<{ ok: boolean; providerId: string; modelId: string }>;
+  deleteModel(args: { providerId?: string; modelId: string }): Promise<{ ok: boolean }>;
+}
+
 export interface CanvasMcpBridge {
   list(): CanvasSummary[];
   get(id: string): CanvasDocument | null;
@@ -60,6 +87,8 @@ export interface McpServerOptions {
   sessionAssetResolver?: (sessionId: string | undefined, label: string) => string | undefined;
   /** 画布编排桥接：配置后暴露 canvas.* MCP 工具 */
   canvas?: CanvasMcpBridge;
+  /** 提供商与模型接入桥接：配置后暴露 provider.* 与 model.* MCP 工具 */
+  onboarding?: OnboardingMcpBridge;
 }
 
 export interface McpServerInstance {
@@ -267,6 +296,127 @@ const MCP_TOOLS: McpToolDescriptor[] = [
         nodeId: { type: 'string', description: '要执行的 generator 节点 ID' },
       },
       required: ['nodeId'],
+    },
+  },
+  {
+    name: 'provider.list',
+    description: '列出已配置的 ComfyUI 提供商（id、名称、baseUrl、启用状态）',
+    inputSchema: { type: 'object', properties: {} },
+  },
+  {
+    name: 'provider.test',
+    description: '测试某个 ComfyUI 提供商地址或已有提供商 ID 的连通性与版本信息',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        providerId: { type: 'string', description: '已有提供商 ID（与 baseUrl 二选一）' },
+        baseUrl: { type: 'string', description: '要测试的 ComfyUI 服务地址，如 http://127.0.0.1:8188' },
+      },
+    },
+  },
+  {
+    name: 'provider.create',
+    description: '新增 ComfyUI 提供商（建议先调用 provider.test 确认连通）',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        name: { type: 'string', description: '提供商显示名称' },
+        baseUrl: { type: 'string', description: 'ComfyUI 服务地址' },
+      },
+      required: ['baseUrl'],
+    },
+  },
+  {
+    name: 'provider.update',
+    description: '更新已有 ComfyUI 提供商的名称、地址或启用状态',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        id: { type: 'string', description: '提供商 ID' },
+        name: { type: 'string' },
+        baseUrl: { type: 'string' },
+        enabled: { type: 'boolean' },
+      },
+      required: ['id'],
+    },
+  },
+  {
+    name: 'provider.delete',
+    description: '删除指定 ComfyUI 提供商（执行前必须先向用户二次确认）',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        id: { type: 'string', description: '提供商 ID' },
+      },
+      required: ['id'],
+    },
+  },
+  {
+    name: 'model.import',
+    description: '将 ComfyUI 工作流 JSON（内联或本地文件路径）导入到指定提供商并生成初始映射候选',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        providerId: { type: 'string', description: '目标提供商 ID，缺省 default' },
+        id: { type: 'string', description: '可选模型 ID（slug）' },
+        name: { type: 'string', description: '可选模型显示名称' },
+        filePath: { type: 'string', description: '本地工作流 JSON 文件绝对路径' },
+        workflowJson: { description: '内联 ComfyUI 工作流 JSON 对象或字符串' },
+      },
+    },
+  },
+  {
+    name: 'model.analyze',
+    description: '分析某个已导入工作流/模型的结构，返回自动识别的输入、可控制参数与输出候选清单',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        providerId: { type: 'string', description: '提供商 ID，缺省 default' },
+        modelId: { type: 'string', description: '模型 ID' },
+      },
+      required: ['modelId'],
+    },
+  },
+  {
+    name: 'model.configure',
+    description: '保存模型的正式输入/参数/输出映射（必须先展示分析结果并经用户确认后再调用）',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        providerId: { type: 'string', description: '提供商 ID，缺省 default' },
+        modelId: { type: 'string', description: '模型 ID' },
+        name: { type: 'string' },
+        description: { type: 'string' },
+        inputs: { type: 'array', items: { type: 'object' } },
+        params: { type: 'array', items: { type: 'object' } },
+        outputs: { type: 'array', items: { type: 'object' } },
+      },
+      required: ['modelId'],
+    },
+  },
+  {
+    name: 'model.update_skill',
+    description: '按 provider-model-onboarding 规范写入或更新某个模型的 SKILL.md 使用说明',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        providerId: { type: 'string', description: '提供商 ID，缺省 default' },
+        modelId: { type: 'string', description: '模型 ID' },
+        content: { type: 'string', description: '完整 SKILL.md 内容' },
+      },
+      required: ['modelId', 'content'],
+    },
+  },
+  {
+    name: 'model.delete',
+    description: '删除指定提供商下的模型映射与导入工作流（执行前必须先向用户二次确认）',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        providerId: { type: 'string', description: '提供商 ID，缺省 default' },
+        modelId: { type: 'string', description: '模型 ID' },
+      },
+      required: ['modelId'],
     },
   },
 ];
@@ -632,6 +782,157 @@ export function createMcpServer(options: McpServerOptions): McpServerInstance {
         try {
           const result = await options.canvas.runNode(canvasId, nodeId);
           return { content: [{ type: 'text', text: JSON.stringify({ canvasId, nodeId, ...result }, null, 2) }] };
+        } catch (err) {
+          return { content: [{ type: 'text', text: `错误: ${(err as Error).message}` }], isError: true };
+        }
+      }
+
+      case 'provider.list': {
+        if (!options.onboarding) return { content: [{ type: 'text', text: '提供商接入功能未启用' }], isError: true };
+        return { content: [{ type: 'text', text: JSON.stringify({ providers: options.onboarding.listProviders() }, null, 2) }] };
+      }
+
+      case 'provider.test': {
+        if (!options.onboarding) return { content: [{ type: 'text', text: '提供商接入功能未启用' }], isError: true };
+        try {
+          const result = await options.onboarding.testProvider({
+            providerId: typeof args.providerId === 'string' ? args.providerId : undefined,
+            baseUrl: typeof args.baseUrl === 'string' ? args.baseUrl : undefined,
+          });
+          return { content: [{ type: 'text', text: JSON.stringify(result, null, 2) }] };
+        } catch (err) {
+          return { content: [{ type: 'text', text: `错误: ${(err as Error).message}` }], isError: true };
+        }
+      }
+
+      case 'provider.create': {
+        if (!options.onboarding) return { content: [{ type: 'text', text: '提供商接入功能未启用' }], isError: true };
+        if (typeof args.baseUrl !== 'string' || !args.baseUrl.trim()) {
+          return { content: [{ type: 'text', text: '错误: baseUrl 为必填参数' }], isError: true };
+        }
+        try {
+          const result = await options.onboarding.createProvider({
+            name: typeof args.name === 'string' ? args.name : undefined,
+            baseUrl: args.baseUrl,
+          });
+          return { content: [{ type: 'text', text: JSON.stringify(result, null, 2) }] };
+        } catch (err) {
+          return { content: [{ type: 'text', text: `错误: ${(err as Error).message}` }], isError: true };
+        }
+      }
+
+      case 'provider.update': {
+        if (!options.onboarding) return { content: [{ type: 'text', text: '提供商接入功能未启用' }], isError: true };
+        if (typeof args.id !== 'string' || !args.id.trim()) {
+          return { content: [{ type: 'text', text: '错误: id 为必填参数' }], isError: true };
+        }
+        try {
+          const result = await options.onboarding.updateProvider({
+            id: args.id,
+            name: typeof args.name === 'string' ? args.name : undefined,
+            baseUrl: typeof args.baseUrl === 'string' ? args.baseUrl : undefined,
+            enabled: typeof args.enabled === 'boolean' ? args.enabled : undefined,
+          });
+          return { content: [{ type: 'text', text: JSON.stringify(result, null, 2) }] };
+        } catch (err) {
+          return { content: [{ type: 'text', text: `错误: ${(err as Error).message}` }], isError: true };
+        }
+      }
+
+      case 'provider.delete': {
+        if (!options.onboarding) return { content: [{ type: 'text', text: '提供商接入功能未启用' }], isError: true };
+        if (typeof args.id !== 'string' || !args.id.trim()) {
+          return { content: [{ type: 'text', text: '错误: id 为必填参数' }], isError: true };
+        }
+        try {
+          const result = await options.onboarding.deleteProvider({ id: args.id });
+          return { content: [{ type: 'text', text: JSON.stringify(result, null, 2) }] };
+        } catch (err) {
+          return { content: [{ type: 'text', text: `错误: ${(err as Error).message}` }], isError: true };
+        }
+      }
+
+      case 'model.import': {
+        if (!options.onboarding) return { content: [{ type: 'text', text: '模型接入功能未启用' }], isError: true };
+        try {
+          const result = await options.onboarding.importModel({
+            providerId: typeof args.providerId === 'string' ? args.providerId : undefined,
+            id: typeof args.id === 'string' ? args.id : undefined,
+            name: typeof args.name === 'string' ? args.name : undefined,
+            filePath: typeof args.filePath === 'string' ? args.filePath : undefined,
+            workflowJson: args.workflowJson,
+          });
+          return { content: [{ type: 'text', text: JSON.stringify(result, null, 2) }] };
+        } catch (err) {
+          return { content: [{ type: 'text', text: `错误: ${(err as Error).message}` }], isError: true };
+        }
+      }
+
+      case 'model.analyze': {
+        if (!options.onboarding) return { content: [{ type: 'text', text: '模型接入功能未启用' }], isError: true };
+        if (typeof args.modelId !== 'string' || !args.modelId.trim()) {
+          return { content: [{ type: 'text', text: '错误: modelId 为必填参数' }], isError: true };
+        }
+        try {
+          const result = await options.onboarding.analyzeModel({
+            providerId: typeof args.providerId === 'string' ? args.providerId : undefined,
+            modelId: args.modelId,
+          });
+          return { content: [{ type: 'text', text: JSON.stringify(result, null, 2) }] };
+        } catch (err) {
+          return { content: [{ type: 'text', text: `错误: ${(err as Error).message}` }], isError: true };
+        }
+      }
+
+      case 'model.configure': {
+        if (!options.onboarding) return { content: [{ type: 'text', text: '模型接入功能未启用' }], isError: true };
+        if (typeof args.modelId !== 'string' || !args.modelId.trim()) {
+          return { content: [{ type: 'text', text: '错误: modelId 为必填参数' }], isError: true };
+        }
+        try {
+          const result = await options.onboarding.configureModel({
+            providerId: typeof args.providerId === 'string' ? args.providerId : undefined,
+            modelId: args.modelId,
+            name: typeof args.name === 'string' ? args.name : undefined,
+            description: typeof args.description === 'string' ? args.description : undefined,
+            inputs: Array.isArray(args.inputs) ? args.inputs : undefined,
+            params: Array.isArray(args.params) ? args.params : undefined,
+            outputs: Array.isArray(args.outputs) ? args.outputs : undefined,
+          });
+          return { content: [{ type: 'text', text: JSON.stringify(result, null, 2) }] };
+        } catch (err) {
+          return { content: [{ type: 'text', text: `错误: ${(err as Error).message}` }], isError: true };
+        }
+      }
+
+      case 'model.update_skill': {
+        if (!options.onboarding) return { content: [{ type: 'text', text: '模型接入功能未启用' }], isError: true };
+        if (typeof args.modelId !== 'string' || !args.modelId.trim() || typeof args.content !== 'string' || !args.content.trim()) {
+          return { content: [{ type: 'text', text: '错误: modelId 与 content 为必填参数' }], isError: true };
+        }
+        try {
+          const result = await options.onboarding.updateModelSkill({
+            providerId: typeof args.providerId === 'string' ? args.providerId : undefined,
+            modelId: args.modelId,
+            content: args.content,
+          });
+          return { content: [{ type: 'text', text: JSON.stringify(result, null, 2) }] };
+        } catch (err) {
+          return { content: [{ type: 'text', text: `错误: ${(err as Error).message}` }], isError: true };
+        }
+      }
+
+      case 'model.delete': {
+        if (!options.onboarding) return { content: [{ type: 'text', text: '模型接入功能未启用' }], isError: true };
+        if (typeof args.modelId !== 'string' || !args.modelId.trim()) {
+          return { content: [{ type: 'text', text: '错误: modelId 为必填参数' }], isError: true };
+        }
+        try {
+          const result = await options.onboarding.deleteModel({
+            providerId: typeof args.providerId === 'string' ? args.providerId : undefined,
+            modelId: args.modelId,
+          });
+          return { content: [{ type: 'text', text: JSON.stringify(result, null, 2) }] };
         } catch (err) {
           return { content: [{ type: 'text', text: `错误: ${(err as Error).message}` }], isError: true };
         }
