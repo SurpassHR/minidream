@@ -2292,8 +2292,9 @@ app.post('/api/chat', async (req, res) => {
         prompt: typeof args.prompt === 'string' ? args.prompt : undefined,
         params: args.params && typeof args.params === 'object' ? args.params as Record<string, unknown> : undefined,
         inputs: args.inputs && typeof args.inputs === 'object' ? args.inputs as Record<string, unknown> : undefined,
-        images: Array.isArray(args.images) ? args.images : undefined,
-        videos: Array.isArray(args.videos) ? args.videos : undefined,
+        images: Array.isArray(args.images) ? args.images as unknown[] : undefined,
+        videos: Array.isArray(args.videos) ? args.videos as unknown[] : undefined,
+        lora_overrides: args.lora_overrides !== undefined ? args.lora_overrides : args.loraOverrides,
       });
       const manifestDefaults = Object.fromEntries(
         spec.params.filter(item => !item.hidden && item.llm !== false).map(item => [item.id, item.default]),

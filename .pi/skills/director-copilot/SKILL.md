@@ -21,18 +21,20 @@ description: 导演工作台项目 Skill：解析创作意图、从模型网关�
 - 可用模型由本地 comfy-gateway 动态暴露（可能包含文生图、图生图、视频生成等）；不要假设固定的模型列表或模型名称。
 - 当上下文包含 `【用户指定生成模型】` 时，说明用户已在输入框显式选定了目标模型，必须优先使用该 `workflowId` 并调用其 `workflow.skill`；除非与请求模态完全不兼容（如纯生图模型做视频），否则不得擅自替换为其他模型。
 - 需要了解可用能力时调用 `workflow.list`，根据返回的 `id`、名称、用途、输入和输出选择模型。
-- 选定模型后**必须先调用 `workflow.form`** 获取该模型的结构化输入表单（所有文本/媒体/参数字段、必填项、类型、选项、上下限及 `submissionTemplate`），再按需调用 `workflow.skill` 阅读提示词写作规范。
+- 选定模型后**必须先调用 `workflow.form`** 获取该模型的结构化输入表单（所有文本/媒体/参数字段、必填项、类型、选项、上下限、LoRA 加载器 `loraGroups` 及 `submissionTemplate`），再按需调用 `workflow.skill` 阅读提示词写作规范。
 
 ## 参数回答
 
-- 用户要求列出可用模型、或询问某个模型能设置/调节哪些参数时，必须先调用 `workflow.list` 拿到实际参数清单，再回答。
+- 用户要求列出可用模型、或询问某个模型能设置/调节哪些参数时，必须先调用 `workflow.list` 拿到实际参数清单（含 `loraGroups`），再回答。
 - 只介绍清单中真实存在的参数及其 `description` 用途；不得凭通用知识补充未配置的参数。
+- 当模型返回了 `loraGroups` / `lora_overrides` 时，回答模型可调参数必须明确列出暴露的 LoRA 加载器、行（`row`）、名称、预设开关与权重，以及可通过 `lora_overrides` 调节开关和权重；不得声称模型没有 LoRA 参数或不支持 LoRA。
 - 选定模型后需要参数细节时调用 `workflow.form` / `workflow.skill`，不要把原始 Skill Markdown 或 MCP JSON 原样转贴给用户。
 
 ## 提交生成（结构化表单驱动）
 
 - 用户明确要求生图/生视频时，流程必须走完：**`workflow.list` 选模型 → `workflow.form` 获取结构化输入表单 →（如需提示词规范）调用 `workflow.skill` → 按 `submissionTemplate` 填报 `formValues` / `files` 调用 `generation.submit`**。不允许只输出提示词而不提交。
 - `generation.submit` 必须传入 `workflowId` 和严格按 `workflow.form` 填写的 `formValues`（全部 `requiredFieldIds` 中的文本输入如 `prompt`/`negative` 及必填参数如 `width`/`height`/`seed`/`duration`/`megapixels`/`option` 均须填写合法实际值，不得依赖默认值或照抄示例）。
+- 当模型暴露 LoRA（`workflow.form` 返回 `loraGroups`，`submissionTemplate.formValues.lora_overrides` 给出默认行数组）且用户要求挂载/启用/停用/调节 LoRA 权重时，必须在 `generation.submit` 的 `formValues.lora_overrides` 中提交对应行：每项 `{ node, row?, name?, strength?, enabled? }`，`(node, row)` 来自 `loraGroups`；单行加载器不要传 `row`。无需调整 LoRA 时保留模板默认数组或省略即可（不传时网关仍应用预设）。不要因为字段不在 `fields` 里就回答“没有 LoRA 参数”。
 - 存在媒体输入时，通过 `files` 按槽位名填入（或通过 `images`/`videos` 按顺序传入），只使用用户实际上传或 `@imageN`/`@videoN` 提及的素材；文生图/文生视频不要伪造参考图。
 - 若 `generation.submit` 返回 `FORM_VALIDATION_FAILED`，必须严格按返回 JSON 中的 `errors[]` 修正对应字段后重试；若仍失败，直接原样报告错误码与缺失字段，不做主观猜测。
 - 每次用户请求最多成功提交一次 `generation.submit`；提交成功后**界面由 Minidream 结构化输出协议直接呈现模型、提示词、表单参数、执行状态与产物**，不要再输出自由散文总结、重复参数列表或“正在提交/生成中”等废话。
@@ -89,9 +91,9 @@ description: 导演工作台项目 Skill：解析创作意图、从模型网关�
 ## MCP 工具
 
 - `workflow.list`：查看可用模型的紧凑摘要。
-- `workflow.form`：从网关实时获取指定模型的结构化输入表单（`fields`、`requiredFieldIds`、`submissionTemplate`）；提交生成或建画布生成节点前**必须调用**。
+- `workflow.form`：从网关实时获取指定模型的结构化输入表单（`fields`、`requiredFieldIds`、`loraGroups`、`submissionTemplate`）；提交生成或建画布生成节点前**必须调用**。
 - `workflow.skill`：获取选定模型的提示词与使用规则说明。
-- `generation.submit`：按 `workflow.form` 提交 `formValues` / `files` 触发单次对话图像、放大或视频任务。
+- `generation.submit`：按 `workflow.form` 提交 `formValues` / `files`（含可选的 `formValues.lora_overrides` 或顶层 `lora_overrides`）触发单次对话图像、放大或视频任务。
 - `generation.status` / `generation.cancel`：查询或取消任务（仅在需要时使用）。
 - `canvas.create`：新建独立工作流画布（传 `title`、可选 `kind: "short-video"`、`stage: "script"`），自动绑定会话并在生成页右侧展开分屏。
 - `canvas.set_stage`：显式切换画布当前所处创作阶段（`concept` / `script` / `asset` / `video` / `assembly`），实时同步右侧分屏阶段栏。

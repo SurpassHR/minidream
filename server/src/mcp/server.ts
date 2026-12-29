@@ -128,18 +128,32 @@ function summarizeModels(models: WorkflowSpec[]): unknown[] {
       label: o.label,
       description: o.description,
     })),
+    ...(spec.loras?.length ? {
+      loraGroups: spec.loras
+        .filter(group => group.rows.length > 0)
+        .map(group => ({
+          node: group.node,
+          ...(group.title ? { title: group.title } : {}),
+          rows: group.rows.map(row => ({
+            row: row.key,
+            name: row.name,
+            strength: row.strength,
+            enabled: row.on,
+          })),
+        })),
+    } : {}),
   }));
 }
 
 const MCP_TOOLS: McpToolDescriptor[] = [
   {
     name: 'workflow.list',
-    description: '获取系统支持的模型（网关工作流）列表：id、名称、用途描述、输入输出类型与可调参数及用途说明。选择模型前先调用本工具；向用户介绍时用简洁自然语言总结，不要把原始 JSON 贴给用户。',
+    description: '获取系统支持的模型（网关工作流）列表：id、名称、用途描述、输入输出类型、可调参数及 LoRA 加载器（loraGroups）与用途说明。选择模型前先调用本工具；向用户介绍时用简洁自然语言总结，不要把原始 JSON 贴给用户。',
     inputSchema: { type: 'object', properties: {} },
   },
   {
     name: 'workflow.form',
-    description: '从网关实时获取指定模型的结构化输入表单（包含全部文本/媒体/参数字段、必填项、类型、枚举选项、范围与 submissionTemplate）。执行 generation.submit 或创建画布生成节点前必须先调用本工具，并严格按表单填写 formValues。',
+    description: '从网关实时获取指定模型的结构化输入表单（包含全部文本/媒体/参数字段、必填项、类型、枚举选项、范围、LoRA 加载器 loraGroups 与 submissionTemplate）。LoRA 通过 formValues.lora_overrides 覆盖；执行 generation.submit 或创建画布生成节点前必须先调用本工具，并严格按表单填写 formValues。',
     inputSchema: {
       type: 'object',
       properties: {
@@ -192,6 +206,21 @@ const MCP_TOOLS: McpToolDescriptor[] = [
         inputs: {
           type: 'object',
           description: '可选的输入值覆盖项（兼容字段，建议统一写入 formValues）。',
+        },
+        lora_overrides: {
+          type: 'array',
+          description: '可选的 LoRA 行覆盖数组（字段同 formValues.lora_overrides：node、row?、name?、strength?、enabled?），用于调节模型暴露的 LoRA；不传保持网关预设。',
+          items: {
+            type: 'object',
+            properties: {
+              node: { type: 'string' },
+              row: { type: 'string' },
+              name: { type: 'string' },
+              strength: { type: 'number' },
+              enabled: { type: 'boolean' },
+            },
+            required: ['node'],
+          },
         },
         sessionId: {
           type: 'string',
@@ -453,6 +482,7 @@ export function createMcpServer(options: McpServerOptions): McpServerInstance {
           inputs: args.inputs && typeof args.inputs === 'object' ? args.inputs : undefined,
           images: Array.isArray(args.images) ? args.images : undefined,
           videos: Array.isArray(args.videos) ? args.videos : undefined,
+          lora_overrides: args.lora_overrides !== undefined ? args.lora_overrides : args.loraOverrides,
         });
         let workflowId = spec.id;
         const promptText = initialNormalized.prompt;
@@ -484,6 +514,7 @@ export function createMcpServer(options: McpServerOptions): McpServerInstance {
               inputs: args.inputs && typeof args.inputs === 'object' ? args.inputs : undefined,
               images: Array.isArray(args.images) ? args.images : undefined,
               videos: Array.isArray(args.videos) ? args.videos : undefined,
+              lora_overrides: args.lora_overrides !== undefined ? args.lora_overrides : args.loraOverrides,
             })
           : initialNormalized;
 

@@ -5,6 +5,7 @@
 - 项目内的 ComfyUI 原生客户端、本地工作流 JSON、工作流插件/映射/提供商管理已移除；生成与模型能力全部来自本地 `comfy-gateway`。
 - 执行层走原生 `/api/v1`：`GET /api/v1/workflows`（模型与 inputs 定义）、`POST /api/v1/tasks`、`GET /api/v1/tasks/{id}/events`（SSE 进度）、`POST /api/v1/tasks/{id}/cancel`、`GET /files/{name}`（产物下载）。`/v1/*` 仅作为外部 OpenAI 兼容层，本项目未使用（无视频生成且为同步调用）。
 - 配置：`server/data/settings.json` 结构 `{ gateway: { baseUrl: string, apiKey?: string } }`；默认 `http://127.0.0.1:8788`，环境变量 `GATEWAY_BASE_URL` / `GATEWAY_API_KEY` 可覆盖。持久化在 `server/src/settings.ts`（原子写 tmp + rename）。
+- 网关文档：`{gateway.baseUrl}/docs`（默认 `http://127.0.0.1:8788/docs`，无需 API Key），返回 Markdown 文档索引；子文档 `/docs/api.md`（API 调用指南）、`/docs/loras.md`（LoRA 覆盖与注释）、`/docs/scheduler.md`（Strata 与显存调度）。查阅接口细节或 LoRA 覆盖规则时直接读取这些端点。
 - 客户端：`server/src/gateway.ts`（鉴权、超时、错误解析、SSE、产物下载）。
 - 模型目录：`server/src/workflow.ts` 拉取并缓存 `/api/v1/workflows`，转换为前端/MCP 的 `WorkflowSpec` 契约（file 输入 → `WorkflowInput` image/video，string → text，数值/枚举 → `WorkflowParam`，`defaults` 参与默认值）。
 - 任务执行：`server/src/tasks/queue.ts` 的 `executeGatewayTask` 合并默认值/显式参数/提示词/比例分辨率/种子，参考素材转 data URL 按模型 file 输入槽位放进 `files`，创建网关任务并订阅 SSE，输出下载后落本地草稿（`/api/drafts/:id/file`）。

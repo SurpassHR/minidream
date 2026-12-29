@@ -21,6 +21,14 @@ const mossSpec: WorkflowSpec = {
     { id: 'ratio', label: '比例', nodeId: '', field: 'ratio', type: 'combo', default: '16:9', required: true, options: ['16:9', '1:1'] },
   ],
   outputs: [{ id: 'image', kind: 'image', label: '图片', nodeId: '', classType: '' }],
+  loras: [{
+    node: '1606',
+    title: 'Power Lora Loader (rgthree)',
+    rows: [
+      { key: 'lora_1', name: 'MOSS/lenovo_moss.safetensors', strength: 0.6, on: true },
+      { key: 'lora_2', name: 'MOSS/off.safetensors', strength: 0.8, on: false },
+    ],
+  }],
 };
 
 const ref2vSpec: WorkflowSpec = {
@@ -94,5 +102,70 @@ describe('workflow-form', () => {
       expect(valid.data.images).toEqual(['a.png', 'b.png']);
       expect(formatFormSummary(ref2vSpec, valid.data.formValues, valid.data.files)).toContain('images: 2 image(s)');
     }
+  });
+
+  it('exposes loraGroups and validates/submits lora_overrides', () => {
+    const form = buildWorkflowInputForm(mossSpec);
+    expect(form.loraGroups).toEqual([{
+      node: '1606',
+      title: 'Power Lora Loader (rgthree)',
+      rows: [
+        { row: 'lora_1', name: 'MOSS/lenovo_moss.safetensors', strength: 0.6, enabled: true },
+        { row: 'lora_2', name: 'MOSS/off.safetensors', strength: 0.8, enabled: false },
+      ],
+    }]);
+    expect(form.submissionTemplate.formValues.lora_overrides).toEqual([
+      { node: '1606', row: 'lora_1', name: 'MOSS/lenovo_moss.safetensors', strength: 0.6, enabled: true },
+      { node: '1606', row: 'lora_2', name: 'MOSS/off.safetensors', strength: 0.8, enabled: false },
+    ]);
+
+    const valid = validateWorkflowForm(mossSpec, normalizeFormSubmission(mossSpec, {
+      formValues: {
+        prompt: 'a cat',
+        negative: 'blurry',
+        width: 1024,
+        ratio: '16:9',
+        lora_overrides: [{ node: '1606', row: 'lora_2', name: 'MOSS/off.safetensors', strength: 0.5, enabled: true }],
+      },
+    }));
+    expect(valid.ok).toBe(true);
+    if (valid.ok) {
+      expect(valid.data.params.lora_overrides).toEqual([
+        { node: '1606', row: 'lora_2', name: 'MOSS/off.safetensors', strength: 0.5, enabled: true },
+      ]);
+      expect(formatFormSummary(mossSpec, valid.data.formValues)).toContain('MOSS/off.safetensors (0.5)');
+    }
+
+    const invalid = validateWorkflowForm(mossSpec, normalizeFormSubmission(mossSpec, {
+      formValues: {
+        prompt: 'a cat',
+        negative: 'blurry',
+        width: 1024,
+        ratio: '16:9',
+        lora_overrides: [
+          { node: '9999', row: 'lora_1', strength: 0.5 },
+          { node: '1606', row: 'missing', strength: 0.5 },
+          { node: '1606', row: 'lora_1', strength: 'high', enabled: 'yes' },
+        ],
+      },
+    }));
+    expect(invalid.ok).toBe(false);
+    if (!invalid.ok) {
+      expect(invalid.errors.every(e => e.code === 'INVALID_LORA')).toBe(true);
+      expect(invalid.errors.map(e => e.fieldId)).toEqual([
+        'lora_overrides[0]',
+        'lora_overrides[1]',
+        'lora_overrides[2]',
+        'lora_overrides[2]',
+      ]);
+    }
+
+    const unsupported = validateWorkflowForm(ref2vSpec, normalizeFormSubmission(ref2vSpec, {
+      formValues: { prompt: 'go' },
+      files: { images: ['a.png'] },
+      lora_overrides: [{ node: '1606', row: 'lora_1', enabled: false }],
+    }));
+    expect(unsupported.ok).toBe(false);
+    if (!unsupported.ok) expect(unsupported.errors[0]?.code).toBe('INVALID_LORA');
   });
 });

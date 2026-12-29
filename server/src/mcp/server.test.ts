@@ -70,6 +70,14 @@ beforeAll(async () => {
               { name: 'seed', role: 'seed', type: 'integer', required: true },
             ],
             output_modalities: ['image'],
+            loras: [{
+              node: '1606',
+              title: 'Power Lora Loader (rgthree)',
+              rows: [
+                { key: 'lora_1', name: 'MOSS/lenovo_moss.safetensors', strength: 0.6, on: true },
+                { key: 'lora_2', name: 'MOSS/off.safetensors', strength: 0.8, on: false },
+              ],
+            }],
           },
         ],
       }));
@@ -120,6 +128,14 @@ describe('Director MCP Server', () => {
     expect(parsed[2].requiredInputs).toContain('negative');
     expect(parsed[0].params.map((p: any) => p.id)).toEqual(['width', 'seed', 'steps']);
     expect(parsed[1].inputs.find((i: any) => i.id === 'image0')?.required).toBe(true);
+    expect(parsed[2].loraGroups).toEqual([{
+      node: '1606',
+      title: 'Power Lora Loader (rgthree)',
+      rows: [
+        { row: 'lora_1', name: 'MOSS/lenovo_moss.safetensors', strength: 0.6, enabled: true },
+        { row: 'lora_2', name: 'MOSS/off.safetensors', strength: 0.8, enabled: false },
+      ],
+    }]);
   });
 
   it('workflow.skill 返回模型说明，未知模型报错', async () => {
@@ -127,6 +143,11 @@ describe('Director MCP Server', () => {
     expect(isError).toBe(false);
     expect(text).toContain('# KREA2 T2I');
     expect(text).toContain('steps');
+    const mossSkill = await call('workflow.skill', { workflowId: 'moss-t2i' });
+    expect(mossSkill.isError).toBe(false);
+    expect(mossSkill.text).toContain('## LoRA');
+    expect(mossSkill.text).toContain('lora_overrides');
+    expect(mossSkill.text).toContain('MOSS/lenovo_moss.safetensors');
     const missing = await call('workflow.skill', { workflowId: 'nope' });
     expect(missing.isError).toBe(true);
   });
@@ -188,6 +209,23 @@ describe('Director MCP Server', () => {
     });
     expect(withFormValues.isError).toBe(false);
     expect(JSON.parse(withFormValues.text).ok).toBe(true);
+
+    const withLora = await call('generation.submit', {
+      workflowId: 'moss-t2i',
+      formValues: {
+        prompt: 'a cat',
+        negative: 'blurry',
+        width: 1024,
+        height: 1024,
+        seed: 42,
+        lora_overrides: [{ node: '1606', row: 'lora_2', name: 'MOSS/off.safetensors', strength: 0.5, enabled: true }],
+      },
+    });
+    expect(withLora.isError).toBe(false);
+    const loraTask = taskQueue.get(JSON.parse(withLora.text).taskId);
+    expect(loraTask?.params?.lora_overrides).toEqual([
+      { node: '1606', row: 'lora_2', name: 'MOSS/off.safetensors', strength: 0.5, enabled: true },
+    ]);
   });
 
   it('generation.cancel 取消排队任务', async () => {

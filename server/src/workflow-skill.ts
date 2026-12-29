@@ -162,8 +162,32 @@ function deriveRules(spec: WorkflowSpec): string[] {
   if (requiredParams.length > 0) {
     rules.push(`以下参数标记为必填，必须在 \`generation.submit\` 的 \`params\` 中显式提供，不能省略：${requiredParams.map(p => `\`${p.id}\``).join('、')}。请根据用户需求与画面/视频比例自行决定合理取值。`);
   }
+  if ((spec.loras ?? []).some(group => group.rows.length > 0)) {
+    rules.push('本模型暴露了 LoRA 加载器：用户要求挂载、启用、停用或调整某个 LoRA 权重时，必须在 `generation.submit` 的 `formValues.lora_overrides` 中按 `(node, row)` 覆盖对应行的 `enabled` / `strength`（可同时给出 `name`），不得回答模型不支持 LoRA 参数。');
+  }
   if (rules.length === 0) rules.push('按提示词直接生成即可，无额外素材要求。');
   return rules;
+}
+
+function loraLines(spec: WorkflowSpec): string {
+  const groups = (spec.loras ?? []).filter(group => group.rows.length > 0);
+  if (groups.length === 0) return '';
+  const lines = groups.map(group => {
+    const title = group.title ? `${group.title}，` : '';
+    const rows = group.rows.map(row => {
+      const rowId = row.key || '（单行加载器，不传 row）';
+      return `  - row \`${rowId}\`：\`${row.name}\`（预设 strength ${row.strength}，${row.on ? '启用' : '停用'}）`;
+    }).join('\n');
+    return `- 加载器 node \`${group.node}\`（${title}${group.rows.length} 行）\n${rows}`;
+  }).join('\n');
+  return [
+    '## LoRA',
+    '',
+    '本模型暴露以下 LoRA 加载器。通过 `generation.submit` 的 `formValues.lora_overrides` 数组覆盖开关与权重（每项 `{ node, row?, name?, strength?, enabled? }`，`(node, row)` 对应下方条目）；未列出的行保持网关预设。调整单个 LoRA 时只需提交该行覆盖项；`formValues` 模板中已给出完整默认数组，可直接修改后提交。',
+    '',
+    lines,
+    '',
+  ].join('\n');
 }
 
 /** 从 WorkflowSpec 生成插件 SKILL.md（纯函数，无 IO）。过滤口径与 workflow.list 一致：!hidden && llm !== false。 */
@@ -218,6 +242,7 @@ export function generatePluginSkill(spec: WorkflowSpec): string {
     '',
     paramLines(spec.params),
     '',
+    ...(loraLines(spec) ? [loraLines(spec)] : []),
     '## 输出',
     '',
     outputs.length > 0 ? outputLines : '无。',

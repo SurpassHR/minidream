@@ -1,6 +1,6 @@
 import type { WorkflowInput, WorkflowParam, WorkflowSpec } from './workflow.js';
 
-export type WorkflowFormSection = 'text' | 'media' | 'param';
+export type WorkflowFormSection = 'text' | 'media' | 'param' | 'lora';
 
 export type WorkflowFormFieldKind =
   | 'text'
@@ -29,6 +29,28 @@ export interface WorkflowFormField {
   description?: string;
 }
 
+export interface WorkflowLoraRowField {
+  row?: string;
+  name: string;
+  strength: number;
+  enabled: boolean;
+}
+
+export interface WorkflowLoraGroupField {
+  node: string;
+  title?: string;
+  rows: WorkflowLoraRowField[];
+}
+
+export interface WorkflowLoraOverride {
+  node: string;
+  row?: string;
+  name?: string;
+  strength?: number;
+  enabled?: boolean;
+  add?: boolean;
+}
+
 export interface WorkflowInputForm {
   schemaVersion: 1;
   workflowId: string;
@@ -37,6 +59,7 @@ export interface WorkflowInputForm {
   outputModalities: string[];
   fields: WorkflowFormField[];
   requiredFieldIds: string[];
+  loraGroups?: WorkflowLoraGroupField[];
   submissionTemplate: {
     workflowId: string;
     formValues: Record<string, unknown>;
@@ -51,7 +74,8 @@ export type WorkflowFormErrorCode =
   | 'INVALID_OPTION'
   | 'UNSUPPORTED_MEDIA'
   | 'MEDIA_COUNT_LOW'
-  | 'MEDIA_COUNT_HIGH';
+  | 'MEDIA_COUNT_HIGH'
+  | 'INVALID_LORA';
 
 export interface WorkflowFormValidationError {
   fieldId: string;
@@ -69,6 +93,8 @@ export interface RawFormSubmission {
   inputs?: Record<string, unknown>;
   images?: unknown[];
   videos?: unknown[];
+  lora_overrides?: unknown;
+  loraOverrides?: unknown;
 }
 
 export interface NormalizedFormSubmission {
@@ -120,6 +146,37 @@ function toStringList(value: unknown): string[] {
       .filter(Boolean);
   }
   return [];
+}
+
+export function defaultLoraOverrides(groups: WorkflowSpec['loras'] = []): WorkflowLoraOverride[] {
+  const overrides: WorkflowLoraOverride[] = [];
+  for (const group of groups ?? []) {
+    for (const row of group.rows) {
+      overrides.push({
+        node: group.node,
+        ...(row.key ? { row: row.key } : {}),
+        name: row.name,
+        strength: row.strength,
+        enabled: row.on,
+      });
+    }
+  }
+  return overrides;
+}
+
+function loraGroupsForForm(spec: WorkflowSpec): WorkflowLoraGroupField[] {
+  return (spec.loras ?? [])
+    .filter(group => group.rows.length > 0)
+    .map(group => ({
+      node: group.node,
+      ...(group.title ? { title: group.title } : {}),
+      rows: group.rows.map(row => ({
+        ...(row.key ? { row: row.key } : {}),
+        name: row.name,
+        strength: row.strength,
+        enabled: row.on,
+      })),
+    }));
 }
 
 /**
@@ -197,6 +254,11 @@ export function buildWorkflowInputForm(spec: WorkflowSpec): WorkflowInputForm {
 
   const requiredFieldIds = fields.filter(f => f.required).map(f => f.id);
   const outputModalities = spec.outputs.filter(o => !o.hidden).map(o => o.kind);
+  const loraGroups = loraGroupsForForm(spec);
+  const loraOverrides = defaultLoraOverrides(spec.loras);
+  if (loraOverrides.length > 0) {
+    formTemplate.lora_overrides = loraOverrides;
+  }
 
   return {
     schemaVersion: 1,
@@ -206,6 +268,7 @@ export function buildWorkflowInputForm(spec: WorkflowSpec): WorkflowInputForm {
     outputModalities,
     fields,
     requiredFieldIds,
+    ...(loraGroups.length > 0 ? { loraGroups } : {}),
     submissionTemplate: {
       workflowId: spec.id,
       formValues: formTemplate,
@@ -232,6 +295,19 @@ export function normalizeFormSubmission(
   }
   if (raw.formValues && typeof raw.formValues === 'object') {
     Object.assign(formValues, raw.formValues);
+  }
+
+  const topLora = raw.lora_overrides !== undefined ? raw.lora_overrides : raw.loraOverrides;
+  const loraRaw = topLora !== undefined
+    ? topLora
+    : formValues.lora_overrides !== undefined
+      ? formValues.lora_overrides
+      : formValues.loraOverrides;
+  delete formValues.loraOverrides;
+  if (loraRaw !== undefined) {
+    formValues.lora_overrides = loraRaw;
+  } else {
+    delete formValues.lora_overrides;
   }
 
   const files: Record<string, string[]> = {};
@@ -265,6 +341,10 @@ export function normalizeFormSubmission(
 
   for (const [key, value] of Object.entries(formValues)) {
     if (mediaIds.has(key)) continue;
+    if (key === 'lora_overrides') {
+      params.lora_overrides = value;
+      continue;
+    }
     const matchedText = textInputs.find(i => i.id === key);
     if (matchedText) {
       inputValues[key] = value;
@@ -360,6 +440,133 @@ export function validateWorkflowForm(
       code: 'UNSUPPORTED_MEDIA',
       message: `模型 ${spec.id} 不接受参考视频输入`,
     });
+  }
+
+  const loraRaw = normalized.formValues.lora_overrides;
+  if (loraRaw !== undefined && loraRaw !== null) {
+    const groups = spec.loras ?? [];
+    if (!Array.isArray(loraRaw)) {
+      errors.push({
+        fieldId: 'lora_overrides',
+        section: 'lora',
+        code: 'INVALID_LORA',
+        message: '参数「LoRA」($lora_overrides) 必须是数组，每项形如 { node, row?, strength?, enabled? }',
+        expected: 'array',
+      });
+    } else if (groups.length === 0 && loraRaw.length > 0) {
+      errors.push({
+        fieldId: 'lora_overrides',
+        section: 'lora',
+        code: 'INVALID_LORA',
+        message: `模型 ${spec.id} 没有暴露可覆盖的 LoRA 加载器`,
+        expected: '[]',
+      });
+    } else {
+      loraRaw.forEach((item, index) => {
+        const fieldId = `lora_overrides[${index}]`;
+        if (!item || typeof item !== 'object' || Array.isArray(item)) {
+          errors.push({
+            fieldId,
+            section: 'lora',
+            code: 'INVALID_LORA',
+            message: `lora_overrides[${index}] 必须是对象`,
+            expected: '{ node, row?, name?, strength?, enabled? }',
+          });
+          return;
+        }
+        const ov = item as Record<string, unknown>;
+        const node = typeof ov.node === 'string' ? ov.node.trim() : '';
+        if (!node) {
+          errors.push({
+            fieldId,
+            section: 'lora',
+            code: 'INVALID_LORA',
+            message: `lora_overrides[${index}].node 必须是非空字符串（加载器节点 id）`,
+            expected: 'string',
+          });
+          return;
+        }
+        const group = groups.find(g => g.node === node);
+        if (!group) {
+          errors.push({
+            fieldId,
+            section: 'lora',
+            code: 'INVALID_LORA',
+            message: `lora_overrides[${index}].node="${node}" 不是本模型暴露的 LoRA 加载器`,
+            expected: groups.map(g => g.node).join(' | '),
+          });
+          return;
+        }
+        const hasRow = typeof ov.row === 'string' && ov.row.trim() !== '';
+        const singleRow = group.rows.length === 1 && (!group.rows[0]?.key || group.rows[0]?.key === '');
+        if (!hasRow && !singleRow) {
+          errors.push({
+            fieldId,
+            section: 'lora',
+            code: 'INVALID_LORA',
+            message: `lora_overrides[${index}] 缺少 row（加载器 ${node} 为多行加载器）`,
+            expected: group.rows.map(r => r.key).join(' | '),
+          });
+          return;
+        }
+        if (hasRow && singleRow) {
+          errors.push({
+            fieldId,
+            section: 'lora',
+            code: 'INVALID_LORA',
+            message: `lora_overrides[${index}] 对应的加载器 ${node} 是单行加载器，不能指定 row`,
+            expected: 'omit row',
+          });
+          return;
+        }
+        if (hasRow && !group.rows.some(r => r.key === String(ov.row).trim())) {
+          errors.push({
+            fieldId,
+            section: 'lora',
+            code: 'INVALID_LORA',
+            message: `lora_overrides[${index}].row="${String(ov.row)}" 在加载器 ${node} 中不存在`,
+            expected: group.rows.map(r => r.key).join(' | '),
+          });
+          return;
+        }
+        if (ov.name !== undefined && typeof ov.name !== 'string') {
+          errors.push({
+            fieldId,
+            section: 'lora',
+            code: 'INVALID_LORA',
+            message: `lora_overrides[${index}].name 必须是字符串`,
+            expected: 'string',
+          });
+        }
+        if (ov.strength !== undefined && (typeof ov.strength !== 'number' || !Number.isFinite(ov.strength))) {
+          errors.push({
+            fieldId,
+            section: 'lora',
+            code: 'INVALID_LORA',
+            message: `lora_overrides[${index}].strength 必须是有限数字`,
+            expected: 'number',
+          });
+        }
+        if (ov.enabled !== undefined && typeof ov.enabled !== 'boolean') {
+          errors.push({
+            fieldId,
+            section: 'lora',
+            code: 'INVALID_LORA',
+            message: `lora_overrides[${index}].enabled 必须是布尔值`,
+            expected: 'boolean',
+          });
+        }
+        if (ov.add !== undefined && typeof ov.add !== 'boolean') {
+          errors.push({
+            fieldId,
+            section: 'lora',
+            code: 'INVALID_LORA',
+            message: `lora_overrides[${index}].add 必须是布尔值`,
+            expected: 'boolean',
+          });
+        }
+      });
+    }
   }
 
   for (const field of form.fields) {
@@ -549,6 +756,14 @@ export function formatFormSummary(
     const v = values[param.id];
     if (v !== undefined && v !== null && v !== '') {
       lines.push(`${param.id}: ${typeof v === 'object' ? JSON.stringify(v) : String(v)}`);
+    }
+  }
+  if (Array.isArray(values.lora_overrides)) {
+    const enabled = values.lora_overrides.filter(
+      item => item && typeof item === 'object' && (item as { enabled?: unknown }).enabled !== false,
+    ) as Array<{ name?: unknown; strength?: unknown }>;
+    if (enabled.length > 0) {
+      lines.push(`lora: ${enabled.map(item => `${String(item.name ?? '?')} (${String(item.strength ?? 1)})`).join(', ')}`);
     }
   }
   return lines.join('\n');
