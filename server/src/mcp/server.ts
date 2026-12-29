@@ -4,19 +4,45 @@ import type { TaskQueue } from '../tasks/queue.js';
 import { getWorkflows, refreshWorkflows, type WorkflowSpec } from '../workflow.js';
 import { generatePluginSkill } from '../workflow-skill.js';
 import { summarizeCanvasForLlm, type AddCanvasNodeInput, type ConnectCanvasInput, type UpdateCanvasNodeInput } from '../canvas-ops.js';
-import type { CanvasDocument, CanvasSummary } from '../canvas-store.js';
+import type { CanvasDocument, CanvasSummary, ShortVideoStage } from '../canvas-store.js';
+import { SHORT_VIDEO_STAGES } from '../canvas-store.js';
 import type { JsonRpcResponse, McpCallToolResult, McpToolDescriptor } from './types.js';
 
 export interface CanvasMcpBridge {
   list(): CanvasSummary[];
-  create(input: { id?: string; title?: string }): Promise<{ canvas: CanvasDocument }>;
+  getSessionCanvasId?: (sessionId: string) => string | undefined;
+  create(
+    input: { id?: string; title?: string; kind?: 'short-video'; stage?: ShortVideoStage },
+    sessionId?: string,
+  ): Promise<{ canvas: CanvasDocument }>;
   get(id: string): CanvasDocument | null;
-  addNodes(id: string, nodes: AddCanvasNodeInput[]): Promise<{ canvas: CanvasDocument; created: Array<Record<string, any>> }>;
-  updateNodes(id: string, updates: UpdateCanvasNodeInput[]): Promise<{ canvas: CanvasDocument; updated: string[] }>;
-  deleteNodes(id: string, nodeIds: string[]): Promise<{ canvas: CanvasDocument; deleted: string[] }>;
-  connect(id: string, links: ConnectCanvasInput[]): Promise<{ canvas: CanvasDocument; connected: Array<Record<string, any>> }>;
-  disconnect(id: string, edgeIds: string[]): Promise<{ canvas: CanvasDocument; removed: string[] }>;
-  runNode(id: string, nodeId: string): Promise<{ taskId: string; status: string }>;
+  setStage(id: string, stage: ShortVideoStage, sessionId?: string): Promise<{ canvas: CanvasDocument }>;
+  addNodes(
+    id: string,
+    nodes: AddCanvasNodeInput[],
+    sessionId?: string,
+  ): Promise<{ canvas: CanvasDocument; created: Array<Record<string, any>> }>;
+  updateNodes(
+    id: string,
+    updates: UpdateCanvasNodeInput[],
+    sessionId?: string,
+  ): Promise<{ canvas: CanvasDocument; updated: string[] }>;
+  deleteNodes(
+    id: string,
+    nodeIds: string[],
+    sessionId?: string,
+  ): Promise<{ canvas: CanvasDocument; deleted: string[] }>;
+  connect(
+    id: string,
+    links: ConnectCanvasInput[],
+    sessionId?: string,
+  ): Promise<{ canvas: CanvasDocument; connected: Array<Record<string, any>> }>;
+  disconnect(
+    id: string,
+    edgeIds: string[],
+    sessionId?: string,
+  ): Promise<{ canvas: CanvasDocument; removed: string[] }>;
+  runNode(id: string, nodeId: string, sessionId?: string): Promise<{ taskId: string; status: string }>;
 }
 
 export interface GatewayMcpBridge {
@@ -178,13 +204,35 @@ const MCP_TOOLS: McpToolDescriptor[] = [
   },
   {
     name: 'canvas.create',
-    description: '创建一个新的独立画布（用于新的故事/短视频/创作任务，避免和其他任务混在默认画布）。流程：先 canvas.create 拿到 canvasId，后续 canvas.add_nodes/connect/run_node 等都传这个 canvasId。',
+    description: '创建一个新的独立画布（用于新的故事/短视频/创作任务，避免和其他任务混在默认画布）。创建后系统会自动在生成页右侧展开工作流分屏，后续 canvas.add_nodes/connect/run_node 等优先使用返回的 canvasId。',
     inputSchema: {
       type: 'object',
       properties: {
         title: { type: 'string', description: '画布标题，建议用故事/短片名称' },
         id: { type: 'string', description: '可选的画布 ID（仅小写字母数字-_），通常不传由后端生成' },
+        kind: { type: 'string', enum: ['short-video'], description: '工作流类型，短视频分阶段创作传 short-video' },
+        stage: {
+          type: 'string',
+          enum: ['concept', 'script', 'asset', 'video', 'assembly'],
+          description: '初始创作阶段，剧本阶段传 script',
+        },
       },
+    },
+  },
+  {
+    name: 'canvas.set_stage',
+    description: '切换画布当前所处的短视频创作阶段（concept/script/asset/video/assembly），实时同步右侧分屏的阶段控制条。',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        canvasId: { type: 'string', description: '画布 ID；不传则自动使用当前会话绑定的画布' },
+        stage: {
+          type: 'string',
+          enum: ['concept', 'script', 'asset', 'video', 'assembly'],
+          description: '目标创作阶段',
+        },
+      },
+      required: ['stage'],
     },
   },
   {
@@ -305,6 +353,15 @@ export function createMcpServer(options: McpServerOptions): McpServerInstance {
   let server: http.Server | null = null;
   let serverUrl: string | undefined;
 
+  const resolveCanvasId = (raw: unknown, sessionId?: string): string => {
+    if (typeof raw === 'string' && raw.trim()) return raw.trim();
+    if (sessionId) {
+      const bound = options.canvas?.getSessionCanvasId?.(sessionId);
+      if (bound) return bound;
+    }
+    return 'default';
+  };
+
   const findModel = async (ref: string): Promise<WorkflowSpec | undefined> => {
     const id = ref.includes('/') ? ref.slice(ref.lastIndexOf('/') + 1) : ref;
     let models = await getWorkflows();
@@ -377,9 +434,15 @@ export function createMcpServer(options: McpServerOptions): McpServerInstance {
         }
         const submitSpec = routed ? (await findModel(workflowId)) ?? spec : spec;
         const missingParts: string[] = [];
-        const requiredMedia = submitSpec.inputs.filter(i => !i.hidden && i.kind !== 'text' && i.required);
-        const requiredImgCount = requiredMedia.filter(i => i.kind === 'image').length;
-        const requiredVidCount = requiredMedia.filter(i => i.kind === 'video').length;
+        const requiredMedia = submitSpec.inputs.filter(i => !i.hidden && i.kind !== 'text' && (i.required || (typeof i.min === 'number' && i.min > 0)));
+        const requiredCountOf = (i: { required?: boolean; min?: number }) =>
+          Math.max(i.required ? 1 : 0, typeof i.min === 'number' && i.min > 0 ? i.min : 0);
+        const requiredImgCount = requiredMedia
+          .filter(i => i.kind === 'image')
+          .reduce((sum, i) => sum + requiredCountOf(i), 0);
+        const requiredVidCount = requiredMedia
+          .filter(i => i.kind === 'video')
+          .reduce((sum, i) => sum + requiredCountOf(i), 0);
         if ((Array.isArray(args.images) ? args.images.length : 0) < requiredImgCount) {
           missingParts.push(`参考图 ${requiredImgCount} 张（images）`);
         }
@@ -500,17 +563,49 @@ export function createMcpServer(options: McpServerOptions): McpServerInstance {
       case 'canvas.create': {
         if (!options.canvas) return { content: [{ type: 'text', text: '画布功能未启用' }], isError: true };
         try {
+          const kind = args.kind === 'short-video' ? 'short-video' : undefined;
+          const stage = typeof args.stage === 'string' && SHORT_VIDEO_STAGES.includes(args.stage as ShortVideoStage)
+            ? (args.stage as ShortVideoStage)
+            : undefined;
           const result = await options.canvas.create({
             id: typeof args.id === 'string' && args.id.trim() ? args.id.trim() : undefined,
             title: typeof args.title === 'string' ? args.title : undefined,
-          });
+            kind,
+            stage,
+          }, context?.sessionId);
           return {
             content: [{
               type: 'text',
               text: JSON.stringify({
                 canvasId: result.canvas.id,
                 title: result.canvas.title,
+                ...(result.canvas.workflow ? { workflow: result.canvas.workflow } : {}),
                 nodeCount: result.canvas.nodes.length,
+              }, null, 2),
+            }],
+          };
+        } catch (err) {
+          return { content: [{ type: 'text', text: `错误: ${(err as Error).message}` }], isError: true };
+        }
+      }
+
+      case 'canvas.set_stage': {
+        if (!options.canvas) return { content: [{ type: 'text', text: '画布功能未启用' }], isError: true };
+        const stage = typeof args.stage === 'string' && SHORT_VIDEO_STAGES.includes(args.stage as ShortVideoStage)
+          ? (args.stage as ShortVideoStage)
+          : undefined;
+        if (!stage) {
+          return { content: [{ type: 'text', text: '错误: stage 必须是 concept/script/asset/video/assembly 之一' }], isError: true };
+        }
+        const canvasId = resolveCanvasId(args.canvasId, context?.sessionId);
+        try {
+          const result = await options.canvas.setStage(canvasId, stage, context?.sessionId);
+          return {
+            content: [{
+              type: 'text',
+              text: JSON.stringify({
+                canvasId: result.canvas.id,
+                workflow: result.canvas.workflow,
               }, null, 2),
             }],
           };
@@ -521,7 +616,7 @@ export function createMcpServer(options: McpServerOptions): McpServerInstance {
 
       case 'canvas.get': {
         if (!options.canvas) return { content: [{ type: 'text', text: '画布功能未启用' }], isError: true };
-        const canvasId = typeof args.canvasId === 'string' && args.canvasId.trim() ? args.canvasId.trim() : 'default';
+        const canvasId = resolveCanvasId(args.canvasId, context?.sessionId);
         const doc = options.canvas.get(canvasId);
         if (!doc) return { content: [{ type: 'text', text: `画布不存在: ${canvasId}` }], isError: true };
         return { content: [{ type: 'text', text: JSON.stringify(summarizeCanvasForLlm(doc), null, 2) }] };
@@ -529,17 +624,17 @@ export function createMcpServer(options: McpServerOptions): McpServerInstance {
 
       case 'canvas.add_nodes': {
         if (!options.canvas) return { content: [{ type: 'text', text: '画布功能未启用' }], isError: true };
-        const canvasId = typeof args.canvasId === 'string' && args.canvasId.trim() ? args.canvasId.trim() : 'default';
+        const canvasId = resolveCanvasId(args.canvasId, context?.sessionId);
         const nodes = Array.isArray(args.nodes) ? (args.nodes as AddCanvasNodeInput[]) : [];
         if (nodes.length === 0) return { content: [{ type: 'text', text: '错误: nodes 必须为非空数组' }], isError: true };
         try {
-          const result = await options.canvas.addNodes(canvasId, nodes);
+          const result = await options.canvas.addNodes(canvasId, nodes, context?.sessionId);
           return {
             content: [{
               type: 'text',
               text: JSON.stringify({
                 canvasId: result.canvas.id,
-                created: result.created.map(n => ({ id: n.id, kind: n.kind, title: n.title, x: n.x, y: n.y })),
+                created: result.created.map(n => ({ id: n.id, kind: n.kind, title: n.title, stage: n.stage, x: n.x, y: n.y })),
               }, null, 2),
             }],
           };
@@ -550,11 +645,11 @@ export function createMcpServer(options: McpServerOptions): McpServerInstance {
 
       case 'canvas.update_nodes': {
         if (!options.canvas) return { content: [{ type: 'text', text: '画布功能未启用' }], isError: true };
-        const canvasId = typeof args.canvasId === 'string' && args.canvasId.trim() ? args.canvasId.trim() : 'default';
+        const canvasId = resolveCanvasId(args.canvasId, context?.sessionId);
         const updates = Array.isArray(args.updates) ? (args.updates as UpdateCanvasNodeInput[]) : [];
         if (updates.length === 0) return { content: [{ type: 'text', text: '错误: updates 必须为非空数组' }], isError: true };
         try {
-          const result = await options.canvas.updateNodes(canvasId, updates);
+          const result = await options.canvas.updateNodes(canvasId, updates, context?.sessionId);
           return { content: [{ type: 'text', text: JSON.stringify({ canvasId: result.canvas.id, updated: result.updated }, null, 2) }] };
         } catch (err) {
           return { content: [{ type: 'text', text: `错误: ${(err as Error).message}` }], isError: true };
@@ -563,10 +658,10 @@ export function createMcpServer(options: McpServerOptions): McpServerInstance {
 
       case 'canvas.delete_nodes': {
         if (!options.canvas) return { content: [{ type: 'text', text: '画布功能未启用' }], isError: true };
-        const canvasId = typeof args.canvasId === 'string' && args.canvasId.trim() ? args.canvasId.trim() : 'default';
+        const canvasId = resolveCanvasId(args.canvasId, context?.sessionId);
         const nodeIds = Array.isArray(args.nodeIds) ? args.nodeIds.map(String) : [];
         try {
-          const result = await options.canvas.deleteNodes(canvasId, nodeIds);
+          const result = await options.canvas.deleteNodes(canvasId, nodeIds, context?.sessionId);
           return { content: [{ type: 'text', text: JSON.stringify({ canvasId: result.canvas.id, deleted: result.deleted }, null, 2) }] };
         } catch (err) {
           return { content: [{ type: 'text', text: `错误: ${(err as Error).message}` }], isError: true };
@@ -575,11 +670,11 @@ export function createMcpServer(options: McpServerOptions): McpServerInstance {
 
       case 'canvas.connect': {
         if (!options.canvas) return { content: [{ type: 'text', text: '画布功能未启用' }], isError: true };
-        const canvasId = typeof args.canvasId === 'string' && args.canvasId.trim() ? args.canvasId.trim() : 'default';
+        const canvasId = resolveCanvasId(args.canvasId, context?.sessionId);
         const links = Array.isArray(args.links) ? (args.links as ConnectCanvasInput[]) : [];
         if (links.length === 0) return { content: [{ type: 'text', text: '错误: links 必须为非空数组' }], isError: true };
         try {
-          const result = await options.canvas.connect(canvasId, links);
+          const result = await options.canvas.connect(canvasId, links, context?.sessionId);
           return { content: [{ type: 'text', text: JSON.stringify({ canvasId: result.canvas.id, connected: result.connected }, null, 2) }] };
         } catch (err) {
           return { content: [{ type: 'text', text: `错误: ${(err as Error).message}` }], isError: true };
@@ -588,10 +683,10 @@ export function createMcpServer(options: McpServerOptions): McpServerInstance {
 
       case 'canvas.disconnect': {
         if (!options.canvas) return { content: [{ type: 'text', text: '画布功能未启用' }], isError: true };
-        const canvasId = typeof args.canvasId === 'string' && args.canvasId.trim() ? args.canvasId.trim() : 'default';
+        const canvasId = resolveCanvasId(args.canvasId, context?.sessionId);
         const edgeIds = Array.isArray(args.edgeIds) ? args.edgeIds.map(String) : [];
         try {
-          const result = await options.canvas.disconnect(canvasId, edgeIds);
+          const result = await options.canvas.disconnect(canvasId, edgeIds, context?.sessionId);
           return { content: [{ type: 'text', text: JSON.stringify({ canvasId: result.canvas.id, removed: result.removed }, null, 2) }] };
         } catch (err) {
           return { content: [{ type: 'text', text: `错误: ${(err as Error).message}` }], isError: true };
@@ -600,11 +695,11 @@ export function createMcpServer(options: McpServerOptions): McpServerInstance {
 
       case 'canvas.run_node': {
         if (!options.canvas) return { content: [{ type: 'text', text: '画布功能未启用' }], isError: true };
-        const canvasId = typeof args.canvasId === 'string' && args.canvasId.trim() ? args.canvasId.trim() : 'default';
+        const canvasId = resolveCanvasId(args.canvasId, context?.sessionId);
         const nodeId = typeof args.nodeId === 'string' ? args.nodeId.trim() : '';
         if (!nodeId) return { content: [{ type: 'text', text: '错误: nodeId 为必填参数' }], isError: true };
         try {
-          const result = await options.canvas.runNode(canvasId, nodeId);
+          const result = await options.canvas.runNode(canvasId, nodeId, context?.sessionId);
           return { content: [{ type: 'text', text: JSON.stringify({ canvasId, nodeId, ...result }, null, 2) }] };
         } catch (err) {
           return { content: [{ type: 'text', text: `错误: ${(err as Error).message}` }], isError: true };
@@ -714,7 +809,9 @@ export function createMcpServer(options: McpServerOptions): McpServerInstance {
           req.on('end', async () => {
             try {
               const jsonBody = JSON.parse(bodyText);
-              const rpcResponse = await handleRpcMessage(jsonBody);
+              const reqUrl = new URL(req.url || '/', 'http://127.0.0.1');
+              const sessionId = reqUrl.searchParams.get('sessionId')?.trim() || undefined;
+              const rpcResponse = await handleRpcMessage(jsonBody, sessionId ? { sessionId } : undefined);
               res.writeHead(200, { 'Content-Type': 'application/json' });
               res.end(JSON.stringify(rpcResponse));
             } catch (err: any) {

@@ -16,6 +16,7 @@ interface CanvasToolbarProps {
   onUndo: () => void;
   onRedo: () => void;
   onResetDemo: () => void;
+  embedded?: boolean;
 }
 
 export default function CanvasToolbar({
@@ -31,6 +32,7 @@ export default function CanvasToolbar({
   onUndo,
   onRedo,
   onResetDemo,
+  embedded = false,
 }: CanvasToolbarProps) {
   const { t } = useTranslation();
   const fileInputRef = useRef<HTMLInputElement>(null);
@@ -176,19 +178,21 @@ export default function CanvasToolbar({
           <path d="M11.6 4.2 14.8 7.4l-3.2 3.2M14.4 7.4H7.2a3.8 3.8 0 0 0 0 7.6h2.4" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" />
         </svg>
       </Button>
-      <Button
-        type="button"
-        variant="ghost"
-        size="icon"
-        className="canvas-tool-btn"
-        onClick={onResetDemo}
-        title={t('canvas.toolbar.resetDemoHint')}
-        aria-label={t('canvas.toolbar.resetDemo')}
-      >
-        <svg width="15" height="15" viewBox="0 0 18 18" fill="none" aria-hidden="true">
-          <path d="M14.2 7.2A5.6 5.6 0 1 0 14.4 11m-.2-3.8V3.5m0 3.7h-3.7" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" />
-        </svg>
-      </Button>
+      {!embedded && (
+        <Button
+          type="button"
+          variant="ghost"
+          size="icon"
+          className="canvas-tool-btn"
+          onClick={onResetDemo}
+          title={t('canvas.toolbar.resetDemoHint')}
+          aria-label={t('canvas.toolbar.resetDemo')}
+        >
+          <svg width="15" height="15" viewBox="0 0 18 18" fill="none" aria-hidden="true">
+            <path d="M14.2 7.2A5.6 5.6 0 1 0 14.4 11m-.2-3.8V3.5m0 3.7h-3.7" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" />
+          </svg>
+        </Button>
+      )}
     </div>
   );
 }

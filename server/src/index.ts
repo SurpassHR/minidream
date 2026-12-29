@@ -1,6 +1,7 @@
 import express from 'express';
 import path from 'node:path';
-import { createReadStream, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { createReadStream, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import os from 'node:os';
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { randomUUID } from 'node:crypto';
@@ -28,17 +29,25 @@ import {
 import { cancelJob, subscribeJob, getJob, jobSnapshot } from './jobs.js';
 import { ActivityRegistry } from './activity.js';
 import { DraftStore, inferMimeType } from './drafts.js';
-import { CanvasStore, type CanvasDocument } from './canvas-store.js';
+import {
+  CanvasStore,
+  SHORT_VIDEO_STAGES,
+  type CanvasDocument,
+  type CanvasWorkflowMeta,
+  type ShortVideoStage,
+} from './canvas-store.js';
 import {
   addCanvasNodes,
   appendTaskOutputsToCanvas,
   connectCanvasNodes,
   deleteCanvasNodes,
   disconnectCanvasEdges,
+  formatCanvasContextForAgent,
   updateCanvasNodes,
   type AnyCanvasEdge,
   type AnyCanvasNode,
 } from './canvas-ops.js';
+import { assembleVideoClips } from './video-assembly.js';
 import { TaskQueue } from './tasks/queue.js';
 import type { TaskItem } from './tasks/types.js';
 import { createDirectorMCPServer, type McpServerInstance, type WorkflowRoute } from './mcp/server.js';
@@ -79,6 +88,7 @@ import {
   SessionError,
   appendAssistantVersion,
   appendMessage,
+  bindSessionCanvas,
   createSession,
   deleteMessage,
   deleteSession,
@@ -91,6 +101,7 @@ import {
   sessionList,
   sessionMessages,
   setMessageVersion,
+  toSessionMeta,
   truncateAfterMessage,
   truncateMessages,
   updateLastMessage,
@@ -185,11 +196,11 @@ function saveChatMedia(kind: 'image' | 'video', dataUrl: string): { filename: st
 async function uploadChatMedia(
   kind: 'image' | 'video',
   items: unknown,
-): Promise<Array<{ name: string; filename: string }>> {
+): Promise<Array<{ name: string; filename: string; slotId?: string; slotLabel?: string }>> {
   if (!Array.isArray(items)) return [];
-  const result: Array<{ name: string; filename: string }> = [];
+  const result: Array<{ name: string; filename: string; slotId?: string; slotLabel?: string }> = [];
   for (let i = 0; i < items.length; i++) {
-    const item = items[i] as { name?: string; dataUrl?: string } | string | undefined;
+    const item = items[i] as { name?: string; dataUrl?: string; slotId?: string; slotLabel?: string } | string | undefined;
     const fallback = `${kind}${i + 1}`;
     if (typeof item === 'string') {
       result.push({ name: item, filename: item });
@@ -200,19 +211,57 @@ async function uploadChatMedia(
       continue;
     }
     const name = item.name || fallback;
+    const slotMeta = {
+      ...(typeof item.slotId === 'string' && item.slotId.trim() ? { slotId: item.slotId.trim() } : {}),
+      ...(typeof item.slotLabel === 'string' && item.slotLabel.trim() ? { slotLabel: item.slotLabel.trim() } : {}),
+    };
     const dataUrl = item.dataUrl;
     if (typeof dataUrl !== 'string') {
-      result.push({ name, filename: name });
+      result.push({ name, filename: name, ...slotMeta });
       continue;
     }
     try {
       const saved = saveChatMedia(kind, dataUrl);
-      result.push({ name, filename: saved.filename });
+      result.push({ name, filename: saved.filename, ...slotMeta });
     } catch {
-      result.push({ name, filename: name });
+      result.push({ name, filename: name, ...slotMeta });
     }
   }
   return result;
+}
+
+export function validateWorkflowMediaRequirements(
+  spec: WorkflowSpec,
+  imagesCount: number,
+  videosCount: number,
+): string[] {
+  const mediaInputs = spec.inputs.filter(i => !i.hidden && (i.kind === 'image' || i.kind === 'video'));
+  const minCountOf = (i: { required?: boolean; min?: number }) =>
+    Math.max(i.required ? 1 : 0, typeof i.min === 'number' && i.min > 0 ? i.min : 0);
+
+  const missing: string[] = [];
+  const requiredImages = mediaInputs
+    .filter(i => i.kind === 'image')
+    .reduce((sum, i) => sum + minCountOf(i), 0);
+  const requiredVideos = mediaInputs
+    .filter(i => i.kind === 'video')
+    .reduce((sum, i) => sum + minCountOf(i), 0);
+
+  if (imagesCount < requiredImages) {
+    const labels = mediaInputs
+      .filter(i => i.kind === 'image' && minCountOf(i) > 0)
+      .map(i => i.label)
+      .join('、');
+    missing.push(labels ? `参考图（${labels}，需 ${requiredImages} 张，当前 ${imagesCount} 张）` : `参考图 ${requiredImages} 张`);
+  }
+  if (videosCount < requiredVideos) {
+    const labels = mediaInputs
+      .filter(i => i.kind === 'video' && minCountOf(i) > 0)
+      .map(i => i.label)
+      .join('、');
+    missing.push(labels ? `参考视频（${labels}，需 ${requiredVideos} 个，当前 ${videosCount} 个）` : `参考视频 ${requiredVideos} 个`);
+  }
+  return missing;
 }
 
 /* ---------------- 画布事件与节点提交 ---------------- */
@@ -338,6 +387,26 @@ async function submitCanvasNodeTask(input: {
   });
 }
 
+function attachCanvasToSession(sessionId: string | undefined, doc: CanvasDocument): void {
+  if (!sessionId) return;
+  try {
+    const current = readSessions(SESSIONS_FILE).sessions.find(s => s.id === sessionId);
+    if (!current) return;
+    if (current.canvasId !== doc.id) {
+      bindSessionCanvas(SESSIONS_FILE, sessionId, doc.id);
+    }
+    activityRegistry.publishSessionEvent(sessionId, {
+      type: 'session:canvas_bound',
+      sessionId,
+      canvasId: doc.id,
+      title: doc.title,
+      ...(doc.workflow?.stage ? { stage: doc.workflow.stage } : {}),
+    });
+  } catch {
+    /* ignore session binding failures without blocking canvas mutation */
+  }
+}
+
 function saveAndBroadcastCanvas(doc: CanvasDocument, nextNodes: unknown[], nextEdges: unknown[]): CanvasDocument {
   const saved = canvasStore.save(doc.id, {
     title: doc.title,
@@ -357,57 +426,82 @@ export const mcpServer: McpServerInstance = createDirectorMCPServer(
   {
     canvas: {
       list: () => canvasStore.list(),
+      getSessionCanvasId: sessionId => {
+        if (!sessionId) return undefined;
+        return readSessions(SESSIONS_FILE).sessions.find(s => s.id === sessionId)?.canvasId;
+      },
       get: id => canvasStore.get(id),
-      create: async (input: { id?: string; title?: string }) => {
+      create: async (input, sessionId) => {
         const title = typeof input.title === 'string' && input.title.trim() ? input.title.trim() : '新画布';
-        let id = typeof input.id === 'string' && input.id.trim() ? input.id.trim() : `canvas-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
+        const id = typeof input.id === 'string' && input.id.trim()
+          ? input.id.trim()
+          : `canvas-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
         if (!/^[a-zA-Z0-9_-]{1,64}$/.test(id)) {
           throw new Error('画布 ID 只能包含字母、数字、- 和 _，且不超过 64 个字符');
         }
         if (canvasStore.get(id)) {
           throw new Error(`画布已存在：${id}`);
         }
+        const workflow: CanvasWorkflowMeta | undefined =
+          input.kind === 'short-video' || input.stage
+            ? { kind: 'short-video', stage: input.stage ?? 'script' }
+            : undefined;
         const doc = canvasStore.save(id, {
           title,
           nodes: [],
           edges: [],
           viewport: { x: 40, y: 48, scale: 0.92 },
+          ...(workflow ? { workflow } : {}),
         });
         broadcastCanvas('*', { type: 'canvas:updated', canvas: doc });
-        console.log(`[canvas.create] id=${doc.id} title=${doc.title}`);
+        attachCanvasToSession(sessionId, doc);
+        console.log(`[canvas.create] id=${doc.id} title=${doc.title} stage=${doc.workflow?.stage ?? '-'}`);
         return { canvas: doc };
       },
-      addNodes: async (id, inputs) => {
+      setStage: async (id, stage, sessionId) => {
+        const existing = ensureCanvasDoc(id);
+        const updated = canvasStore.updateWorkflow(existing.id, { kind: 'short-video', stage });
+        if (!updated) throw new Error(`画布不存在: ${id}`);
+        broadcastCanvas(updated.id, { type: 'canvas:updated', canvas: updated });
+        attachCanvasToSession(sessionId, updated);
+        return { canvas: updated };
+      },
+      addNodes: async (id, inputs, sessionId) => {
         const doc = ensureCanvasDoc(id);
         const res = addCanvasNodes(doc.nodes as AnyCanvasNode[], inputs);
         const canvas = saveAndBroadcastCanvas(doc, res.nodes, doc.edges);
+        attachCanvasToSession(sessionId, canvas);
         return { canvas, created: res.created };
       },
-      updateNodes: async (id, updates) => {
+      updateNodes: async (id, updates, sessionId) => {
         const doc = ensureCanvasDoc(id);
         const res = updateCanvasNodes(doc.nodes as AnyCanvasNode[], updates);
         const canvas = saveAndBroadcastCanvas(doc, res.nodes, doc.edges);
+        attachCanvasToSession(sessionId, canvas);
         return { canvas, updated: res.updated };
       },
-      deleteNodes: async (id, nodeIds) => {
+      deleteNodes: async (id, nodeIds, sessionId) => {
         const doc = ensureCanvasDoc(id);
         const res = deleteCanvasNodes(doc.nodes as AnyCanvasNode[], doc.edges as AnyCanvasEdge[], nodeIds);
         const canvas = saveAndBroadcastCanvas(doc, res.nodes, res.edges);
+        attachCanvasToSession(sessionId, canvas);
         return { canvas, deleted: res.deleted };
       },
-      connect: async (id, links) => {
+      connect: async (id, links, sessionId) => {
         const doc = ensureCanvasDoc(id);
         const res = connectCanvasNodes(doc.nodes as AnyCanvasNode[], doc.edges as AnyCanvasEdge[], links);
         const canvas = saveAndBroadcastCanvas(doc, doc.nodes, res.edges);
+        attachCanvasToSession(sessionId, canvas);
         return { canvas, connected: res.connected };
       },
-      disconnect: async (id, edgeIds) => {
+      disconnect: async (id, edgeIds, sessionId) => {
         const doc = ensureCanvasDoc(id);
         const res = disconnectCanvasEdges(doc.edges as AnyCanvasEdge[], edgeIds);
         const canvas = saveAndBroadcastCanvas(doc, doc.nodes, res.edges);
+        attachCanvasToSession(sessionId, canvas);
         return { canvas, removed: res.removed };
       },
-      runNode: async (id, nodeId) => {
+      runNode: async (id, nodeId, sessionId) => {
         const doc = canvasStore.get(id);
         if (!doc) throw new Error(`画布不存在: ${id}`);
         const nodes = doc.nodes as AnyCanvasNode[];
@@ -450,7 +544,8 @@ export const mcpServer: McpServerInstance = createDirectorMCPServer(
         const runningNodes = nodes.map(n =>
           n.id === nodeId ? { ...n, status: 'queued', progress: 5, activeTaskId: task.id, error: undefined } : n,
         );
-        saveAndBroadcastCanvas(doc, runningNodes, edges);
+        const saved = saveAndBroadcastCanvas(doc, runningNodes, edges);
+        attachCanvasToSession(sessionId, saved);
 
         const unsubscribe = taskQueue.subscribeTask(task.id, (event, updatedTask) => {
           const latest = canvasStore.get(id);
@@ -535,7 +630,7 @@ app.delete('/api/sessions', (req, res) => {
     ids.forEach(id => activityRegistry.cancelSession(id));
     const f = deleteSessions(SESSIONS_FILE, ids);
     res.json({
-      sessions: f.sessions.map(s => ({ id: s.id, title: s.title, createdAt: s.createdAt, updatedAt: s.updatedAt })),
+      sessions: f.sessions.map(toSessionMeta),
       activeId: f.activeId,
     });
   } catch (e) {
@@ -548,7 +643,7 @@ app.delete('/api/sessions', (req, res) => {
 app.post('/api/sessions', (_req, res) => {
   const f = createSession(SESSIONS_FILE);
   res.json({
-    sessions: f.sessions.map(s => ({ id: s.id, title: s.title, createdAt: s.createdAt, updatedAt: s.updatedAt })),
+    sessions: f.sessions.map(toSessionMeta),
     activeId: f.activeId,
   });
 });
@@ -558,7 +653,39 @@ app.patch('/api/sessions/:id', (req, res) => {
   try {
     const title = typeof req.body?.title === 'string' ? req.body.title : '';
     const f = renameSession(SESSIONS_FILE, req.params.id, title);
-    res.json({ ok: true, sessions: f.sessions.map(s => ({ id: s.id, title: s.title, createdAt: s.createdAt, updatedAt: s.updatedAt })), activeId: f.activeId });
+    res.json({ ok: true, sessions: f.sessions.map(toSessionMeta), activeId: f.activeId });
+  } catch (e) {
+    if (e instanceof SessionError) { res.status(404).json({ error: e.message }); return; }
+    throw e;
+  }
+});
+
+/** 绑定或解绑会话的工作流画布 */
+app.patch('/api/sessions/:id/canvas', (req, res) => {
+  const rawCanvasId = (req.body as { canvasId?: unknown } | undefined)?.canvasId;
+  const canvasId = rawCanvasId === null || rawCanvasId === ''
+    ? null
+    : typeof rawCanvasId === 'string' && rawCanvasId.trim()
+      ? rawCanvasId.trim()
+      : undefined;
+  if (canvasId === undefined) {
+    res.status(400).json({ error: 'canvasId must be a non-empty string or null' });
+    return;
+  }
+  if (canvasId !== null) {
+    try {
+      if (!canvasStore.get(canvasId)) {
+        res.status(404).json({ error: `Canvas not found: ${canvasId}` });
+        return;
+      }
+    } catch (e) {
+      res.status(400).json({ error: (e as Error).message });
+      return;
+    }
+  }
+  try {
+    const f = bindSessionCanvas(SESSIONS_FILE, req.params.id, canvasId);
+    res.json({ ok: true, sessions: f.sessions.map(toSessionMeta), activeId: f.activeId });
   } catch (e) {
     if (e instanceof SessionError) { res.status(404).json({ error: e.message }); return; }
     throw e;
@@ -571,7 +698,7 @@ app.delete('/api/sessions/:id', (req, res) => {
     activityRegistry.cancelSession(req.params.id);
     const f = deleteSession(SESSIONS_FILE, req.params.id);
     res.json({
-      sessions: f.sessions.map(s => ({ id: s.id, title: s.title, createdAt: s.createdAt, updatedAt: s.updatedAt })),
+      sessions: f.sessions.map(toSessionMeta),
       activeId: f.activeId,
     });
   } catch (e) {
@@ -686,7 +813,7 @@ app.post('/api/sessions/:id/fork', (req, res) => {
   try {
     const index = Number(req.body?.index);
     const result = forkSession(SESSIONS_FILE, req.params.id, index);
-    const meta = result.file.sessions.map(s => ({ id: s.id, title: s.title, createdAt: s.createdAt, updatedAt: s.updatedAt }));
+    const meta = result.file.sessions.map(toSessionMeta);
     const branch = result.file.sessions.find(s => s.id === result.sessionId);
     res.json({
       ok: true,
@@ -1450,6 +1577,7 @@ app.put('/api/canvases/:id', (req, res) => {
       nodes,
       edges,
       viewport: { x: viewport.x, y: viewport.y, scale: viewport.scale },
+      ...(body?.workflow !== undefined ? { workflow: body.workflow as CanvasWorkflowMeta | null } : {}),
     });
     broadcastCanvas(canvas.id, { type: 'canvas:updated', canvas });
     res.json({ ok: true, canvas });
@@ -1481,6 +1609,158 @@ app.patch('/api/canvases/:id', (req, res) => {
     res.json({ ok: true, canvas });
   } catch (error) {
     res.status(400).json({ error: (error as Error).message });
+  }
+});
+
+app.patch('/api/canvases/:id/workflow', (req, res) => {
+  const body = (req.body ?? {}) as Record<string, unknown>;
+  const stage = body.stage === undefined
+    ? undefined
+    : typeof body.stage === 'string' && SHORT_VIDEO_STAGES.includes(body.stage as ShortVideoStage)
+      ? (body.stage as ShortVideoStage)
+      : null;
+  if (stage === null) {
+    res.status(400).json({ error: 'Invalid workflow stage' });
+    return;
+  }
+  const shotOrder = body.shotOrder === undefined
+    ? undefined
+    : Array.isArray(body.shotOrder)
+      ? body.shotOrder.filter((id): id is string => typeof id === 'string' && id.trim().length > 0)
+      : null;
+  if (shotOrder === null) {
+    res.status(400).json({ error: 'shotOrder must be an array of strings' });
+    return;
+  }
+  try {
+    const canvas = canvasStore.updateWorkflow(req.params.id, {
+      kind: 'short-video',
+      ...(stage !== undefined ? { stage } : {}),
+      ...(shotOrder !== undefined ? { shotOrder } : {}),
+    });
+    if (!canvas) {
+      res.status(404).json({ error: 'Canvas not found' });
+      return;
+    }
+    broadcastCanvas(canvas.id, { type: 'canvas:updated', canvas });
+    res.json({ ok: true, canvas });
+  } catch (error) {
+    res.status(400).json({ error: (error as Error).message });
+  }
+});
+
+app.post('/api/canvases/:id/export', async (req, res) => {
+  const body = (req.body ?? {}) as Record<string, unknown>;
+  const clipNodeIds = Array.isArray(body.clipNodeIds)
+    ? body.clipNodeIds.filter((id): id is string => typeof id === 'string' && id.trim().length > 0)
+    : [];
+  if (clipNodeIds.length === 0) {
+    res.status(400).json({ error: 'clipNodeIds must be a non-empty array' });
+    return;
+  }
+
+  let doc: CanvasDocument | null;
+  try {
+    doc = canvasStore.get(req.params.id);
+  } catch (error) {
+    res.status(400).json({ error: (error as Error).message });
+    return;
+  }
+  if (!doc) {
+    res.status(404).json({ error: 'Canvas not found' });
+    return;
+  }
+
+  const nodeMap = new Map((doc.nodes as AnyCanvasNode[]).map(n => [n.id, n]));
+  const chatMediaRoot = path.resolve(CHAT_MEDIA_DIR);
+  const resolvedPaths: string[] = [];
+
+  for (const clipId of clipNodeIds) {
+    const node = nodeMap.get(clipId);
+    if (!node || node.kind !== 'video') {
+      res.status(400).json({ error: `Invalid video clip node: ${clipId}` });
+      return;
+    }
+    const url = typeof node.url === 'string' ? node.url : '';
+    const draftMatch = /^\/api\/drafts\/([\w-]+)\/file$/.exec(url);
+    const chatMediaMatch = /^\/api\/chat-media\/([^/?#]+)$/.exec(url);
+    let physicalPath: string | undefined;
+
+    if (typeof node.assetId === 'string' && node.assetId.trim()) {
+      physicalPath = draftStore.filePath(node.assetId.trim());
+    } else if (draftMatch?.[1]) {
+      physicalPath = draftStore.filePath(draftMatch[1]);
+    } else if (chatMediaMatch?.[1]) {
+      const safeName = decodeURIComponent(chatMediaMatch[1]);
+      if (safeName !== path.basename(safeName) || safeName.includes('..')) {
+        res.status(400).json({ error: `Unsafe media filename for node: ${clipId}` });
+        return;
+      }
+      const candidate = path.resolve(chatMediaRoot, safeName);
+      if (!candidate.startsWith(`${chatMediaRoot}${path.sep}`)) {
+        res.status(400).json({ error: `Media path escapes allowed directory: ${clipId}` });
+        return;
+      }
+      physicalPath = candidate;
+    }
+
+    if (!physicalPath || !existsSync(physicalPath)) {
+      res.status(400).json({ error: `Video file not found for node: ${clipId}` });
+      return;
+    }
+    resolvedPaths.push(physicalPath);
+  }
+
+  const rawTitle = typeof body.title === 'string' && body.title.trim() ? body.title.trim() : doc.title;
+  const safeTitle = rawTitle.replace(/[\\/:*?"<>|]+/g, '_').slice(0, 60) || 'final-cut';
+  const tempDir = path.join(os.tmpdir(), `minidream-export-${randomUUID()}`);
+  const outFile = path.join(tempDir, `${safeTitle}.mp4`);
+
+  try {
+    mkdirSync(tempDir, { recursive: true });
+    await assembleVideoClips(resolvedPaths, outFile);
+    const data = readFileSync(outFile);
+    const draft = await draftStore.saveFromBuffer({
+      kind: 'video',
+      sourceName: `${safeTitle}.mp4`,
+      mime: 'video/mp4',
+      data,
+      generation: {
+        workflowId: 'video-assembly',
+        prompt: `Final cut (${clipNodeIds.length} clips)`,
+        createdAt: Date.now(),
+      },
+    });
+    const finalCut = {
+      draftId: draft.id,
+      url: `/api/drafts/${draft.id}/file`,
+      clipNodeIds,
+      createdAt: draft.createdAt,
+    };
+    const updatedCanvas = canvasStore.updateWorkflow(doc.id, {
+      kind: 'short-video',
+      stage: 'assembly',
+      shotOrder: clipNodeIds,
+      finalCut,
+    });
+    if (updatedCanvas) {
+      broadcastCanvas(updatedCanvas.id, { type: 'canvas:updated', canvas: updatedCanvas });
+    }
+    res.json({
+      ok: true,
+      draft,
+      url: finalCut.url,
+      finalCut,
+      canvas: updatedCanvas ?? doc,
+    });
+  } catch (error) {
+    res.status(500).json({ error: (error as Error).message });
+  } finally {
+    try {
+      rmSync(tempDir, { recursive: true, force: true });
+    } catch {
+      /* ignore cleanup error */
+    }
   }
 });
 
@@ -1755,11 +2035,52 @@ app.post('/api/assets/image', async (req, res) => {
   }
 });
 
+/** 立即上传输入框槽位选择的视频，供会话与工作流引用。 */
+app.post('/api/assets/video', async (req, res) => {
+  const dataUrl = typeof req.body?.dataUrl === 'string' ? req.body.dataUrl : '';
+  const parsed = parseDataUrl(dataUrl);
+  if (!parsed || !parsed.mime.toLowerCase().startsWith('video/')) {
+    res.status(400).json({ error: 'video dataUrl is required' });
+    return;
+  }
+  try {
+    const saved = saveChatMedia('video', dataUrl);
+    res.json({
+      kind: 'video',
+      name: typeof req.body?.name === 'string' && req.body.name.trim() ? req.body.name.trim() : undefined,
+      filename: saved.filename,
+      subfolder: '',
+      type: 'input',
+      url: `/api/chat-media/${encodeURIComponent(saved.filename)}`,
+    });
+  } catch (error) {
+    res.status(400).json({ error: (error as Error).message });
+  }
+});
+
 app.post('/api/chat', async (req, res) => {
   const message = typeof req.body?.message === 'string' ? req.body.message : '';
   if (!message.trim()) {
     res.status(400).json({ error: 'message is required' });
     return;
+  }
+  const explicitWorkflowId = typeof req.body?.workflowId === 'string' && req.body.workflowId.trim()
+    ? req.body.workflowId.trim()
+    : undefined;
+  if (explicitWorkflowId) {
+    const preflightSpecs = await getWorkflows().catch(() => [] as WorkflowSpec[]);
+    const targetSpec = preflightSpecs.find(s => s.id === explicitWorkflowId);
+    if (targetSpec) {
+      const imgCount = Array.isArray(req.body?.images) ? req.body.images.length : 0;
+      const vidCount = Array.isArray(req.body?.videos) ? req.body.videos.length : 0;
+      const missingMedia = validateWorkflowMediaRequirements(targetSpec, imgCount, vidCount);
+      if (missingMedia.length > 0) {
+        res.status(400).json({
+          error: `模型「${targetSpec.name}」缺少必填媒体输入：${missingMedia.join('；')}`,
+        });
+        return;
+      }
+    }
   }
   const sessionId = typeof req.body?.sessionId === 'string' ? req.body.sessionId : null;
   const replaceMessageIndex = typeof req.body?.replaceMessageIndex === 'number' && Number.isInteger(req.body.replaceMessageIndex)
@@ -2059,10 +2380,42 @@ app.post('/api/chat', async (req, res) => {
     // 将用户 @ 提及的会话素材落地到本地 chat-media，把素材名与可引用文件名暴露给 Agent。
     const chatImages = await uploadChatMedia('image', req.body?.images);
     const chatVideos = await uploadChatMedia('video', req.body?.videos);
+    const reqCanvasId = typeof req.body?.canvasId === 'string' && req.body.canvasId.trim()
+      ? req.body.canvasId.trim()
+      : undefined;
+    const boundCanvasId = reqCanvasId ?? sessionAfterAppend?.canvasId;
+    let canvasContext: string | undefined;
+    if (boundCanvasId) {
+      try {
+        const boundDoc = canvasStore.get(boundCanvasId);
+        if (boundDoc) canvasContext = formatCanvasContextForAgent(boundDoc);
+      } catch {
+        /* ignore invalid canvas id */
+      }
+    }
+    const reqWorkflowId = typeof req.body?.workflowId === 'string' && req.body.workflowId.trim()
+      ? req.body.workflowId.trim()
+      : undefined;
+    const selectedSpec = reqWorkflowId ? workflowSpecs.find(s => s.id === reqWorkflowId) : undefined;
+    const slotMappingLines = [...chatImages, ...chatVideos]
+      .filter(item => item.slotId)
+      .map(item => `- 槽位 ${item.slotId}${item.slotLabel ? `（${item.slotLabel}）` : ''}: ${item.filename}`);
+    const modelContext = reqWorkflowId
+      ? [
+          '【用户指定生成模型】',
+          selectedSpec
+            ? `用户已在输入框中显式选择模型：workflowId = "${selectedSpec.id}"（名称：${selectedSpec.name}${selectedSpec.kind ? `，类型：${selectedSpec.kind}` : ''}）。`
+            : `用户已在输入框中显式选择模型：workflowId = "${reqWorkflowId}"。`,
+          ...(slotMappingLines.length > 0 ? ['用户已按槽位上传参考媒体：', ...slotMappingLines] : []),
+          '本次直接生成（generation.submit）或创建对应类型画布生成节点（canvas.add_nodes）时，必须优先使用该 workflowId，并先调用 workflow.skill 获取完整参数与提示词规则；除非用户请求的模态与该模型完全不兼容（例如用纯生图模型生成视频），否则不得擅自替换为其他模型。',
+        ].join('\n')
+      : undefined;
+    const agentContext = [modelContext, canvasContext].filter(Boolean).join('\n\n') || undefined;
     const agentInput = buildAgentInput({
       message: message.trim(),
       images: chatImages.length > 0 ? chatImages : undefined,
       videos: chatVideos.length > 0 ? chatVideos : undefined,
+      context: agentContext,
     });
     const agentSystemPrompt = resolveAgentSystemPrompt(readPromptStore(PROMPTS_FILE).systemPrompt);
 

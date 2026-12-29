@@ -168,4 +168,72 @@ describe('Director MCP Server', () => {
     expect(JSON.parse((await call('gateway.status')).text).connected).toBe(true);
     expect(JSON.parse((await call('gateway.models.refresh')).text).count).toBe(2);
   });
+
+  it('canvas.create / canvas.set_stage 透传 sessionId 并在缺省 canvasId 时回退到绑定画布', async () => {
+    const boundBySession = new Map<string, string>();
+    const docs = new Map<string, any>();
+    const canvasMcp = createMcpServer({
+      taskQueue,
+      port: 0,
+      canvas: {
+        list: () => [],
+        getSessionCanvasId: sid => boundBySession.get(sid),
+        get: id => docs.get(id) ?? null,
+        create: async (input, sessionId) => {
+          const doc = {
+            id: input.id || 'canvas-s1',
+            title: input.title || '测试',
+            version: 1 as const,
+            nodes: [],
+            edges: [],
+            viewport: { x: 0, y: 0, scale: 1 },
+            workflow: input.kind || input.stage ? { kind: 'short-video' as const, stage: input.stage ?? 'script' } : undefined,
+            createdAt: 1,
+            updatedAt: 1,
+          };
+          docs.set(doc.id, doc);
+          if (sessionId) boundBySession.set(sessionId, doc.id);
+          return { canvas: doc };
+        },
+        setStage: async (id, stage) => {
+          const doc = docs.get(id);
+          doc.workflow = { kind: 'short-video', stage };
+          return { canvas: doc };
+        },
+        addNodes: async id => ({ canvas: docs.get(id), created: [] }),
+        updateNodes: async id => ({ canvas: docs.get(id), updated: [] }),
+        deleteNodes: async id => ({ canvas: docs.get(id), deleted: [] }),
+        connect: async id => ({ canvas: docs.get(id), connected: [] }),
+        disconnect: async id => ({ canvas: docs.get(id), removed: [] }),
+        runNode: async () => ({ taskId: 't1', status: 'queued' }),
+      },
+    });
+
+    const createdRes = await canvasMcp.handleRpcMessage(
+      {
+        jsonrpc: '2.0',
+        id: 2,
+        method: 'tools/call',
+        params: { name: 'canvas.create', arguments: { title: '雨夜', kind: 'short-video', stage: 'script' } },
+      },
+      { sessionId: 'sess-a' },
+    );
+    const createdText = (createdRes.result as { content: Array<{ text: string }> }).content[0]!.text;
+    expect(JSON.parse(createdText).canvasId).toBe('canvas-s1');
+    expect(boundBySession.get('sess-a')).toBe('canvas-s1');
+
+    // 不传 canvasId，自动回退到 sess-a 绑定的 canvas-s1
+    const stageRes = await canvasMcp.handleRpcMessage(
+      {
+        jsonrpc: '2.0',
+        id: 3,
+        method: 'tools/call',
+        params: { name: 'canvas.set_stage', arguments: { stage: 'asset' } },
+      },
+      { sessionId: 'sess-a' },
+    );
+    const stagePayload = JSON.parse((stageRes.result as { content: Array<{ text: string }> }).content[0]!.text);
+    expect(stagePayload.canvasId).toBe('canvas-s1');
+    expect(stagePayload.workflow.stage).toBe('asset');
+  });
 });

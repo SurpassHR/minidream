@@ -1814,3 +1814,65 @@ select.canvas-gen-param-input {
   font-size: 12px;
   color: var(--text-tertiary);
 }
+
+/* ---------- take selection badge ---------- */
+.canvas-take-btn {
+  flex-shrink: 0;
+  height: 20px;
+  padding: 0 7px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: var(--surface-2);
+  color: var(--text-secondary);
+  font-size: 10px;
+  font-weight: 500;
+  line-height: 18px;
+  cursor: pointer;
+  transition: background-color 0.14s, color 0.14s, border-color 0.14s;
+}
+
+.canvas-take-btn:hover {
+  border-color: var(--brand);
+  color: var(--brand-deep);
+}
+
+.canvas-take-btn.is-selected-take {
+  border-color: var(--brand);
+  background: var(--brand-soft);
+  color: var(--brand-deep);
+  font-weight: 600;
+}
+
+/* ---------- embedded split mode ---------- */
+.canvas-page.is-embedded {
+  height: 100%;
+  min-height: 0;
+  border-radius: 0;
+}
+
+.canvas-page.is-embedded .canvas-viewport:focus {
+  outline: none;
+}
+
+.canvas-page.is-embedded .canvas-toolbar {
+  bottom: 12px;
+  gap: 2px;
+  padding: 4px 5px;
+  max-width: calc(100% - 24px);
+}
+
+.canvas-page.is-embedded .canvas-minimap-wrap {
+  right: 10px;
+  bottom: 58px;
+}
+
+.canvas-page.is-embedded .canvas-minimap {
+  display: none;
+}
+
+.canvas-page.is-embedded .canvas-demo-banner {
+  top: 8px;
+  right: 10px;
+  padding: 3px 8px;
+  font-size: 10.5px;
+}

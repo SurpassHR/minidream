@@ -5,6 +5,7 @@ import {
   appendTaskOutputsToCanvas,
   connectCanvasNodes,
   deleteCanvasNodes,
+  formatCanvasContextForAgent,
   summarizeCanvasForLlm,
   updateCanvasNodes,
   type AnyCanvasEdge,
@@ -22,7 +23,9 @@ describe('canvas-ops', () => {
 
     expect(first.created).toHaveLength(3);
     expect(first.created[0]!.x).toBe(STAGE_COLUMN_X.script);
+    expect(first.created[0]!.stage).toBe('script');
     expect(first.created[1]!.x).toBe(STAGE_COLUMN_X.asset);
+    expect(first.created[1]!.stage).toBe('asset');
     expect(first.created[2]!.x).toBe(STAGE_COLUMN_X.asset);
     expect(first.created[2]!.y).toBeGreaterThan(first.created[1]!.y + first.created[1]!.height - 1);
   });
@@ -97,18 +100,37 @@ describe('canvas-ops', () => {
     expect(updatedGen.status).toBe('done');
     const spawned = res.nodes.find(n => n.id === res.spawnedIds[0])!;
     expect(spawned.assetId).toBe('draft-abc');
+    expect(spawned.selected).toBe(true);
 
-    const summary = summarizeCanvasForLlm({
+    // 二次生成新 Take 时，旧产物 selected 自动置为 false，新版默认 selected=true
+    const res2 = appendTaskOutputsToCanvas(res.nodes, res.edges, 'gen-1', {
+      ...task,
+      id: 'task-2',
+      outputs: [{ kind: 'image', url: '/api/drafts/draft-def/file', filename: 'draft-def.png' }],
+    });
+    expect(res2.nodes.find(n => n.id === res.spawnedIds[0])?.selected).toBe(false);
+    expect(res2.nodes.find(n => n.id === res2.spawnedIds[0])?.selected).toBe(true);
+
+    const doc = {
       id: 'c1',
       title: '测试画布',
-      version: 1,
-      nodes: res.nodes,
-      edges: res.edges,
+      version: 1 as const,
+      nodes: res2.nodes,
+      edges: res2.edges,
       viewport: { x: 0, y: 0, scale: 1 },
+      workflow: { kind: 'short-video' as const, stage: 'asset' as const },
       createdAt: 1,
       updatedAt: 2,
-    }) as { nodes: Array<Record<string, unknown>> };
+    };
+    const summary = summarizeCanvasForLlm(doc) as { workflow?: { stage: string }; nodes: Array<Record<string, unknown>> };
+    expect(summary.workflow?.stage).toBe('asset');
     const rawNode = summary.nodes.find(n => n.id === 'raw-1')!;
     expect(rawNode.url).toBeUndefined();
+    const take2 = summary.nodes.find(n => n.id === res2.spawnedIds[0])!;
+    expect(take2.selected).toBe(true);
+    expect(take2.sourceGeneratorId).toBe('gen-1');
+    const contextText = formatCanvasContextForAgent(doc);
+    expect(contextText).toContain('【当前绑定工作流画布状态】');
+    expect(contextText).toContain('"stage": "asset"');
   });
 });

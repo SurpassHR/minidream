@@ -12,7 +12,9 @@ import {
   saveCanvas,
   submitCanvasGeneration,
   type CanvasGenerateMediaInput,
+  type CanvasWorkflowMeta,
   type ProviderRecord,
+  type ShortVideoStage,
   type TaskItem,
   type WorkflowSpec,
 } from '../../api';
@@ -25,6 +27,7 @@ import CanvasNodeCard, { type ConnectedReferenceItem } from './CanvasNodeCard';
 import CanvasQuickAddMenu from './CanvasQuickAddMenu';
 import CanvasSelectionBar from './CanvasSelectionBar';
 import CanvasToolbar from './CanvasToolbar';
+import { inferNodeStage } from './WorkflowStageBar';
 import {
   buildMockGeneratedUrl,
   createInitialDemoState,
@@ -74,6 +77,11 @@ interface CanvasViewProps {
   canvasId: string;
   canvasTitle: string;
   isActive?: boolean;
+  embedded?: boolean;
+  focusStageRequest?: { stage: ShortVideoStage; nonce: number } | null;
+  runStageRequest?: { stage: 'asset' | 'video'; nonce: number } | null;
+  selectTakeRequest?: { nodeId: string; nonce: number } | null;
+  onCanvasStateChange?: (state: { nodes: CanvasNode[]; edges: CanvasEdge[]; workflow?: CanvasWorkflowMeta }) => void;
   onCanvasSynced?: (summary: { id: string; title: string; updatedAt: number; nodeCount: number }) => void;
   onCanvasDeleted?: (id: string) => void;
 }
@@ -230,6 +238,11 @@ export default function CanvasView({
   canvasId,
   canvasTitle,
   isActive = true,
+  embedded = false,
+  focusStageRequest = null,
+  runStageRequest = null,
+  selectTakeRequest = null,
+  onCanvasStateChange,
   onCanvasSynced,
   onCanvasDeleted,
 }: CanvasViewProps) {
@@ -274,15 +287,22 @@ export default function CanvasView({
   const [loadingProviders, setLoadingProviders] = useState<Record<string, boolean>>({});
   const [optimizingByNode, setOptimizingByNode] = useState<Record<string, string[]>>({});
   const [syncState, setSyncState] = useState<'loading' | 'saved' | 'saving' | 'local'>('loading');
+  const [workflowMeta, setWorkflowMeta] = useState<CanvasWorkflowMeta | undefined>(undefined);
   const hydratedFromServerRef = useRef(false);
   const lastSavedUpdatedAtRef = useRef(0);
   const skipNextSaveRef = useRef(false);
+  const autoFittedInitialNodesRef = useRef(false);
   const canvasTitleRef = useRef(canvasTitle);
   canvasTitleRef.current = canvasTitle;
+  const onCanvasStateChangeRef = useRef(onCanvasStateChange);
+  onCanvasStateChangeRef.current = onCanvasStateChange;
   const onCanvasSyncedRef = useRef(onCanvasSynced);
   onCanvasSyncedRef.current = onCanvasSynced;
   const onCanvasDeletedRef = useRef(onCanvasDeleted);
   onCanvasDeletedRef.current = onCanvasDeleted;
+  const lastFocusNonceRef = useRef<number | null>(null);
+  const lastRunNonceRef = useRef<number | null>(null);
+  const lastTakeNonceRef = useRef<number | null>(null);
   const fetchedProvidersRef = useRef<Set<string>>(new Set(workflows.length > 0 ? ['default'] : []));
 
   const viewportRef = useRef<HTMLDivElement>(null);
@@ -458,7 +478,9 @@ export default function CanvasView({
           lastSavedUpdatedAtRef.current = doc.updatedAt;
           setNodes(loadedNodes);
           setEdges(doc.edges as CanvasEdge[]);
+          setWorkflowMeta(doc.workflow);
           setViewport(doc.viewport);
+          autoFittedInitialNodesRef.current = loadedNodes.length > 0;
           setHistory({ past: [], future: [] });
           setSyncState('saved');
           onCanvasSyncedRef.current?.({
@@ -473,7 +495,9 @@ export default function CanvasView({
           skipNextSaveRef.current = true;
           setNodes([]);
           setEdges([]);
+          setWorkflowMeta(undefined);
           setViewport({ x: 60, y: 60, scale: 1 });
+          autoFittedInitialNodesRef.current = false;
           setHistory({ past: [], future: [] });
           setSyncState('saved');
         }
@@ -495,11 +519,23 @@ export default function CanvasView({
       if (event.type === 'canvas:updated') {
         const doc = event.canvas;
         if (doc.updatedAt <= lastSavedUpdatedAtRef.current) return;
+        const hadNoNodes = nodesRef.current.length === 0;
         lastSavedUpdatedAtRef.current = doc.updatedAt;
         skipNextSaveRef.current = true;
-        setNodes(doc.nodes as CanvasNode[]);
+        const nextNodes = doc.nodes as CanvasNode[];
+        setNodes(nextNodes);
         setEdges(doc.edges as CanvasEdge[]);
+        setWorkflowMeta(doc.workflow);
         setSyncState('saved');
+        if (hadNoNodes && nextNodes.length > 0 && !autoFittedInitialNodesRef.current) {
+          autoFittedInitialNodesRef.current = true;
+          window.requestAnimationFrame(() => {
+            const el = viewportRef.current;
+            if (el && el.clientWidth > 0 && el.clientHeight > 0) {
+              setViewport(fitBoundsViewport(nextNodes, el.clientWidth, el.clientHeight, embedded ? 40 : 72));
+            }
+          });
+        }
         onCanvasSyncedRef.current?.({
           id: doc.id,
           title: doc.title,
@@ -514,6 +550,10 @@ export default function CanvasView({
     });
     return unsub;
   }, [canvasId]);
+
+  useEffect(() => {
+    onCanvasStateChangeRef.current?.({ nodes, edges, workflow: workflowMeta });
+  }, [nodes, edges, workflowMeta]);
 
   // Persist canvas state to localStorage + backend (debounced)
   useEffect(() => {
@@ -942,7 +982,16 @@ export default function CanvasView({
       setSpaceHeld(false);
       return;
     }
+    const isCanvasFocused = (target: EventTarget | null) => {
+      if (!embedded) return true;
+      const el = viewportRef.current;
+      if (!el) return false;
+      const active = document.activeElement;
+      if (active && el.contains(active)) return true;
+      return target instanceof Node && el.contains(target);
+    };
     const onKeyDown = (e: KeyboardEvent) => {
+      if (!isCanvasFocused(e.target)) return;
       if (isEditableTarget(e.target)) return;
       const mod = e.metaKey || e.ctrlKey;
 
@@ -1042,12 +1091,18 @@ export default function CanvasView({
       window.removeEventListener('keydown', onKeyDown);
       window.removeEventListener('keyup', onKeyUp);
     };
-  }, [isActive, addGeneratorNode, addTextNode, contextMenu, deleteSelected, duplicateSelected, getViewportCenterWorld, handleFitView, handleResetZoom, quickAdd, redo, undo]);
+  }, [isActive, embedded, addGeneratorNode, addTextNode, contextMenu, deleteSelected, duplicateSelected, getViewportCenterWorld, handleFitView, handleResetZoom, quickAdd, redo, undo]);
 
   // Clipboard image paste
   useEffect(() => {
     if (!isActive) return;
     const onPaste = (e: ClipboardEvent) => {
+      if (embedded) {
+        const el = viewportRef.current;
+        const active = document.activeElement;
+        const inside = Boolean(el && ((active && el.contains(active)) || (e.target instanceof Node && el.contains(e.target))));
+        if (!inside) return;
+      }
       if (isEditableTarget(e.target)) return;
       const files = Array.from(e.clipboardData?.files ?? []);
       if (files.some(f => f.type.startsWith('image/') || f.type.startsWith('video/'))) {
@@ -1057,12 +1112,15 @@ export default function CanvasView({
     };
     window.addEventListener('paste', onPaste);
     return () => window.removeEventListener('paste', onPaste);
-  }, [isActive, importLocalFiles]);
+  }, [isActive, embedded, importLocalFiles]);
 
   const handleViewportPointerDownCapture = (e: React.PointerEvent<HTMLDivElement>) => {
     const el = viewportRef.current;
     if (!el) return;
     const target = e.target as HTMLElement;
+    if (embedded && !isEditableTarget(target)) {
+      el.focus({ preventScroll: true });
+    }
     if (target.closest('.canvas-toolbar, .canvas-selection-bar, .canvas-minimap-wrap, .canvas-assets-drawer, .canvas-context-menu, .canvas-quick-add')) {
       return;
     }
@@ -2192,13 +2250,71 @@ export default function CanvasView({
   const singleSelected = selectedIds.size === 1;
   const effectiveTool = spaceHeld ? 'hand' : tool;
 
+  const handleSelectTake = useCallback((nodeId: string) => {
+    const currentEdges = edgesRef.current;
+    const outEdge = currentEdges.find(e => e.kind === 'output' && e.targetId === nodeId);
+    if (!outEdge) return;
+    const siblingIds = new Set(
+      currentEdges
+        .filter(e => e.kind === 'output' && e.sourceId === outEdge.sourceId)
+        .map(e => e.targetId),
+    );
+    pushHistory();
+    setNodes(prev =>
+      prev.map(n => {
+        if (!siblingIds.has(n.id) || (n.kind !== 'image' && n.kind !== 'video')) return n;
+        return { ...n, selected: n.id === nodeId };
+      }),
+    );
+  }, [pushHistory]);
+
+  // Handle external focus-stage requests from WorkflowStageBar
+  useEffect(() => {
+    if (!focusStageRequest || lastFocusNonceRef.current === focusStageRequest.nonce) return;
+    lastFocusNonceRef.current = focusStageRequest.nonce;
+    const el = viewportRef.current;
+    if (!el || nodesRef.current.length === 0) return;
+    const stage = focusStageRequest.stage;
+    const targetNodes = stage === 'concept' || stage === 'assembly'
+      ? nodesRef.current
+      : nodesRef.current.filter(n => {
+          const inferred = inferNodeStage(n);
+          if (stage === 'asset') return inferred === 'asset' || inferred === 'scene';
+          return inferred === stage;
+        });
+    const list = targetNodes.length > 0 ? targetNodes : nodesRef.current;
+    setViewport(fitBoundsViewport(list, el.clientWidth, el.clientHeight, embedded ? 40 : 72));
+  }, [focusStageRequest, embedded]);
+
+  // Handle external run-stage requests from WorkflowStageBar
+  useEffect(() => {
+    if (!runStageRequest || lastRunNonceRef.current === runStageRequest.nonce) return;
+    lastRunNonceRef.current = runStageRequest.nonce;
+    const targetStage = runStageRequest.stage;
+    const idleNodes = nodesRef.current.filter(n => {
+      if (n.kind !== 'generator' || n.status !== 'idle') return false;
+      const inferred = inferNodeStage(n);
+      if (targetStage === 'video') return inferred === 'video' || n.mode === 'video';
+      return inferred !== 'video' && n.mode !== 'video';
+    });
+    idleNodes.forEach(n => handleGenerate(n.id));
+  }, [runStageRequest, handleGenerate]);
+
+  // Handle external select-take requests from FinalCutPanel
+  useEffect(() => {
+    if (!selectTakeRequest || lastTakeNonceRef.current === selectTakeRequest.nonce) return;
+    lastTakeNonceRef.current = selectTakeRequest.nonce;
+    handleSelectTake(selectTakeRequest.nodeId);
+  }, [selectTakeRequest, handleSelectTake]);
+
   return (
     <section
-      className={`canvas-page${dropHover ? ' is-drop-hover' : ''}`}
+      className={`canvas-page${embedded ? ' is-embedded' : ''}${dropHover ? ' is-drop-hover' : ''}`}
       aria-label={t('canvas.title')}
     >
       <div
         ref={viewportRef}
+        tabIndex={embedded ? -1 : undefined}
         className={`canvas-viewport tool-${effectiveTool}`}
         style={{
           backgroundPosition: `${viewport.x}px ${viewport.y}px`,
@@ -2385,6 +2501,8 @@ export default function CanvasView({
                 onGenerate={handleGenerate}
                 onCancelGenerate={handleCancelGenerate}
                 onMediaNaturalSize={handleMediaNaturalSize}
+                canSelectTake={(node.kind === 'image' || node.kind === 'video') && edges.some(e => e.kind === 'output' && e.targetId === node.id)}
+                onSelectTake={handleSelectTake}
               />
             );
           })}
@@ -2420,6 +2538,7 @@ export default function CanvasView({
           onUndo={undo}
           onRedo={redo}
           onResetDemo={handleResetDemo}
+          embedded={embedded}
         />
 
         <CanvasMinimap

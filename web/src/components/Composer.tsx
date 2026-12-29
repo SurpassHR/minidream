@@ -2,14 +2,23 @@ import Button from './Button';
 import { forwardRef, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { useTranslation } from 'react-i18next';
-import { uploadImageAsset, type GenerateData } from '../api';
+import { uploadImageAsset, uploadVideoAsset, type GenerateData, type WorkflowInput, type WorkflowSpec } from '../api';
 import { computeResolution } from '../resolution';
 import { findMentionedSessionAssets, insertAssetMention, nextSessionAssetName, type SessionAsset } from '../sessionAssets';
 import ImageLightbox from './ImageLightbox';
 import VideoLightbox from './VideoLightbox';
 import { MentionText } from '../mentionText';
 
-type PanelId = 'preference' | null;
+type PanelId = 'preference' | 'model' | null;
+const COMPOSER_WORKFLOW_KEY = 'minidream.composerWorkflowId';
+
+function readStoredWorkflowId(): string {
+  try {
+    return localStorage.getItem(COMPOSER_WORKFLOW_KEY) ?? '';
+  } catch {
+    return '';
+  }
+}
 
 export interface ComposerHandle {
   focus: () => void;
@@ -18,13 +27,34 @@ export interface ComposerHandle {
 export interface ComposerSubmitOpts {
   workflowId?: string;
   params?: Record<string, unknown>;
-  images?: { name?: string; dataUrl: string }[];
-  videos?: { name?: string; dataUrl: string }[];
+  images?: { name?: string; dataUrl: string; slotId?: string; slotLabel?: string }[];
+  videos?: { name?: string; dataUrl: string; slotId?: string; slotLabel?: string }[];
   /** 生成比例（如 16:9 / 智能） */
   ratio?: string;
   /** 生成尺寸（MP，如 1 / 1.5 / 8） */
   size?: number;
   assets?: SessionAsset[];
+}
+
+interface SlotMediaItem {
+  id: string;
+  kind: 'image' | 'video';
+  name: string;
+  filename: string;
+  url: string;
+  dataUrl: string;
+  slotId: string;
+  slotLabel: string;
+}
+
+function slotMinRequired(slot: WorkflowInput): number {
+  return Math.max(slot.required ? 1 : 0, typeof slot.min === 'number' && slot.min > 0 ? slot.min : 0);
+}
+
+function slotMaxCap(slot: WorkflowInput): number {
+  return slot.type === 'file_list'
+    ? (typeof slot.max === 'number' && slot.max > 0 ? slot.max : Infinity)
+    : 1;
 }
 
 /** 尺寸显示：1 → 1MP，1.5 → 1.5MP */
@@ -35,6 +65,7 @@ function formatSize(v: number): string {
 
 const Composer = forwardRef<ComposerHandle, {
   composer: GenerateData['composer'];
+  workflows?: WorkflowSpec[];
   value: string;
   onChange: (v: string) => void;
   onSubmit: (opts: ComposerSubmitOpts) => void;
@@ -43,12 +74,18 @@ const Composer = forwardRef<ComposerHandle, {
   onAssetUploaded?: (asset: SessionAsset) => void;
   onStop?: () => void;
   disabled?: boolean;
-}>(function Composer({ composer, value, onChange,  onSubmit,
+}>(function Composer({ composer, workflows = [], value, onChange, onSubmit,
   sessionId,
   sessionAssets, onAssetUploaded, onStop, disabled }, ref) {
   const { t } = useTranslation();
   const [focused, setFocused] = useState(false);
   const [openPanel, setOpenPanel] = useState<PanelId>(null);
+  const [selectedWorkflowId, setSelectedWorkflowId] = useState<string>(readStoredWorkflowId);
+  const [modelQuery, setModelQuery] = useState('');
+  const [slotMedia, setSlotMedia] = useState<Record<string, SlotMediaItem[]>>({});
+  const [uploadingSlotId, setUploadingSlotId] = useState<string | null>(null);
+  const [dragOverSlotId, setDragOverSlotId] = useState<string | null>(null);
+  const [slotAttemptedSubmit, setSlotAttemptedSubmit] = useState(false);
   const [ratio, setRatio] = useState(composer.preferences.ratios[0] ?? '智能');
   const sizeCfg = composer.preferences.sizes ?? { min: 0.5, max: 10, step: 0.5, default: 1 };
   const [size, setSize] = useState(sizeCfg.default);
@@ -63,11 +100,90 @@ const Composer = forwardRef<ComposerHandle, {
   const taRef = useRef<HTMLTextAreaElement>(null);
   const highlightRef = useRef<HTMLDivElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const unifiedSlotInputRef = useRef<HTMLInputElement>(null);
+
+  const selectedWorkflow = selectedWorkflowId
+    ? workflows.find(w => w.id === selectedWorkflowId) ?? null
+    : null;
+  const mediaSlots: WorkflowInput[] = selectedWorkflow
+    ? selectedWorkflow.inputs.filter(i => !i.hidden && (i.kind === 'image' || i.kind === 'video'))
+    : [];
+  const missingRequiredSlots = mediaSlots.filter(
+    slot => (slotMedia[slot.id]?.length ?? 0) < slotMinRequired(slot),
+  );
+  const allSlotItems = mediaSlots.flatMap(slot => slotMedia[slot.id] ?? []);
+  const availableSlots = mediaSlots.filter(slot => (slotMedia[slot.id]?.length ?? 0) < slotMaxCap(slot));
+  const hasSlotCapacity = availableSlots.length > 0;
+  const totalMaxCapacity = mediaSlots.reduce((sum, slot) => sum + slotMaxCap(slot), 0);
+  const totalRemaining = availableSlots.reduce(
+    (sum, slot) => sum + (slotMaxCap(slot) - (slotMedia[slot.id]?.length ?? 0)),
+    0,
+  );
+  const acceptsImage = availableSlots.some(slot => slot.kind === 'image');
+  const acceptsVideo = availableSlots.some(slot => slot.kind === 'video');
+  const unifiedAccept = acceptsImage && acceptsVideo
+    ? 'image/*,video/*'
+    : acceptsVideo
+      ? 'video/*'
+      : 'image/*';
+  const unifiedSlotLabel = mediaSlots.length === 1
+    ? mediaSlots[0]!.label
+    : acceptsImage && acceptsVideo
+      ? t('composer.slotMediaRef')
+      : acceptsVideo
+        ? t('composer.slotVideoRef')
+        : t('composer.slotImageRef');
+  const unifiedSlotTitle = mediaSlots
+    .map(slot => `${slot.label}${slotMinRequired(slot) > 0 ? ` (${t('composer.slotRequiredBadge')})` : ''}`)
+    .join(' / ');
 
   useEffect(() => {
     uploadedAssetsRef.current = [];
+    setSlotMedia({});
+    setSlotAttemptedSubmit(false);
     setUploadError(null);
   }, [sessionId]);
+
+  useEffect(() => {
+    setSlotAttemptedSubmit(false);
+    setSlotMedia(prev => {
+      if (Object.keys(prev).length === 0) return prev;
+      const next: Record<string, SlotMediaItem[]> = {};
+      for (const slot of mediaSlots) {
+        const existing = (prev[slot.id] ?? []).filter(item => item.kind === slot.kind);
+        if (existing.length > 0) next[slot.id] = existing;
+      }
+      return next;
+    });
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [selectedWorkflowId]);
+
+  useEffect(() => {
+    if (workflows.length > 0 && selectedWorkflowId && !workflows.some(w => w.id === selectedWorkflowId)) {
+      setSelectedWorkflowId('');
+    }
+  }, [workflows, selectedWorkflowId]);
+
+  useEffect(() => {
+    try {
+      if (selectedWorkflowId) localStorage.setItem(COMPOSER_WORKFLOW_KEY, selectedWorkflowId);
+      else localStorage.removeItem(COMPOSER_WORKFLOW_KEY);
+    } catch {
+      /* ignore unavailable storage */
+    }
+  }, [selectedWorkflowId]);
+
+  useEffect(() => {
+    if (openPanel !== 'model') {
+      setModelQuery('');
+      return;
+    }
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setOpenPanel(null);
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [openPanel]);
 
   useLayoutEffect(() => {
     const textarea = taRef.current;
@@ -76,7 +192,11 @@ const Composer = forwardRef<ComposerHandle, {
     textarea.style.height = `${Math.min(220, Math.max(40, textarea.scrollHeight))}px`;
   }, [value]);
 
-  const canSend = value.trim().length > 0 && !disabled;
+  const canSend =
+    value.trim().length > 0 &&
+    !disabled &&
+    !uploadingSlotId &&
+    missingRequiredSlots.length === 0;
 
   const clampSize = (v: number) => Math.min(sizeCfg.max, Math.max(sizeCfg.min, v));
   // 当前比例+尺寸对应的像素预览（智能比例 → null）
@@ -160,29 +280,184 @@ const Composer = forwardRef<ComposerHandle, {
     void uploadImages(itemFiles);
   };
 
+  const uploadFilesToAvailableSlots = async (files: File[]) => {
+    if (disabled || files.length === 0 || availableSlots.length === 0) return;
+
+    const counts: Record<string, number> = {};
+    for (const slot of mediaSlots) {
+      counts[slot.id] = slotMedia[slot.id]?.length ?? 0;
+    }
+
+    const planned: Array<{ file: File; slot: WorkflowInput; kind: 'image' | 'video' }> = [];
+    for (const file of files) {
+      const kind: 'image' | 'video' | null = file.type.startsWith('video/')
+        ? 'video'
+        : file.type.startsWith('image/')
+          ? 'image'
+          : null;
+      if (!kind) continue;
+
+      const openSameKind = mediaSlots.filter(
+        slot => slot.kind === kind && (counts[slot.id] ?? 0) < slotMaxCap(slot),
+      );
+      if (openSameKind.length === 0) continue;
+
+      // 优先填满未满足必填要求的同类型槽位，再填其余未满槽位
+      const target =
+        openSameKind.find(slot => (counts[slot.id] ?? 0) < slotMinRequired(slot)) ??
+        openSameKind[0]!;
+      counts[target.id] = (counts[target.id] ?? 0) + 1;
+      planned.push({ file, slot: target, kind });
+    }
+
+    if (planned.length === 0) {
+      setUploadError(
+        acceptsImage && acceptsVideo
+          ? t('composer.slotInvalidTypeMedia')
+          : acceptsVideo
+            ? t('composer.slotInvalidTypeVideo')
+            : t('composer.slotInvalidTypeImage'),
+      );
+      return;
+    }
+
+    setUploadingSlotId('__unified__');
+    setUploadError(null);
+    try {
+      const addedBySlot: Record<string, SlotMediaItem[]> = {};
+      const addedFlat: SlotMediaItem[] = [];
+      for (const { file, slot, kind } of planned) {
+        const dataUrl = await fileToDataUrl(file);
+        const allAssets: SessionAsset[] = [
+          ...sessionAssets,
+          ...uploadedAssetsRef.current,
+          ...allSlotItems.map(it => ({
+            kind: it.kind,
+            name: it.name,
+            filename: it.filename,
+            url: it.url,
+          })),
+          ...addedFlat.map(it => ({
+            kind: it.kind,
+            name: it.name,
+            filename: it.filename,
+            url: it.url,
+          })),
+        ];
+        const name = nextSessionAssetName(kind, allAssets);
+        const uploaded = kind === 'video'
+          ? await uploadVideoAsset(dataUrl, name)
+          : await uploadImageAsset(dataUrl, name);
+        const asset: SessionAsset = { ...uploaded, name };
+        uploadedAssetsRef.current = [...uploadedAssetsRef.current, asset];
+        onAssetUploaded?.(asset);
+        const item: SlotMediaItem = {
+          id: `${slot.id}-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+          kind,
+          name,
+          filename: uploaded.filename,
+          url: uploaded.url,
+          dataUrl,
+          slotId: slot.id,
+          slotLabel: slot.label,
+        };
+        addedFlat.push(item);
+        addedBySlot[slot.id] = [...(addedBySlot[slot.id] ?? []), item];
+      }
+      setSlotMedia(prev => {
+        const next: Record<string, SlotMediaItem[]> = { ...prev };
+        for (const [slotId, items] of Object.entries(addedBySlot)) {
+          const slotDef = mediaSlots.find(s => s.id === slotId);
+          const isList = slotDef?.type === 'file_list';
+          next[slotId] = isList ? [...(next[slotId] ?? []), ...items] : items.slice(-1);
+        }
+        return next;
+      });
+    } catch {
+      setUploadError(t('composer.uploadFailed'));
+    } finally {
+      setUploadingSlotId(null);
+    }
+  };
+
+  const removeSlotItem = (slotId: string, itemId: string) => {
+    setSlotMedia(prev => {
+      const nextList = (prev[slotId] ?? []).filter(item => item.id !== itemId);
+      if (nextList.length === 0) {
+        const { [slotId]: _removed, ...rest } = prev;
+        return rest;
+      }
+      return { ...prev, [slotId]: nextList };
+    });
+  };
+
   const submit = async () => {
+    if (missingRequiredSlots.length > 0) {
+      setSlotAttemptedSubmit(true);
+      return;
+    }
     if (!canSend) return;
-    const mentioned = findMentionedSessionAssets(value, sessionAssets);
+    const slotImages: Array<{ name?: string; dataUrl: string; slotId?: string; slotLabel?: string }> = [];
+    const slotVideos: Array<{ name?: string; dataUrl: string; slotId?: string; slotLabel?: string }> = [];
+    const usedNames = new Set<string>();
+    for (const slot of mediaSlots) {
+      for (const item of slotMedia[slot.id] ?? []) {
+        usedNames.add(item.name);
+        const payload = {
+          name: item.name,
+          dataUrl: item.dataUrl,
+          slotId: item.slotId,
+          slotLabel: item.slotLabel,
+        };
+        if (item.kind === 'video') slotVideos.push(payload);
+        else slotImages.push(payload);
+      }
+    }
+    const mentioned = findMentionedSessionAssets(value, sessionAssets)
+      .filter(asset => !usedNames.has(asset.name));
     const uploaded = await Promise.all(mentioned.map(async asset => ({
       asset,
       dataUrl: await fetchAssetDataUrl(asset),
     })));
     onSubmit({
-      images: uploaded
-        .filter(item => item.asset.kind === 'image' && item.dataUrl)
-        .map(item => ({ name: item.asset.name, dataUrl: item.dataUrl! })),
-      videos: uploaded
-        .filter(item => item.asset.kind === 'video' && item.dataUrl)
-        .map(item => ({ name: item.asset.name, dataUrl: item.dataUrl! })),
+      ...(selectedWorkflowId ? { workflowId: selectedWorkflowId } : {}),
+      images: [
+        ...slotImages,
+        ...uploaded
+          .filter(item => item.asset.kind === 'image' && item.dataUrl)
+          .map(item => ({ name: item.asset.name, dataUrl: item.dataUrl! })),
+      ],
+      videos: [
+        ...slotVideos,
+        ...uploaded
+          .filter(item => item.asset.kind === 'video' && item.dataUrl)
+          .map(item => ({ name: item.asset.name, dataUrl: item.dataUrl! })),
+      ],
       assets: [...uploadedAssetsRef.current],
       ratio,
       size,
     });
     uploadedAssetsRef.current = [];
+    setSlotMedia({});
+    setSlotAttemptedSubmit(false);
   };
 
   const toggle = (p: Exclude<PanelId, null>) => {
     setOpenPanel(openPanel === p ? null : p);
+  };
+
+  const normalizedModelQuery = modelQuery.trim().toLowerCase();
+  const filteredWorkflows = normalizedModelQuery
+    ? workflows.filter(w =>
+        w.name.toLowerCase().includes(normalizedModelQuery) ||
+        w.id.toLowerCase().includes(normalizedModelQuery) ||
+        (w.description ?? '').toLowerCase().includes(normalizedModelQuery),
+      )
+    : workflows;
+  const modelKindLabel = (kind?: WorkflowSpec['kind']) => {
+    if (kind === 'image') return t('composer.modelKindImage');
+    if (kind === 'video') return t('composer.modelKindVideo');
+    return t('composer.modelKindOther');
   };
 
   const filteredAssets = mention
@@ -355,7 +630,98 @@ const Composer = forwardRef<ComposerHandle, {
       </div>
 
       <div className="composer-card">
-        <div className="composer-input-wrap">
+        <div className={`composer-body-row${mediaSlots.length > 0 ? ' has-slots' : ''}`}>
+          {mediaSlots.length > 0 && (
+            <div className="composer-slots" aria-label={t('composer.slotUploadHint')}>
+              <input
+                ref={unifiedSlotInputRef}
+                type="file"
+                accept={unifiedAccept}
+                multiple={totalRemaining > 1}
+                hidden
+                onChange={e => {
+                  const picked = Array.from(e.target.files ?? []);
+                  e.target.value = '';
+                  if (picked.length > 0) void uploadFilesToAvailableSlots(picked);
+                }}
+              />
+              {allSlotItems.map(item => (
+                <div key={item.id} className="composer-slot-card is-filled">
+                  <button
+                    type="button"
+                    className="composer-slot-preview-btn"
+                    title={`${item.slotLabel} · ${item.name}`}
+                    onClick={() => setPreviewAsset({
+                      kind: item.kind,
+                      name: item.name,
+                      filename: item.filename,
+                      url: item.url,
+                    })}
+                  >
+                    {item.kind === 'video' ? (
+                      <video src={item.url} muted playsInline preload="metadata" />
+                    ) : (
+                      <img src={item.url} alt={item.name} />
+                    )}
+                  </button>
+                  <button
+                    type="button"
+                    className="composer-slot-remove"
+                    title={t('composer.slotRemove')}
+                    aria-label={t('composer.slotRemove')}
+                    onClick={() => removeSlotItem(item.slotId, item.id)}
+                  >
+                    ×
+                  </button>
+                  <span className="composer-slot-tag" title={item.slotLabel}>{item.slotLabel}</span>
+                </div>
+              ))}
+              {hasSlotCapacity && (
+                <button
+                  type="button"
+                  className={[
+                    'composer-slot-card',
+                    'is-empty',
+                    missingRequiredSlots.length > 0 ? 'is-required' : '',
+                    missingRequiredSlots.length > 0 && (slotAttemptedSubmit || value.trim().length > 0) ? 'is-missing' : '',
+                    dragOverSlotId === '__unified__' ? 'is-drag-over' : '',
+                    uploadingSlotId === '__unified__' ? 'is-uploading' : '',
+                  ].filter(Boolean).join(' ')}
+                  title={unifiedSlotTitle}
+                  aria-label={`${unifiedSlotLabel} ${t('composer.slotUploadHint')}`}
+                  disabled={Boolean(uploadingSlotId)}
+                  onClick={() => unifiedSlotInputRef.current?.click()}
+                  onDragOver={e => {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    setDragOverSlotId('__unified__');
+                  }}
+                  onDragLeave={() => {
+                    setDragOverSlotId(curr => (curr === '__unified__' ? null : curr));
+                  }}
+                  onDrop={e => {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    setDragOverSlotId(null);
+                    const dropped = Array.from(e.dataTransfer.files ?? []);
+                    if (dropped.length > 0) void uploadFilesToAvailableSlots(dropped);
+                  }}
+                >
+                  <span className="composer-slot-plus" aria-hidden="true">
+                    {uploadingSlotId === '__unified__' ? '…' : '+'}
+                  </span>
+                  <span className="composer-slot-name">
+                    {(missingRequiredSlots.length > 0 ? '* ' : '') +
+                      unifiedSlotLabel +
+                      (Number.isFinite(totalMaxCapacity) && totalMaxCapacity > 1
+                        ? ` ${allSlotItems.length}/${totalMaxCapacity}`
+                        : '')}
+                  </span>
+                </button>
+              )}
+            </div>
+          )}
+          <div className="composer-input-wrap">
         {mention && filteredAssets.length > 0 && (
           <div className="mention-popup">
             {filteredAssets.map((asset, i) => (
@@ -495,10 +861,11 @@ const Composer = forwardRef<ComposerHandle, {
             }
             if (e.key === 'Enter' && !e.shiftKey) {
               e.preventDefault();
-              submit();
+              void submit();
             }
           }}
           />
+        </div>
         </div>
       </div>
 
@@ -525,22 +892,117 @@ const Composer = forwardRef<ComposerHandle, {
               <path d="M9 3.5v11M3.5 9h11" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" />
             </svg>
           </Button>
-          <div className="composer-model" title={t('composer.autoRouteHint')}>
-            <svg className="composer-model-icon" width="16" height="16" viewBox="0 0 24 24" fill="none" aria-hidden="true">
-              <defs>
-                <linearGradient id="composer-spark-gradient" x1="4" y1="3" x2="20" y2="21" gradientUnits="userSpaceOnUse">
-                  <stop stopColor="#8fc0ff" />
-                  <stop offset="1" stopColor="#3a7cf0" />
-                </linearGradient>
-              </defs>
-              <path d="M12 2.2c1.1 5.5 2.7 7.1 8.2 8.2v1.2c-5.5 1.1-7.1 2.7-8.2 8.2h-1.2c-1.1-5.5-2.7-7.1-8.2-8.2v-1.2c5.5-1.1 7.1-2.7 8.2-8.2h1.2Z" fill="url(#composer-spark-gradient)" />
-              <path d="M18.6 3.4c.4 2 1 2.6 3 3v.5c-2 .4-2.6 1-3 3h-.5c-.4-2-1-2.6-3-3v-.5c2-.4 2.6-1 3-3h.5Z" fill="#6aa4ff" />
-            </svg>
-            <span>{t('composer.autoRoute')}</span>
+          <div className="composer-model-wrap">
+            <Button
+              type="button"
+              variant="ghost"
+              size="sm"
+              className={`composer-model${openPanel === 'model' ? ' open' : ''}${selectedWorkflow ? ' is-custom' : ''}`}
+              onClick={() => toggle('model')}
+              aria-expanded={openPanel === 'model'}
+              aria-haspopup="listbox"
+              title={selectedWorkflow ? `${selectedWorkflow.name} (${selectedWorkflow.id})` : t('composer.selectModelTitle')}
+            >
+              <svg className="composer-model-icon" width="16" height="16" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+                <defs>
+                  <linearGradient id="composer-spark-gradient" x1="4" y1="3" x2="20" y2="21" gradientUnits="userSpaceOnUse">
+                    <stop stopColor="#8fc0ff" />
+                    <stop offset="1" stopColor="#3a7cf0" />
+                  </linearGradient>
+                </defs>
+                <path d="M12 2.2c1.1 5.5 2.7 7.1 8.2 8.2v1.2c-5.5 1.1-7.1 2.7-8.2 8.2h-1.2c-1.1-5.5-2.7-7.1-8.2-8.2v-1.2c5.5-1.1 7.1-2.7 8.2-8.2h1.2Z" fill="url(#composer-spark-gradient)" />
+                <path d="M18.6 3.4c.4 2 1 2.6 3 3v.5c-2 .4-2.6 1-3 3h-.5c-.4-2-1-2.6-3-3v-.5c2-.4 2.6-1 3-3h.5Z" fill="#6aa4ff" />
+              </svg>
+              <span className="composer-model-label">{selectedWorkflow ? selectedWorkflow.name : t('composer.autoRoute')}</span>
+              <svg className="composer-model-caret" width="11" height="11" viewBox="0 0 12 12" fill="none" aria-hidden="true">
+                <path d="M2.5 4.5 6 8l3.5-3.5" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" />
+              </svg>
+            </Button>
+            {openPanel === 'model' && (
+              <div className="composer-panel composer-model-panel" role="listbox" aria-label={t('composer.modelPanelTitle')}>
+                <div className="panel-title">{t('composer.modelPanelTitle')}</div>
+                {workflows.length > 6 && (
+                  <input
+                    type="search"
+                    className="composer-model-search"
+                    placeholder={t('composer.modelSearchPlaceholder')}
+                    value={modelQuery}
+                    autoFocus
+                    onChange={e => setModelQuery(e.target.value)}
+                  />
+                )}
+                <div className="composer-model-list">
+                  <button
+                    type="button"
+                    role="option"
+                    aria-selected={!selectedWorkflowId}
+                    className={`composer-model-option${!selectedWorkflowId ? ' is-selected' : ''}`}
+                    onClick={() => {
+                      setSelectedWorkflowId('');
+                      setOpenPanel(null);
+                    }}
+                  >
+                    <div className="composer-model-option-main">
+                      <span className="composer-model-option-name">{t('composer.autoRoute')}</span>
+                      <span className="composer-model-option-desc">{t('composer.autoRouteHint')}</span>
+                    </div>
+                    {!selectedWorkflowId && (
+                      <svg className="composer-model-check" width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+                        <path d="M3.2 8.2 6.5 11.4 12.8 4.8" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" />
+                      </svg>
+                    )}
+                  </button>
+                  {workflows.length === 0 ? (
+                    <div className="composer-model-empty">{t('composer.noModels')}</div>
+                  ) : filteredWorkflows.length === 0 ? (
+                    <div className="composer-model-empty">{t('composer.noModels')}</div>
+                  ) : (
+                    filteredWorkflows.map(wf => {
+                      const active = wf.id === selectedWorkflowId;
+                      return (
+                        <button
+                          key={wf.id}
+                          type="button"
+                          role="option"
+                          aria-selected={active}
+                          className={`composer-model-option${active ? ' is-selected' : ''}`}
+                          onClick={() => {
+                            setSelectedWorkflowId(wf.id);
+                            setOpenPanel(null);
+                          }}
+                        >
+                          <div className="composer-model-option-main">
+                            <div className="composer-model-option-top">
+                              <span className="composer-model-option-name">{wf.name}</span>
+                              <span className={`composer-model-kind is-${wf.kind ?? 'other'}`}>{modelKindLabel(wf.kind)}</span>
+                            </div>
+                            <span className="composer-model-option-desc" title={wf.description || wf.id}>
+                              {wf.description || wf.id}
+                            </span>
+                          </div>
+                          {active && (
+                            <svg className="composer-model-check" width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+                              <path d="M3.2 8.2 6.5 11.4 12.8 4.8" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" />
+                            </svg>
+                          )}
+                        </button>
+                      );
+                    })
+                  )}
+                </div>
+              </div>
+            )}
           </div>
         </div>
 
         <div className="composer-actions">
+          {missingRequiredSlots.length > 0 && (
+            <span className="composer-slot-warning" role="status">
+              {t('composer.slotMissingWarning', {
+                labels: missingRequiredSlots.map(s => s.label).join('、'),
+              })}
+            </span>
+          )}
           {disabled ? (
             <Button
               className="composer-stop"

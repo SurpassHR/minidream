@@ -83,6 +83,40 @@ describe('CanvasStore', () => {
     expect(store.get('board-r')?.title).toBe('新画布名称');
   });
 
+  it('preserves workflow metadata on omitted save and updates via updateWorkflow', () => {
+    store.save('wf-1', {
+      title: '短片',
+      nodes: [],
+      edges: [],
+      viewport: { x: 0, y: 0, scale: 1 },
+      workflow: { kind: 'short-video', stage: 'script' },
+    });
+
+    // 常规画布防抖保存不传 workflow 时不得擦除已有阶段
+    const savedWithoutWf = store.save('wf-1', {
+      nodes: [{ id: 't1', kind: 'text' }],
+      edges: [],
+      viewport: { x: 20, y: 30, scale: 1 },
+    });
+    expect(savedWithoutWf.workflow).toEqual({ kind: 'short-video', stage: 'script' });
+
+    const updated = store.updateWorkflow('wf-1', {
+      stage: 'assembly',
+      shotOrder: ['v1', 'v2'],
+      finalCut: {
+        draftId: 'draft-123',
+        url: '/api/drafts/draft-123/file',
+        clipNodeIds: ['v1', 'v2'],
+        createdAt: 1000,
+      },
+    });
+    expect(updated?.workflow?.stage).toBe('assembly');
+    expect(updated?.workflow?.shotOrder).toEqual(['v1', 'v2']);
+    expect(updated?.workflow?.finalCut?.draftId).toBe('draft-123');
+    expect(store.list().find(item => item.id === 'wf-1')?.workflowStage).toBe('assembly');
+    expect(store.updateWorkflow('missing', { stage: 'asset' })).toBeNull();
+  });
+
   it('rejects invalid canvas ids to prevent path traversal', () => {
     expect(() => store.get('../secret')).toThrow('Invalid canvas id');
     expect(() =>

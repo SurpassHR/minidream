@@ -9,23 +9,27 @@ import type { SessionAsset } from '../sessionAssets';
 
 export default function SessionAssetsPanel({
   assets,
+  embedded = false,
 }: {
   assets: SessionAsset[];
+  embedded?: boolean;
 }) {
   const { t } = useTranslation();
   const [lightboxAsset, setLightboxAsset] = useState<SessionAsset | null>(null);
 
   return (
-    <aside className="session-assets-panel" aria-label={t('assets.title')}>
-      <div className="session-assets-head">
-        <svg width="16" height="16" viewBox="0 0 18 18" fill="none" aria-hidden="true">
-          <rect x="2.5" y="3" width="13" height="12" rx="2" stroke="currentColor" strokeWidth="1.3" />
-          <circle cx="6.5" cy="7" r="1.2" fill="currentColor" />
-          <path d="m4.5 13 3.2-3.2 2.4 2.2 1.6-1.6 2.2 2.6" stroke="currentColor" strokeWidth="1.3" strokeLinecap="round" strokeLinejoin="round" />
-        </svg>
-        <span className="session-assets-title">{t('assets.title')}</span>
-        <span className="session-assets-count">{assets.length}</span>
-      </div>
+    <aside className={`session-assets-panel${embedded ? ' is-embedded' : ''}`} aria-label={t('assets.title')}>
+      {!embedded && (
+        <div className="session-assets-head">
+          <svg width="16" height="16" viewBox="0 0 18 18" fill="none" aria-hidden="true">
+            <rect x="2.5" y="3" width="13" height="12" rx="2" stroke="currentColor" strokeWidth="1.3" />
+            <circle cx="6.5" cy="7" r="1.2" fill="currentColor" />
+            <path d="m4.5 13 3.2-3.2 2.4 2.2 1.6-1.6 2.2 2.6" stroke="currentColor" strokeWidth="1.3" strokeLinecap="round" strokeLinejoin="round" />
+          </svg>
+          <span className="session-assets-title">{t('assets.title')}</span>
+          <span className="session-assets-count">{assets.length}</span>
+        </div>
+      )}
 
       <div className="session-assets-content">
         {assets.length === 0 ? (

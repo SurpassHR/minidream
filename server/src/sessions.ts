@@ -42,6 +42,8 @@ export interface ChatSession {
   updatedAt: number;
   /** 删除消息后递增；用于让 Agent 放弃旧的隐式 Pi 会话上下文。 */
   contextVersion?: number;
+  /** 绑定的工作流画布 ID（用于生成页自动分屏与双向同步） */
+  canvasId?: string;
   messages: StoredMessage[];
 }
 
@@ -55,6 +57,7 @@ export interface SessionMeta {
   title: string;
   createdAt: number;
   updatedAt: number;
+  canvasId?: string;
 }
 
 export class SessionError extends Error {
@@ -91,6 +94,7 @@ export function readSessions(file: string): SessionFile {
         createdAt: typeof s.createdAt === 'number' ? s.createdAt : Date.now(),
         updatedAt: typeof s.updatedAt === 'number' ? s.updatedAt : Date.now(),
         contextVersion: typeof s.contextVersion === 'number' && s.contextVersion >= 0 ? s.contextVersion : 0,
+        ...(typeof s.canvasId === 'string' && s.canvasId.trim() ? { canvasId: s.canvasId.trim() } : {}),
         messages: Array.isArray(s.messages) ? s.messages : [],
       })),
       activeId: typeof data.activeId === 'string' ? data.activeId : null,
@@ -108,13 +112,30 @@ function writeSessions(file: string, f: SessionFile): SessionFile {
   return f;
 }
 
-function toMeta(s: ChatSession): SessionMeta {
-  return { id: s.id, title: s.title, createdAt: s.createdAt, updatedAt: s.updatedAt };
+export function toSessionMeta(s: ChatSession): SessionMeta {
+  return {
+    id: s.id,
+    title: s.title,
+    createdAt: s.createdAt,
+    updatedAt: s.updatedAt,
+    ...(s.canvasId ? { canvasId: s.canvasId } : {}),
+  };
 }
 
 export function sessionList(file: string): { sessions: SessionMeta[]; activeId: string | null } {
   const f = readSessions(file);
-  return { sessions: f.sessions.map(toMeta), activeId: f.activeId };
+  return { sessions: f.sessions.map(toSessionMeta), activeId: f.activeId };
+}
+
+export function bindSessionCanvas(file: string, sessionId: string, canvasId: string | null): SessionFile {
+  const f = readSessions(file);
+  const s = f.sessions.find(x => x.id === sessionId);
+  if (!s) throw new SessionError('SESSION_NOT_FOUND', `会话不存在: ${sessionId}`);
+  const trimmed = typeof canvasId === 'string' ? canvasId.trim() : '';
+  if (trimmed) s.canvasId = trimmed;
+  else delete s.canvasId;
+  s.updatedAt = Date.now();
+  return writeSessions(file, f);
 }
 
 export function sessionMessages(file: string, id: string): StoredMessage[] {
@@ -383,6 +404,7 @@ export function forkSession(file: string, sessionId: string, messageIndex: numbe
     createdAt: now,
     updatedAt: now,
     contextVersion: 0,
+    ...(source.canvasId ? { canvasId: source.canvasId } : {}),
     messages,
   };
   f.sessions.push(branch);

@@ -10,6 +10,8 @@ export type AnyCanvasNode = Record<string, any> & {
   height: number;
   zIndex: number;
   title: string;
+  stage?: CanvasStageColumn;
+  selected?: boolean;
 };
 
 export type AnyCanvasEdge = Record<string, any> & {
@@ -48,18 +50,29 @@ function findNextYInColumn(nodes: AnyCanvasNode[], x: number, gap = 52, startY =
 }
 
 export function summarizeCanvasForLlm(doc: CanvasDocument): Record<string, unknown> {
+  const outputSourceByTarget = new Map<string, string>();
+  for (const edge of doc.edges as AnyCanvasEdge[]) {
+    if (edge.kind === 'output') {
+      outputSourceByTarget.set(edge.targetId, edge.sourceId);
+    }
+  }
+
   const nodes = (doc.nodes as AnyCanvasNode[]).map(node => {
     const base: Record<string, unknown> = {
       id: node.id,
       kind: node.kind,
       title: node.title,
+      ...(node.stage ? { stage: node.stage } : {}),
       x: node.x,
       y: node.y,
     };
     if (node.kind === 'text') {
       base.tone = node.tone;
-      base.content = typeof node.content === 'string' ? node.content.slice(0, 600) : '';
+      base.content = typeof node.content === 'string' ? node.content.slice(0, 800) : '';
     } else if (node.kind === 'image' || node.kind === 'video') {
+      base.selected = node.selected === true;
+      const sourceGeneratorId = outputSourceByTarget.get(node.id);
+      if (sourceGeneratorId) base.sourceGeneratorId = sourceGeneratorId;
       if (node.assetId) base.assetId = node.assetId;
       if (node.naturalWidth && node.naturalHeight) {
         base.size = `${node.naturalWidth}x${node.naturalHeight}`;
@@ -98,12 +111,22 @@ export function summarizeCanvasForLlm(doc: CanvasDocument): Record<string, unkno
   return {
     id: doc.id,
     title: doc.title,
+    ...(doc.workflow ? { workflow: doc.workflow } : {}),
     updatedAt: doc.updatedAt,
     nodeCount: nodes.length,
     edgeCount: edges.length,
     nodes,
     edges,
   };
+}
+
+export function formatCanvasContextForAgent(doc: CanvasDocument): string {
+  const summary = summarizeCanvasForLlm(doc);
+  return [
+    '【当前绑定工作流画布状态】',
+    '以下是用户右侧分屏画布的实时单一事实源（用户在分屏中的手动修改、删改节点与 selected=true 的采用版本均优先于旧对话记忆）：',
+    JSON.stringify(summary, null, 2),
+  ].join('\n');
 }
 
 export interface AddCanvasNodeInput {
@@ -153,6 +176,7 @@ export function addCanvasNodes(
         id,
         kind: 'text',
         title: input.title?.trim() || '剧本 / 笔记',
+        stage: defaultStage,
         x: colX,
         y: colY,
         width: input.width ?? 320,
@@ -175,6 +199,7 @@ export function addCanvasNodes(
         id,
         kind: 'generator',
         title: input.title?.trim() || workflowId,
+        stage: defaultStage,
         x: colX,
         y: colY,
         width: input.width ?? 380,
@@ -359,7 +384,10 @@ export function appendTaskOutputsToCanvas(
   }
 
   const mediaOutputs = (task.outputs ?? []).filter(o => o.kind === 'image' || o.kind === 'video');
-  const existingOutCount = edges.filter(e => e.sourceId === generatorNodeId && e.kind === 'output').length;
+  const existingOutputIds = new Set(
+    edges.filter(e => e.sourceId === generatorNodeId && e.kind === 'output').map(e => e.targetId),
+  );
+  const existingOutCount = existingOutputIds.size;
   let z = nextZ(nodes);
   const spawnedNodes: AnyCanvasNode[] = [];
   const spawnedEdges: AnyCanvasEdge[] = [];
@@ -373,6 +401,8 @@ export function appendTaskOutputsToCanvas(
       id: outId,
       kind: output.kind === 'video' ? 'video' : 'image',
       title: output.filename || `Output #${existingOutCount + idx + 1}`,
+      ...(genNode.stage ? { stage: genNode.stage } : {}),
+      selected: idx === 0,
       x: Math.round((Number(genNode.x) || 0) + (Number(genNode.width) || 320) + 96),
       y: Math.round((Number(genNode.y) || 0) + (existingOutCount + idx) * 260),
       width: 300,
@@ -401,12 +431,17 @@ export function appendTaskOutputsToCanvas(
     });
   });
 
+  const hasNewMedia = mediaOutputs.length > 0;
   const nextNodes = [
-    ...nodes.map(n =>
-      n.id === generatorNodeId
-        ? { ...n, status: 'done', progress: 100, activeTaskId: undefined, error: undefined }
-        : n,
-    ),
+    ...nodes.map(n => {
+      if (n.id === generatorNodeId) {
+        return { ...n, status: 'done', progress: 100, activeTaskId: undefined, error: undefined };
+      }
+      if (hasNewMedia && existingOutputIds.has(n.id) && (n.kind === 'image' || n.kind === 'video')) {
+        return { ...n, selected: false };
+      }
+      return n;
+    }),
     ...spawnedNodes,
   ];
   const nextEdges = [...edges, ...spawnedEdges];

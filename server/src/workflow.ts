@@ -14,6 +14,8 @@ export interface WorkflowInput {
   classType: string;
   defaultValue?: unknown;
   required?: boolean;
+  min?: number;
+  max?: number;
   primary?: boolean;
   description?: string;
   hidden?: boolean;
@@ -102,7 +104,7 @@ function labelOf(name: string): string {
 }
 
 function inputKind(spec: GatewayInputSpec): 'text' | 'image' | 'video' {
-  if (spec.type === 'file' || spec.role === 'reference_image' || spec.media_kind) {
+  if (spec.type === 'file' || spec.type === 'file_list' || spec.role === 'reference_image' || spec.media_kind) {
     if (spec.media_kind === 'video') return 'video';
     if (spec.media_kind === 'audio') return 'video';
     return 'image';
@@ -154,6 +156,8 @@ export function toWorkflowSpec(gw: GatewayWorkflow): WorkflowSpec {
         field: name,
         classType: '',
         required: raw.required === true,
+        ...(typeof raw.min === 'number' ? { min: raw.min } : {}),
+        ...(typeof raw.max === 'number' ? { max: raw.max } : {}),
         ...(hasDefault !== undefined ? { defaultValue: hasDefault } : {}),
       });
       continue;

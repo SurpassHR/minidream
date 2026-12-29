@@ -226,6 +226,7 @@ export type StreamChatEvent =
   | { type: 'task:canceled'; taskId: string; task?: TaskItem }
   | { type: 'agent:error'; error: string }
   | { type: 'session:renamed'; sessionId: string; title: string }
+  | { type: 'session:canvas_bound'; sessionId: string; canvasId: string; title: string; stage?: ShortVideoStage }
   | { type: 'agent:end'; sessionId?: string; totalTokens?: number; canceled?: boolean };
 
 export interface ChatMessage {
@@ -283,6 +284,9 @@ export interface WorkflowInput {
   defaultValue?: unknown;
   /** 是否必须由用户提供（素材缺失或工作流强依赖） */
   required?: boolean;
+  /** file_list 等槽位的最小/最大数量约束 */
+  min?: number;
+  max?: number;
   /** 工作流显式标记的提示词注入目标（_meta.promptPlaceholder） */
   primary?: boolean;
   hidden?: boolean;
@@ -955,8 +959,8 @@ export async function refreshGatewayModels(): Promise<{
 export interface SendChatOptions {
   workflowId?: string;
   params?: Record<string, unknown>;
-  images?: { name?: string; dataUrl: string }[];
-  videos?: { name?: string; dataUrl: string }[];
+  images?: { name?: string; dataUrl: string; slotId?: string; slotLabel?: string }[];
+  videos?: { name?: string; dataUrl: string; slotId?: string; slotLabel?: string }[];
   assets?: Array<{
     kind: 'image' | 'video';
     url: string;
@@ -992,6 +996,21 @@ export async function uploadImageAsset(dataUrl: string, name: string): Promise<{
   url: string;
 }> {
   return http('/api/assets/image', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ dataUrl, name }),
+  });
+}
+
+export async function uploadVideoAsset(dataUrl: string, name: string): Promise<{
+  kind: 'video';
+  name?: string;
+  filename: string;
+  subfolder?: string;
+  type?: string;
+  url: string;
+}> {
+  return http('/api/assets/video', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ dataUrl, name }),
@@ -1260,11 +1279,23 @@ export interface SessionMeta {
   title: string;
   createdAt: number;
   updatedAt: number;
+  canvasId?: string;
 }
 
 export interface SessionsResponse {
   sessions: SessionMeta[];
   activeId: string | null;
+}
+
+export async function bindSessionCanvas(
+  sessionId: string,
+  canvasId: string | null,
+): Promise<{ ok: boolean; sessions: SessionMeta[]; activeId: string | null }> {
+  return http(`/api/sessions/${encodeURIComponent(sessionId)}/canvas`, {
+    method: 'PATCH',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ canvasId }),
+  });
 }
 
 export async function fetchSessions(): Promise<SessionsResponse> {
@@ -1377,6 +1408,22 @@ export function openJobEvents(jobId: string, onEvent: (evt: JobEvent) => void): 
 
 /* ---------------- 画布持久化与真实生成 API ---------------- */
 
+export type ShortVideoStage = 'concept' | 'script' | 'asset' | 'video' | 'assembly';
+
+export interface CanvasFinalCutRecord {
+  draftId: string;
+  url: string;
+  clipNodeIds: string[];
+  createdAt: number;
+}
+
+export interface CanvasWorkflowMeta {
+  kind: 'short-video';
+  stage: ShortVideoStage;
+  shotOrder?: string[];
+  finalCut?: CanvasFinalCutRecord;
+}
+
 export interface CanvasViewportData {
   x: number;
   y: number;
@@ -1390,6 +1437,7 @@ export interface CanvasDocument {
   nodes: unknown[];
   edges: unknown[];
   viewport: CanvasViewportData;
+  workflow?: CanvasWorkflowMeta;
   createdAt: number;
   updatedAt: number;
 }
@@ -1398,6 +1446,7 @@ export interface CanvasSummary {
   id: string;
   title: string;
   nodeCount: number;
+  workflowStage?: ShortVideoStage;
   createdAt: number;
   updatedAt: number;
 }
@@ -1440,12 +1489,42 @@ export async function saveCanvas(
     nodes: unknown[];
     edges: unknown[];
     viewport: CanvasViewportData;
+    workflow?: CanvasWorkflowMeta | null;
   },
 ): Promise<{ ok: boolean; canvas: CanvasDocument }> {
   return http(`/api/canvases/${encodeURIComponent(id)}`, {
     method: 'PUT',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(payload),
+  });
+}
+
+export async function updateCanvasWorkflow(
+  id: string,
+  patch: { stage?: ShortVideoStage; shotOrder?: string[] },
+): Promise<{ ok: boolean; canvas: CanvasDocument }> {
+  return http(`/api/canvases/${encodeURIComponent(id)}/workflow`, {
+    method: 'PATCH',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(patch),
+  });
+}
+
+export async function exportCanvasVideo(
+  id: string,
+  clipNodeIds: string[],
+  title?: string,
+): Promise<{
+  ok: boolean;
+  url: string;
+  finalCut: CanvasFinalCutRecord;
+  canvas: CanvasDocument;
+  draft: { id: string; filename: string; kind: string; size: number; createdAt: number };
+}> {
+  return http(`/api/canvases/${encodeURIComponent(id)}/export`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ clipNodeIds, ...(title ? { title } : {}) }),
   });
 }
 

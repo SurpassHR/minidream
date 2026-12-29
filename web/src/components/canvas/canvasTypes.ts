@@ -23,6 +23,7 @@ export interface CanvasRect {
 export type TextNoteTone = 'neutral' | 'blue' | 'amber' | 'green';
 export type GeneratorStatus = 'idle' | 'queued' | 'running' | 'done';
 export type ResizeCorner = 'nw' | 'ne' | 'sw' | 'se';
+export type CanvasStageColumn = 'script' | 'asset' | 'scene' | 'video';
 
 export interface CanvasNodeBase {
   id: string;
@@ -32,6 +33,7 @@ export interface CanvasNodeBase {
   height: number;
   zIndex: number;
   title: string;
+  stage?: CanvasStageColumn;
 }
 
 export interface ImageCanvasNode extends CanvasNodeBase {
@@ -40,6 +42,7 @@ export interface ImageCanvasNode extends CanvasNodeBase {
   naturalWidth?: number;
   naturalHeight?: number;
   assetId?: string;
+  selected?: boolean;
   generation?: LightboxImage['generation'];
 }
 
@@ -49,6 +52,7 @@ export interface VideoCanvasNode extends CanvasNodeBase {
   naturalWidth?: number;
   naturalHeight?: number;
   assetId?: string;
+  selected?: boolean;
   generation?: LightboxImage['generation'];
 }
 

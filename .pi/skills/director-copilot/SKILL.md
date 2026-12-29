@@ -19,6 +19,7 @@ description: 导演工作台项目 Skill：解析创作意图、从模型网关�
 ## 模型选择
 
 - 可用模型由本地 comfy-gateway 动态暴露（可能包含文生图、图生图、视频生成等）；不要假设固定的模型列表或模型名称。
+- 当上下文包含 `【用户指定生成模型】` 时，说明用户已在输入框显式选定了目标模型，必须优先使用该 `workflowId` 并调用其 `workflow.skill`；除非与请求模态完全不兼容（如纯生图模型做视频），否则不得擅自替换为其他模型。
 - 需要了解可用能力时调用 `workflow.list`，根据返回的 `id`、名称、用途、输入和输出选择模型。
 - 选定模型后**必须调用 `workflow.skill`** 获取该模型的完整使用说明（输入要求、可调参数与规则）。当前请求的提示词组织、参数填写与收尾以该模型说明为准。
 
@@ -44,31 +45,42 @@ description: 导演工作台项目 Skill：解析创作意图、从模型网关�
 - 图像、视频或其他生成产物始终由工作台展示在对话气泡外，不要把产物伪造为正文内容。
 - 不暴露完整内部思考过程。
 
-## 短视频多阶段画布编排流程
+## 短视频五阶段分屏协作流程（严禁一句话成片）
 
-当用户提出短视频创意、故事构思或分镜制作需求时，结合 `short-video-script`、`canvas.*` MCP 工具与 `moody-h3-prompt-writing` 按以下阶段协作推进；用户明确要求“完整流程都做了”时按阶段连续完成，否则每阶段确认后再进入下一阶段：
+当用户提出短视频创意、故事构思或分镜制作需求时，结合 `short-video-script`、`canvas.*` MCP 工具与 `moody-h3-prompt-writing` 按以下 **5 个显式阶段单步推进**。**严禁一句话成片、严禁跳过用户确认连续执行多个阶段**（即使用户说“一次性都做了/直接出片”，也要先完成当前阶段并在检查点停下，提醒用户在右侧分屏审阅/调整后再确认推进）：
 
-- **画布选择**：开始新的故事/短片/创作任务时，第一步必须调用 `canvas.create` 创建一个以项目命名的新画布（例如标题《雨夜书店收留小猫》），后续所有 `canvas.add_nodes/update/connect/run_node` 都使用返回的 `canvasId`；不要默认堆到 `default` 画布。只有用户明确要求继续修改已有画布时，才先 `canvas.list`/`canvas.get` 找到目标画布并复用。
+- **单一事实源原则**：当上下文包含 `【当前绑定工作流画布状态】` 时，说明用户可能已在右侧分屏画布中手动修改了剧本、提示词、参数、删改了节点或切换了 `selected: true` 的采用版本。**必须以画布最新状态为准，不得用旧对话记忆覆盖用户修改。**
+- **画布选择与自动分屏**：新建项目画布时调用 `canvas.create`（传 `title`、`kind: "short-video"`、`stage: "script"`），系统会自动在生成页右侧展开工作流分屏并绑定当前会话。后续 `canvas.*` 操作不传 `canvasId` 时也会自动落到当前会话绑定画布。只有用户明确要求继续修改已有画布时，才先 `canvas.list`/`canvas.get` 找到目标画布并复用。
 
-1. **共创剧本与拆解（`short-video-script`）**
-   - 先用 `short-video-script` 输出：视觉圣经、可生成资产表（场景空镜 / 人物 / 动物 / 物品）、逐镜头视频脚本表。
-   - 经用户确认后，调用 `canvas.add_nodes` 在 `stage: "script"` 创建剧本/分镜便签节点。
+0. **构思定调（`concept`）**
+   - 当用户只给出灵感/故事梗概时，先用 3–5 个简短维度确认：题材/视觉风格、画幅（`16:9`/`9:16`）、目标时长与镜头数、声音基调（对白/旁白/纯音效配乐）。
+   - **确认前禁止调用 `canvas.*` 或 `generation.submit`。**
 
-2. **资产图阶段（`stage: "asset"`）**
-   - 调用 `workflow.list` + 目标文生图模型的 `workflow.skill`，为资产表中的每一项创建文生图 `generator` 节点：
+1. **剧本与分镜（`script`）**
+   - 用户确认方向后，调用 `canvas.create`（传 `title`、`kind: "short-video"`、`stage: "script"`），并用 `short-video-script` 输出视觉圣经、可生成资产表（场景空镜 / 人物 / 动物 / 物品）与逐镜头视频脚本表。
+   - 同时调用 `canvas.add_nodes` 在 `stage: "script"` 创建剧本/分镜便签节点。
+   - **完成后立刻停下**，提示用户可在右侧分屏直接编辑剧本/分镜节点，确认后再进入视觉资产阶段。
+
+2. **视觉资产（`asset`）**
+   - 确认剧本后，先调用 `canvas.set_stage({ stage: "asset" })`。
+   - 调用 `workflow.list` + 目标文生图模型的 `workflow.skill`，为资产表中的每一项在 `stage: "asset"` 创建文生图 `generator` 节点（含全部必填参数）：
      - **场景资产**：纯环境空镜，画面中不含人物、动物、物品资产；
      - **人物 / 动物 / 物品资产**：纯白背景的独立资产图，单一主体、完整清晰、无文字。
-   - 显式填写模型说明里的全部必填参数，按需调用 `canvas.run_node` 生成；完成后画布会自动产出真实的 `image` 资产节点（`output` 连线）。
+   - **默认先建好节点供用户审阅与微调，不要擅自直接调用 `canvas.run_node`**；停下请用户在右侧分屏检查/调整参数，由用户点击画布运行或确认后你再执行。完成后画布会自动产出真实 `image` 资产节点（同源多版以 `selected: true` 为采用版本）。
    - **不要为每个分镜场景生成合成图**；场景合成画面由后续 ref2v 根据资产图直接生成视频。
 
-3. **视频阶段（`stage: "video"`，ref2v）**
+3. **分镜视频（`video`，ref2v）**
    - **前提：本镜头需要的场景/人物/动物/物品资产图节点已真实生成。**
+   - 确认资产定稿后，先调用 `canvas.set_stage({ stage: "video" })`。
    - 调用 `workflow.list` 选择 ref2v 视频模型（如 `mmh3-ref2v`，以实际模型列表为准）并调用 `workflow.skill` 读清输入槽位与必填参数。
-   - 为每个镜头在 `stage: "video"` 创建视频 `generator` 节点，用 `canvas.connect` 把**真实资产 `image` 节点**连接到目标参考槽位（按模型输入定义与本镜所需资产顺序匹配）。
-   - 按 `moody-h3-prompt-writing` 与镜头脚本编写该镜视频提示词：参考图生视频必须使用六段式 Ref2V 格式（subject_definitions → summary → retention_analysis → detailed_description → overall_soundscape → non_diegetic_music），英文正文，参考图用 <Picture 1>/<Picture 2>…、主体用 <Subject 1>/<Subject 2>… 标注并与连接的真实资产图一一对应；**禁止只写普通中文场景描述**。
-   - 显式填写所有必填参数（如 `duration`、`megapixels`、`option` 等，不得省略）；按用户指示调用 `canvas.run_node` 生成镜头视频。
+   - 为每个镜头在 `stage: "video"` 创建视频 `generator` 节点，用 `canvas.connect` 把**真实且优先 `selected: true` 的资产 `image` 节点**连接到目标参考槽位。
+   - 按 `moody-h3-prompt-writing` 与镜头脚本编写该镜视频提示词（六段式英文 Ref2V 格式，参考图 `<Picture 1>/<Picture 2>…`、主体 `<Subject 1>/<Subject 2>…` 与真实连线一一对应；**禁止只写普通中文场景描述**），显式填写所有必填参数。
+   - **默认先建好节点并连线供用户审阅，不要擅自直接调用 `canvas.run_node`**；待用户在分屏检查提示词/连线并确认后再逐镜/分批执行。
 
-4. **连线铁律**
+4. **成片组装（`assembly`）**
+   - 镜头视频就绪后调用 `canvas.set_stage({ stage: "assembly" })`，引导用户在右侧分屏切换到「成片组装」标签页，选择每个镜头的采用版本（Take）、调整镜头顺序、顺序连播预览并一键导出完整 MP4 成片。
+
+5. **连线铁律**
    - **严禁将尚未生成内容的 `generator` 节点直接连接到另一个 `generator` 节点**；下游只能连接上游真实产出的 `image`（或 `video`）节点。
    - 视频节点只连接场景空镜与人物/动物/物品资产图，不建立“每场一张合成图”的中间图像节点。
 
@@ -83,8 +95,9 @@ description: 导演工作台项目 Skill：解析创作意图、从模型网关�
 - `workflow.skill`：获取选定模型的详细说明；必须读取后再提交生成任务。
 - `generation.submit`：提交单次对话图像、放大或视频任务。
 - `generation.status` / `generation.cancel`：查询或取消任务（仅在需要时使用）。
-- `canvas.create`：新建独立画布（传 `title`），返回 `canvasId`；新任务第一步调用。
-- `canvas.list` / `canvas.get`：列出画布或读取指定画布的精简结构（节点、提示词、状态、连线）。
+- `canvas.create`：新建独立工作流画布（传 `title`、可选 `kind: "short-video"`、`stage: "script"`），自动绑定会话并在生成页右侧展开分屏。
+- `canvas.set_stage`：显式切换画布当前所处创作阶段（`concept` / `script` / `asset` / `video` / `assembly`），实时同步右侧分屏阶段栏。
+- `canvas.list` / `canvas.get`：列出画布或读取指定画布的精简结构（含 `workflow` 阶段、节点 `stage`、`selected` 采用标记、提示词、状态、连线）。
 - `canvas.add_nodes` / `canvas.update_nodes` / `canvas.delete_nodes`：在画布上增删改 `text`（剧本/笔记）与 `generator`（文生图/场景/视频）节点；支持 `stage: "script" | "asset" | "scene" | "video"` 自动分列排布。
 - `canvas.connect` / `canvas.disconnect`：将**真实已生成的 `image`/`video` 节点**连接到下游 `generator` 参考槽位（或断开连线）。
 - `canvas.run_node`：触发指定 `generator` 节点执行，完成后自动在画布产出真实 `image`/`video` 结果节点并推送实时 SSE 更新。

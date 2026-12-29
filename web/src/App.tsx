@@ -3,6 +3,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import i18n from './i18n';
 import {
+  bindSessionCanvas,
   fetchGenerateData,
   sendChatStream,
   fetchWorkflows,
@@ -29,6 +30,7 @@ import {
   renameSession as apiRenameSession,
   selectSession as apiSelectSession,
   setMessageVersion,
+  updateCanvasWorkflow,
   updateLastMessage,
   type CanvasSummary,
   type ChatMessage,
@@ -36,6 +38,7 @@ import {
   type ComfyStatus,
   type GenerateData,
   type JobEvent,
+  type ShortVideoStage,
   type WorkflowSpec,
   type ActionCardData,
   type TaskItem,
@@ -53,11 +56,12 @@ import ChatView from './components/ChatView';
 import DraftsView from './components/DraftsView';
 import AssetsView from './components/AssetsView';
 import CanvasWorkspace from './components/canvas/CanvasWorkspace';
-import SessionAssetsPanel from './components/SessionAssetsPanel';
+import GenerateSplitPanel, { type GenerateSplitTab } from './components/GenerateSplitPanel';
 import { extractSessionAssets, findMentionedSessionAssets, type SessionAsset } from './sessionAssets';
 import './App.css';
 
 const ASSETS_RATIO_KEY = 'minidream.assetsRatio';
+const WORKFLOW_RATIO_KEY = 'minidream.workflowRatio';
 const NAV_STORAGE_KEY = 'minidream.activeNav';
 const NAV_IDS = new Set(['inspiration', 'generate', 'drafts', 'assets', 'canvas']);
 const DEFAULT_CANVAS_ID = 'default';
@@ -105,17 +109,26 @@ function upsertCanvasSummary(list: CanvasSummary[], summary: CanvasSummary): Can
   return next.sort((a, b) => b.updatedAt - a.updatedAt);
 }
 const DEFAULT_ASSETS_RATIO = 0.5;
+const DEFAULT_WORKFLOW_RATIO = 0.58;
 const MIN_ASSETS_RATIO = 0.28;
-const MAX_ASSETS_RATIO = 0.72;
+const MAX_ASSETS_RATIO = 0.75;
 
-function readAssetsRatio(): number {
+function readStoredRatio(key: string, fallback: number): number {
   try {
-    const saved = Number(localStorage.getItem(ASSETS_RATIO_KEY));
+    const saved = Number(localStorage.getItem(key));
     if (Number.isFinite(saved) && saved >= MIN_ASSETS_RATIO && saved <= MAX_ASSETS_RATIO) return saved;
   } catch {
     /* ignore unavailable storage */
   }
-  return DEFAULT_ASSETS_RATIO;
+  return fallback;
+}
+
+function readAssetsRatio(): number {
+  return readStoredRatio(ASSETS_RATIO_KEY, DEFAULT_ASSETS_RATIO);
+}
+
+function readWorkflowRatio(): number {
+  return readStoredRatio(WORKFLOW_RATIO_KEY, DEFAULT_WORKFLOW_RATIO);
 }
 
 function clampAssetsRatio(ratio: number, areaWidth: number): number {
@@ -377,10 +390,17 @@ export default function App() {
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [sidebarOpen, setSidebarOpen] = useState(() => window.innerWidth > 900);
   const [assetsOpen, setAssetsOpen] = useState(false);
+  const [splitTab, setSplitTab] = useState<GenerateSplitTab>('assets');
   const [assetsRatio, setAssetsRatio] = useState(readAssetsRatio);
+  const [workflowRatio, setWorkflowRatio] = useState(readWorkflowRatio);
   const [assetsResizing, setAssetsResizing] = useState(false);
   const [pendingAssets, setPendingAssets] = useState<SessionAsset[]>([]);
   const sessionAssets = useMemo(() => [...extractSessionAssets(messages), ...pendingAssets], [messages, pendingAssets]);
+  const boundCanvasId = useMemo(
+    () => conversations.find(c => c.id === activeConv)?.canvasId ?? null,
+    [conversations, activeConv],
+  );
+  const activeSplitRatio = splitTab === 'assets' ? assetsRatio : workflowRatio;
   const [theme, setTheme] = useState<'light' | 'dark'>(() => {
     const saved = localStorage.getItem('theme');
     const t: 'light' | 'dark' =
@@ -401,7 +421,9 @@ export default function App() {
   const streamSessionRef = useRef<string | null>(null);
   const assetsCountRef = useRef(0);
   const sheetAreaRef = useRef<HTMLDivElement>(null);
-  const assetsRatioRef = useRef(assetsRatio);
+  const splitTabRef = useRef<GenerateSplitTab>(splitTab);
+  splitTabRef.current = splitTab;
+  const assetsRatioRef = useRef(activeSplitRatio);
   const assetsResizeRef = useRef<{ left: number; width: number; pointerId: number } | null>(null);
 
   useEffect(() => {
@@ -417,20 +439,30 @@ export default function App() {
   }, []);
 
   useEffect(() => {
+    assetsRatioRef.current = activeSplitRatio;
+  }, [activeSplitRatio]);
+
+  useEffect(() => {
     const count = sessionAssets.length;
-    if (count === 0) setAssetsOpen(false);
-    else if (assetsCountRef.current === 0 && window.innerWidth > 900) setAssetsOpen(true);
+    if (count === 0) {
+      if (!boundCanvasId && splitTabRef.current === 'assets') setAssetsOpen(false);
+    } else if (assetsCountRef.current === 0 && window.innerWidth > 900 && !boundCanvasId) {
+      setSplitTab('assets');
+      setAssetsOpen(true);
+    }
     assetsCountRef.current = count;
-  }, [sessionAssets.length]);
+  }, [sessionAssets.length, boundCanvasId]);
 
   const applyAssetsRatio = (next: number) => {
     assetsRatioRef.current = next;
-    setAssetsRatio(next);
+    if (splitTabRef.current === 'assets') setAssetsRatio(next);
+    else setWorkflowRatio(next);
   };
 
   const persistAssetsRatio = () => {
     try {
-      localStorage.setItem(ASSETS_RATIO_KEY, String(Number(assetsRatioRef.current.toFixed(4))));
+      const key = splitTabRef.current === 'assets' ? ASSETS_RATIO_KEY : WORKFLOW_RATIO_KEY;
+      localStorage.setItem(key, String(Number(assetsRatioRef.current.toFixed(4))));
     } catch {
       /* ignore unavailable storage */
     }
@@ -478,9 +510,35 @@ export default function App() {
 
   const resetAssetsRatio = () => {
     const width = sheetAreaRef.current?.getBoundingClientRect().width ?? 0;
-    applyAssetsRatio(clampAssetsRatio(DEFAULT_ASSETS_RATIO, width));
+    const fallback = splitTabRef.current === 'assets' ? DEFAULT_ASSETS_RATIO : DEFAULT_WORKFLOW_RATIO;
+    applyAssetsRatio(clampAssetsRatio(fallback, width));
     persistAssetsRatio();
   };
+
+  const handleCanvasBound = useCallback(
+    (event: { sessionId: string; canvasId: string; title: string; stage?: ShortVideoStage }) => {
+      setConversations(prev =>
+        prev.map(c => (c.id === event.sessionId ? { ...c, canvasId: event.canvasId } : c)),
+      );
+      setCanvasList(prev => {
+        const existing = prev.find(item => item.id === event.canvasId);
+        const now = Date.now();
+        return upsertCanvasSummary(prev, {
+          id: event.canvasId,
+          title: event.title || existing?.title || event.canvasId,
+          nodeCount: existing?.nodeCount ?? 0,
+          ...(event.stage ? { workflowStage: event.stage } : existing?.workflowStage ? { workflowStage: existing.workflowStage } : {}),
+          createdAt: existing?.createdAt ?? now,
+          updatedAt: Math.max(existing?.updatedAt ?? 0, now),
+        });
+      });
+      if (activeConvRef.current === event.sessionId) {
+        setSplitTab(event.stage === 'assembly' ? 'assembly' : 'workflow');
+        setAssetsOpen(true);
+      }
+    },
+    [],
+  );
 
   const refreshComfyStatus = useCallback(() => {
     fetchComfyStatus()
@@ -523,6 +581,11 @@ export default function App() {
         setConversations(r.sessions);
         if (r.activeId) {
           setActiveConv(r.activeId);
+          const activeMeta = r.sessions.find(s => s.id === r.activeId);
+          if (activeMeta?.canvasId && window.innerWidth > 900) {
+            setSplitTab('workflow');
+            setAssetsOpen(true);
+          }
           return fetchSessionMessages(r.activeId).then(msgs => {
             if (alive) {
               setMessages(msgs);
@@ -675,6 +738,9 @@ export default function App() {
               prev.map(c => (c.id === event.sessionId ? { ...c, title: event.title } : c)),
             );
           }
+          if (event.type === 'session:canvas_bound') {
+            handleCanvasBound(event);
+          }
           setMessages(previous => mergeStreamEvent(previous, event, event.type === 'agent:end'));
           if (event.type === 'agent:end') {
             setSending(false);
@@ -795,6 +861,9 @@ export default function App() {
             setConversations(prev =>
               prev.map(c => (c.id === event.sessionId ? { ...c, title: event.title } : c)),
             );
+          }
+          if (event.type === 'session:canvas_bound') {
+            handleCanvasBound(event);
           }
 
           // 该流已不属于当前展示的会话（用户已切换/新建/删除会话）→ 丢弃后续 UI 更新，
@@ -1151,6 +1220,15 @@ export default function App() {
     setActiveConv(id);
     setLoadedConv(null);
     setMessages([]);
+    const targetMeta = conversations.find(c => c.id === id);
+    if (targetMeta?.canvasId) {
+      if (window.innerWidth > 900) {
+        setSplitTab('workflow');
+        setAssetsOpen(true);
+      }
+    } else if (splitTabRef.current !== 'assets') {
+      setSplitTab('assets');
+    }
     void apiSelectSession(id).catch(() => undefined);
     fetchSessionMessages(id)
       .then(msgs => {
@@ -1314,6 +1392,78 @@ export default function App() {
     setOpenCanvasTabIds(prev => (prev.includes(id) ? prev : [...prev, id]));
     setActiveCanvasId(id);
     setActiveNav('canvas');
+  };
+
+  const handleCreateWorkflowCanvasForSession = async () => {
+    const conv = conversations.find(c => c.id === activeConv);
+    const title = conv?.title && conv.title !== t('app.newChatTitle')
+      ? conv.title
+      : t('canvas.tabs.untitled');
+    const id = `canvas-${Date.now().toString(36)}`;
+    try {
+      const res = await saveCanvas(id, {
+        title,
+        nodes: [],
+        edges: [],
+        viewport: { x: 60, y: 60, scale: 1 },
+        workflow: { kind: 'short-video', stage: 'script' },
+      });
+      const doc = res.canvas;
+      setCanvasList(prev =>
+        upsertCanvasSummary(prev, {
+          id: doc.id,
+          title: doc.title,
+          nodeCount: doc.nodes.length,
+          workflowStage: doc.workflow?.stage,
+          createdAt: doc.createdAt,
+          updatedAt: doc.updatedAt,
+        }),
+      );
+      if (activeConv) {
+        const bound = await bindSessionCanvas(activeConv, doc.id);
+        setConversations(bound.sessions);
+      }
+      setSplitTab('workflow');
+      setAssetsOpen(true);
+    } catch {
+      /* ignore */
+    }
+  };
+
+  const handleBindCanvasToSession = async (canvasId: string) => {
+    if (!activeConv) return;
+    try {
+      const bound = await bindSessionCanvas(activeConv, canvasId);
+      setConversations(bound.sessions);
+      setSplitTab('workflow');
+      setAssetsOpen(true);
+    } catch {
+      /* ignore */
+    }
+  };
+
+  const handleOpenFullCanvas = (canvasId: string) => {
+    setOpenCanvasTabIds(prev => (prev.includes(canvasId) ? prev : [...prev, canvasId]));
+    setActiveCanvasId(canvasId);
+    setActiveNav('canvas');
+  };
+
+  const handleAdvanceWorkflowStage = (nextStage: ShortVideoStage) => {
+    if (nextStage === 'assembly') {
+      if (boundCanvasId) {
+        void updateCanvasWorkflow(boundCanvasId, { stage: 'assembly' }).catch(() => undefined);
+      }
+      setSplitTab('assembly');
+      setAssetsOpen(true);
+      return;
+    }
+    if (nextStage === 'asset') {
+      void handleSend(t('workflowStage.confirmScriptPrompt'));
+      return;
+    }
+    if (nextStage === 'video') {
+      void handleSend(t('workflowStage.confirmAssetsPrompt'));
+    }
   };
 
   const handleSelectCanvas = useCallback((id: string) => {
@@ -1516,7 +1666,7 @@ export default function App() {
         <div
           ref={sheetAreaRef}
           className={`sheet-area${activeNav === 'generate' && assetsOpen ? ' has-assets' : ''}${assetsResizing ? ' is-resizing' : ''}`}
-          style={{ '--assets-ratio': assetsRatio } as React.CSSProperties}
+          style={{ '--assets-ratio': activeSplitRatio } as React.CSSProperties}
         >
           <main className="main">
           {activeNav === 'drafts' ? (
@@ -1574,6 +1724,7 @@ export default function App() {
             <div className="composer-wrap">
               <Composer
                 composer={data.composer}
+                workflows={workflows}
                 sessionId={activeConv}
                 sessionAssets={sessionAssets}
                 value={input}
@@ -1588,7 +1739,27 @@ export default function App() {
           </main>
           {activeNav === 'generate' && assetsOpen && (
             <>
-              <SessionAssetsPanel assets={sessionAssets} />
+              <GenerateSplitPanel
+                activeTab={splitTab}
+                onSelectTab={setSplitTab}
+                onClose={() => setAssetsOpen(false)}
+                boundCanvasId={boundCanvasId}
+                boundCanvasTitle={
+                  boundCanvasId
+                    ? displayCanvasList.find(c => c.id === boundCanvasId)?.title ?? t('canvas.tabs.untitled')
+                    : ''
+                }
+                canvasList={displayCanvasList}
+                workflows={workflows}
+                sessionAssets={sessionAssets}
+                sending={sending}
+                onCreateWorkflowCanvas={() => void handleCreateWorkflowCanvasForSession()}
+                onBindCanvas={id => void handleBindCanvasToSession(id)}
+                onOpenFullCanvas={handleOpenFullCanvas}
+                onCanvasSynced={handleCanvasSynced}
+                onCanvasDeleted={id => removeCanvasesFromState([id])}
+                onAdvanceStage={handleAdvanceWorkflowStage}
+              />
               <div
                 className="sheet-resizer"
                 role="separator"
@@ -1596,7 +1767,7 @@ export default function App() {
                 aria-label={t('assets.resize')}
                 aria-valuemin={Math.round(MIN_ASSETS_RATIO * 100)}
                 aria-valuemax={Math.round(MAX_ASSETS_RATIO * 100)}
-                aria-valuenow={Math.round(assetsRatio * 100)}
+                aria-valuenow={Math.round(activeSplitRatio * 100)}
                 tabIndex={0}
                 title={t('assets.resizeHint')}
                 onPointerDown={handleAssetsResizeStart}

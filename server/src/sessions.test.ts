@@ -3,7 +3,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import {
-  appendAssistantVersion, appendMessage, createSession, deleteMessage, deleteSession, deleteSessions, forkSession,
+  SessionError,
+  appendAssistantVersion, appendMessage, bindSessionCanvas, createSession, deleteMessage, deleteSession, deleteSessions, forkSession,
   readSessions, renameSession, revertSession, selectSession, sessionList, sessionMessages, setMessageVersion,
   truncateAfterMessage, truncateMessages, updateLastMessage,
 } from './sessions.js';
@@ -291,6 +292,22 @@ describe('assistant message versions', () => {
     expect(session.messages[1]).toMatchObject({ content: '旧回复', versionIndex: 0 });
     expect(session.messages[1]?.versions?.map(v => v.content)).toEqual(['旧回复', '新回复']);
     expect(session.contextVersion).toBe(prevContext + 2);
+  });
+});
+
+describe('bindSessionCanvas', () => {
+  it('绑定、透传到 sessionList/fork 并支持解绑', () => {
+    const r = appendMessage(file, null, userMsg('雨夜书店短视频'));
+    const sid = r.sessionId;
+    bindSessionCanvas(file, sid, 'canvas-rain');
+    expect(sessionList(file).sessions.find(s => s.id === sid)?.canvasId).toBe('canvas-rain');
+
+    const forked = forkSession(file, sid, 0);
+    expect(sessionList(file).sessions.find(s => s.id === forked.sessionId)?.canvasId).toBe('canvas-rain');
+
+    bindSessionCanvas(file, sid, null);
+    expect(sessionList(file).sessions.find(s => s.id === sid)?.canvasId).toBeUndefined();
+    expect(() => bindSessionCanvas(file, 'missing', 'c1')).toThrow(SessionError);
   });
 });
 

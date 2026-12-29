@@ -61,6 +61,23 @@ describe('toWorkflowSpec：网关工作流 → 前端模型契约', () => {
     }]);
   });
 
+  it('保留 file_list 媒体槽位的 min/max 约束', () => {
+    const spec = toWorkflowSpec({
+      id: 'mmh3-ref2v',
+      kind: 'video',
+      label: 'Minimax-H3 Ref2V',
+      inputs: [
+        { name: 'prompt', role: 'prompt', type: 'string', required: true },
+        { name: 'refs', role: 'reference_image', type: 'file_list', media_kind: 'image', required: true, min: 1, max: 4 },
+        { name: 'motion_video', type: 'file', media_kind: 'video', required: false },
+      ],
+      output_modalities: ['video'],
+    });
+    const refs = spec.inputs.find(i => i.id === 'refs');
+    expect(refs).toMatchObject({ kind: 'image', type: 'file_list', required: true, min: 1, max: 4 });
+    expect(spec.inputs.find(i => i.id === 'motion_video')).toMatchObject({ kind: 'video', required: false });
+  });
+
   it('视频模型输出为 video', () => {
     const spec = toWorkflowSpec({
       id: 'mmh3-fl2v',

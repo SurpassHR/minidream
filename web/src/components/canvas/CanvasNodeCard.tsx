@@ -57,6 +57,8 @@ interface CanvasNodeCardProps {
   onGenerate: (nodeId: string) => void;
   onCancelGenerate: (nodeId: string) => void;
   onMediaNaturalSize: (nodeId: string, width: number, height: number) => void;
+  canSelectTake?: boolean;
+  onSelectTake?: (nodeId: string) => void;
 }
 
 function formatParamSummary(params: WorkflowParam[], values: Record<string, unknown>): string {
@@ -118,6 +120,8 @@ function CanvasNodeCard({
   onGenerate,
   onCancelGenerate,
   onMediaNaturalSize,
+  canSelectTake = false,
+  onSelectTake,
 }: CanvasNodeCardProps) {
   const { t } = useTranslation();
   const articleRef = useRef<HTMLElement>(null);
@@ -248,6 +252,21 @@ function CanvasNodeCard({
               />
             ))}
           </div>
+        )}
+        {(node.kind === 'image' || node.kind === 'video') && canSelectTake && onSelectTake && (
+          <button
+            type="button"
+            className={`canvas-take-btn${node.selected ? ' is-selected-take' : ''}`}
+            title={node.selected ? t('canvas.take.selectedHint') : t('canvas.take.selectHint')}
+            aria-pressed={Boolean(node.selected)}
+            onPointerDown={e => { if (e.button !== 1) e.stopPropagation(); }}
+            onClick={e => {
+              e.stopPropagation();
+              onSelectTake(node.id);
+            }}
+          >
+            {node.selected ? t('canvas.take.selected') : t('canvas.take.select')}
+          </button>
         )}
         {(node.kind === 'image' || node.kind === 'video') && (
           <button

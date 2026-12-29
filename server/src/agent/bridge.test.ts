@@ -173,6 +173,19 @@ describe('Agent Bridge', () => {
     expect(input).toBe('【用户指令】\n测试指令');
   });
 
+  it('buildAgentInput 支持合并多段上下文（用户指定模型 + 画布状态）', () => {
+    const modelContext = '【用户指定生成模型】\nworkflowId = "krea2-t2i"';
+    const canvasContext = '【当前绑定工作流画布状态】\n{"stage":"asset"}';
+    const input = buildAgentInput({
+      message: '生成主角定妆图',
+      context: [modelContext, canvasContext].join('\n\n'),
+    });
+    expect(input).toContain('【上下文信息】');
+    expect(input).toContain('workflowId = "krea2-t2i"');
+    expect(input).toContain('{"stage":"asset"}');
+    expect(input).toContain('【用户指令】\n生成主角定妆图');
+  });
+
   it('buildAgentInput 不再拼接虚构对话历史（改由 Pi 扩展注入）', () => {
     const input = buildAgentInput({
       message: '画一只猫',

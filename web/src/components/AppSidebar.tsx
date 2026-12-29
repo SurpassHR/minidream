@@ -10,6 +10,7 @@ export interface Conversation {
   id: string;
   title: string;
   updatedAt?: number;
+  canvasId?: string;
 }
 
 function NavIcon({ id }: { id: string }) {
