@@ -40,12 +40,15 @@ description: 导演工作台项目 Skill：解析创作意图、从模型网关�
 - 每次用户请求最多调用一次 `generation.submit`；提交成功后不要重复提交相同任务，也不要轮询 `generation.status`，除非工具列表明确要求。
 - 不输出内部文件名、存储路径、接口地址或任务 ID。
 - 不要输出“正在适配工作流”“正在提交任务”“生成中”等无意义状态句；工具状态和任务进度由工作台结构化处理。
+- 声称已新增、修改、删除或重连画布内容前，必须实际调用对应的 `canvas.*` 工具并确认返回成功；未调用工具或工具失败时，禁止回复“已修改/已删除/已重搭”，应如实说明尚未改动并继续调用工具完成。回复中列出的节点、连线和修改结果必须来自工具返回的当前画布状态。
 - 图像、视频或其他生成产物始终由工作台展示在对话气泡外，不要把产物伪造为正文内容。
 - 不暴露完整内部思考过程。
 
 ## 短视频多阶段画布编排流程
 
 当用户提出短视频创意、故事构思或分镜制作需求时，结合 `short-video-script`、`canvas.*` MCP 工具与 `moody-h3-prompt-writing` 按以下阶段协作推进；用户明确要求“完整流程都做了”时按阶段连续完成，否则每阶段确认后再进入下一阶段：
+
+- **画布选择**：开始新的故事/短片/创作任务时，第一步必须调用 `canvas.create` 创建一个以项目命名的新画布（例如标题《雨夜书店收留小猫》），后续所有 `canvas.add_nodes/update/connect/run_node` 都使用返回的 `canvasId`；不要默认堆到 `default` 画布。只有用户明确要求继续修改已有画布时，才先 `canvas.list`/`canvas.get` 找到目标画布并复用。
 
 1. **共创剧本与拆解（`short-video-script`）**
    - 先用 `short-video-script` 输出：视觉圣经、可生成资产表（场景空镜 / 人物 / 动物 / 物品）、逐镜头视频脚本表。
@@ -80,6 +83,7 @@ description: 导演工作台项目 Skill：解析创作意图、从模型网关�
 - `workflow.skill`：获取选定模型的详细说明；必须读取后再提交生成任务。
 - `generation.submit`：提交单次对话图像、放大或视频任务。
 - `generation.status` / `generation.cancel`：查询或取消任务（仅在需要时使用）。
+- `canvas.create`：新建独立画布（传 `title`），返回 `canvasId`；新任务第一步调用。
 - `canvas.list` / `canvas.get`：列出画布或读取指定画布的精简结构（节点、提示词、状态、连线）。
 - `canvas.add_nodes` / `canvas.update_nodes` / `canvas.delete_nodes`：在画布上增删改 `text`（剧本/笔记）与 `generator`（文生图/场景/视频）节点；支持 `stage: "script" | "asset" | "scene" | "video"` 自动分列排布。
 - `canvas.connect` / `canvas.disconnect`：将**真实已生成的 `image`/`video` 节点**连接到下游 `generator` 参考槽位（或断开连线）。

@@ -14,6 +14,9 @@ import {
   type FabricatedHistoryMessage,
   type WorkflowSpec,
 } from '../api';
+import SkillsSettingsPanel from './SkillsSettingsPanel';
+import PromptSettingsPanel from './PromptSettingsPanel';
+import type { SettingsPanelHandle } from './settingsPanel';
 
 interface Category {
   id: string;
@@ -42,6 +45,23 @@ const CATEGORIES: Category[] = [
     ),
   },
   {
+    id: 'prompts',
+    icon: (
+      <svg width="18" height="18" viewBox="0 0 18 18" fill="none">
+        <path d="M3.2 4.2h11.6M3.2 7.4h8.4M3.2 10.6h11.6M3.2 13.8h6.2" stroke="currentColor" strokeWidth="1.3" strokeLinecap="round" />
+      </svg>
+    ),
+  },
+  {
+    id: 'skills',
+    icon: (
+      <svg width="18" height="18" viewBox="0 0 18 18" fill="none">
+        <path d="M3.5 3.5h8.2a2 2 0 0 1 2 2v9h-8.2a2 2 0 0 1-2-2v-9Z" stroke="currentColor" strokeWidth="1.3" strokeLinejoin="round" />
+        <path d="M6.2 6.8h4.8M6.2 9.5h4.8M6.2 12.2h3" stroke="currentColor" strokeWidth="1.25" strokeLinecap="round" />
+      </svg>
+    ),
+  },
+  {
     id: 'storage',
     icon: (
       <svg width="18" height="18" viewBox="0 0 18 18" fill="none">
@@ -55,6 +75,8 @@ const CATEGORIES: Category[] = [
 const CATEGORY_KEY: Record<string, string> = {
   gateway: 'settings.catGateway',
   agent: 'settings.catAgent',
+  skills: 'settings.catSkills',
+  prompts: 'settings.catPrompts',
   storage: 'settings.catStorage',
 };
 
@@ -116,6 +138,10 @@ export default function SettingsModal({
     fabricatedHistory: FabricatedHistoryMessage[];
   } | null>(null);
 
+  const [promptsDirty, setPromptsDirty] = useState(false);
+  const [skillsDirty, setSkillsDirty] = useState(false);
+  const promptPanelRef = useRef<SettingsPanelHandle>(null);
+  const skillsPanelRef = useRef<SettingsPanelHandle>(null);
   const [savingAll, setSavingAll] = useState(false);
   const [toastFlash, setToastFlash] = useState<'saved' | 'failed' | null>(null);
   const autoSaveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -130,6 +156,8 @@ export default function SettingsModal({
     setAgentTip(null);
     setAgentError(null);
     setSettingsLoaded(false);
+    setPromptsDirty(false);
+    setSkillsDirty(false);
     setToastFlash(null);
     setSavingAll(false);
     if (autoSaveTimerRef.current) {
@@ -193,10 +221,12 @@ export default function SettingsModal({
           agentFabricatedEnabled !== agentSaved.fabricatedEnabled ||
           !objEquals(agentFabricated, agentSaved.fabricatedHistory)),
       storage: settingsLoaded && outputDir.trim() !== outputDirSaved,
+      prompts: promptsDirty,
+      skills: skillsDirty,
     }),
-    [settingsLoaded, gatewayUrl, gatewayApiKey, gatewayUrlSaved, gatewayApiKeySaved, agentModel, agentThinking, agentPoll, agentFabricatedEnabled, agentFabricated, agentSaved, outputDir, outputDirSaved],
+    [settingsLoaded, gatewayUrl, gatewayApiKey, gatewayUrlSaved, gatewayApiKeySaved, agentModel, agentThinking, agentPoll, agentFabricatedEnabled, agentFabricated, agentSaved, outputDir, outputDirSaved, promptsDirty, skillsDirty],
   );
-  const isDirty = dirty.gateway || dirty.agent || dirty.storage;
+  const isDirty = dirty.gateway || dirty.agent || dirty.storage || dirty.prompts || dirty.skills;
 
   const flashToast = (kind: 'saved' | 'failed') => {
     if (flashTimerRef.current) clearTimeout(flashTimerRef.current);
@@ -314,6 +344,14 @@ export default function SettingsModal({
     if (dirty.gateway) ok = (await saveGateway()) && ok;
     if (dirty.agent) ok = (await saveAgent()) && ok;
     if (dirty.storage) ok = (await saveStorage()) && ok;
+    if (dirty.prompts) {
+      const saved = (await promptPanelRef.current?.save()) ?? true;
+      ok = saved && ok;
+    }
+    if (dirty.skills) {
+      const saved = (await skillsPanelRef.current?.save()) ?? true;
+      ok = saved && ok;
+    }
     setSavingAll(false);
     flashToast(ok ? 'saved' : 'failed');
   };
@@ -331,7 +369,7 @@ export default function SettingsModal({
         autoSaveTimerRef.current = null;
       }
     };
-  }, [open, settingsLoaded, isDirty, savingAll, gatewayUrl, gatewayApiKey, agentModel, agentThinking, agentPoll, agentFabricatedEnabled, agentFabricated, outputDir]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [open, settingsLoaded, isDirty, savingAll, gatewayUrl, gatewayApiKey, agentModel, agentThinking, agentPoll, agentFabricatedEnabled, agentFabricated, outputDir, promptsDirty, skillsDirty]); // eslint-disable-line react-hooks/exhaustive-deps
 
   useEffect(() => {
     if (!open) return;
@@ -581,6 +619,14 @@ export default function SettingsModal({
                 {agentTip && <div className="settings-tip">{agentTip}</div>}
               </section>
             )}
+
+            <div style={{ display: active === 'prompts' ? undefined : 'none' }}>
+              <PromptSettingsPanel ref={promptPanelRef} onDirtyChange={setPromptsDirty} />
+            </div>
+
+            <div style={{ display: active === 'skills' ? undefined : 'none' }}>
+              <SkillsSettingsPanel ref={skillsPanelRef} onDirtyChange={setSkillsDirty} />
+            </div>
 
             {active === 'storage' && (
               <section className="settings-section">

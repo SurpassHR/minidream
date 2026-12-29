@@ -43,7 +43,7 @@ interface CanvasNodeCardProps {
   onNodePointerDown: (e: React.PointerEvent<HTMLElement>, nodeId: string) => void;
   onStartResize: (e: React.PointerEvent<HTMLButtonElement>, nodeId: string, corner: ResizeCorner) => void;
   onStartConnect: (e: React.PointerEvent<HTMLButtonElement>, nodeId: string) => void;
-  onCompleteConnectSlot: (e: React.PointerEvent<HTMLElement>, targetId: string, inputId?: string) => void;
+  onCompleteConnectSlot: (e: React.PointerEvent<HTMLElement>, targetId: string, inputId?: string, portIndex?: number) => void;
   onHoverConnectSlot: (targetId: string | null, inputId: string | null) => void;
   onChangeProvider: (nodeId: string, providerId: string) => void;
   onChangeWorkflow: (nodeId: string, workflowId: string) => void;
@@ -340,7 +340,7 @@ function CanvasNodeCard({
             onChangeProvider={providerId => onChangeProvider(node.id, providerId)}
             onChangeWorkflow={workflowId => onChangeWorkflow(node.id, workflowId)}
             onHoverConnectSlot={inputId => onHoverConnectSlot(node.id, inputId)}
-            onCompleteConnectSlot={(e, inputId) => onCompleteConnectSlot(e, node.id, inputId)}
+            onCompleteConnectSlot={(e, inputId, portIndex) => onCompleteConnectSlot(e, node.id, inputId, portIndex)}
             onOptimizePrompt={(inputId, text, fieldLabel, isPrimary) => onOptimizePrompt(node.id, inputId, text, fieldLabel, isPrimary)}
             onCopyPrompt={onCopyPrompt}
             onUpdate={patch => onUpdateNode(node.id, patch, false)}
@@ -407,7 +407,7 @@ function GeneratorNodeBody({
   onChangeProvider: (providerId: string) => void;
   onChangeWorkflow: (workflowId: string) => void;
   onHoverConnectSlot: (inputId: string | null) => void;
-  onCompleteConnectSlot: (e: React.PointerEvent<HTMLElement>, inputId: string) => void;
+  onCompleteConnectSlot: (e: React.PointerEvent<HTMLElement>, inputId: string, portIndex?: number) => void;
   onOptimizePrompt: (inputId: string, text: string, fieldLabel?: string, isPrimary?: boolean) => void;
   onCopyPrompt?: () => void;
   onUpdate: (patch: Partial<GeneratorCanvasNode>) => void;
@@ -515,52 +515,75 @@ function GeneratorNodeBody({
         {schema.mediaInputs.length === 0 ? (
           <div className="canvas-gen-slots-empty">{t('canvas.gen.noMediaInputs')}</div>
         ) : (
-          schema.mediaInputs.map((input, idx) => {
-            const matched =
-              references.find(ref => ref.targetInputId === input.id) ??
-              (idx === 0 ? references.find(ref => !ref.targetInputId) : undefined);
-            const isSlotHovered = hoveredInputId === input.id;
-            return (
-              <div
-                key={input.id}
-                className={`canvas-gen-slot-row${isSlotHovered ? ' is-active' : ''}${matched ? ' is-connected' : ''}`}
-                onPointerEnter={() => onHoverConnectSlot(input.id)}
-                onPointerLeave={() => onHoverConnectSlot(null)}
-                onPointerUp={e => onCompleteConnectSlot(e, input.id)}
-              >
-                <button
-                  type="button"
-                  className={`canvas-slot-port${isSlotHovered ? ' is-active' : ''}${matched ? ' is-linked' : ''}`}
-                  aria-label={t('canvas.port.inputAria')}
-                  title={`${input.label} (${input.kind})`}
-                  onPointerDown={e => { if (e.button !== 1) e.stopPropagation(); }}
-                  onPointerUp={e => onCompleteConnectSlot(e, input.id)}
-                />
-                <span className="canvas-gen-slot-label" title={input.description || input.label}>
-                  {input.label}
-                  {input.required && <em className="canvas-gen-slot-req">*</em>}
-                  <small className="canvas-gen-slot-kind">{input.kind === 'video' ? t('canvas.kind.video') : t('canvas.kind.image')}</small>
-                </span>
-                {matched ? (
-                  <span className="canvas-gen-ref-chip" title={matched.node.title}>
-                    {matched.node.kind === 'image' && (
-                      <img src={matched.node.url} alt={matched.node.title} draggable={false} />
-                    )}
-                    <span className="canvas-gen-ref-label">{matched.node.title}</span>
-                    <button
-                      type="button"
-                      className="canvas-gen-ref-remove"
-                      aria-label={t('canvas.gen.unlinkRef')}
-                      onClick={() => onUnlinkEdge(matched.edgeId)}
-                    >
-                      ×
-                    </button>
-                  </span>
-                ) : (
-                  <span className="canvas-gen-slot-hint">{t('canvas.gen.slotDropHint')}</span>
-                )}
-              </div>
+          schema.mediaInputs.flatMap((input, idx) => {
+            const matchedRefs = references.filter(
+              ref => ref.targetInputId === input.id || (idx === 0 && !ref.targetInputId),
             );
+            const isSlotHovered = hoveredInputId === input.id;
+            const kindLabel = input.kind === 'video' ? t('canvas.kind.video') : t('canvas.kind.image');
+
+            const renderRow = (portIndex: number, matched?: ConnectedReferenceItem) => {
+              const rowClass = `canvas-gen-slot-row${isSlotHovered ? ' is-active' : ''}${matched ? ' is-connected' : ''}`;
+              const rowKey = input.type === 'file_list' ? `${input.id}-${portIndex}` : input.id;
+              const labelText = input.type === 'file_list' ? `${input.label} ${portIndex + 1}` : input.label;
+              return (
+                <div
+                  key={rowKey}
+                  className={rowClass}
+                  onPointerEnter={() => onHoverConnectSlot(input.id)}
+                  onPointerLeave={() => onHoverConnectSlot(null)}
+                  onPointerUp={e => onCompleteConnectSlot(e, input.id, portIndex)}
+                >
+                  <button
+                    type="button"
+                    className={`canvas-slot-port${isSlotHovered ? ' is-active' : ''}${matched ? ' is-linked' : ''}`}
+                    aria-label={t('canvas.port.inputAria')}
+                    title={`${labelText} (${input.kind})`}
+                    onPointerDown={e => { if (e.button !== 1) e.stopPropagation(); }}
+                    onPointerUp={e => onCompleteConnectSlot(e, input.id, portIndex)}
+                  />
+                  <span className="canvas-gen-slot-label" title={input.description || labelText}>
+                    {labelText}
+                    {input.required && (input.type !== 'file_list' || portIndex === 0) && (
+                      <em className="canvas-gen-slot-req">*</em>
+                    )}
+                    <small className="canvas-gen-slot-kind">{kindLabel}</small>
+                  </span>
+                  {matched ? (
+                    <span className="canvas-gen-ref-chips">
+                      <span className="canvas-gen-ref-chip" title={`#${portIndex + 1} ${matched.node.title}`}>
+                        {input.type === 'file_list' && (
+                          <span className="canvas-gen-ref-order">{portIndex + 1}</span>
+                        )}
+                        {matched.node.kind === 'image' && (
+                          <img src={matched.node.url} alt={matched.node.title} draggable={false} />
+                        )}
+                        <span className="canvas-gen-ref-label">{matched.node.title}</span>
+                        <button
+                          type="button"
+                          className="canvas-gen-ref-remove"
+                          aria-label={t('canvas.gen.unlinkRef')}
+                          onClick={() => onUnlinkEdge(matched.edgeId)}
+                        >
+                          ×
+                        </button>
+                      </span>
+                    </span>
+                  ) : (
+                    <span className="canvas-gen-slot-hint">
+                      {input.type === 'file_list' ? t('canvas.gen.slotDropHintMulti') : t('canvas.gen.slotDropHint')}
+                    </span>
+                  )}
+                </div>
+              );
+            };
+
+            if (input.type === 'file_list') {
+              const rows = matchedRefs.map((matched, portIndex) => renderRow(portIndex, matched));
+              rows.push(renderRow(matchedRefs.length));
+              return rows;
+            }
+            return [renderRow(0, matchedRefs[0])];
           })
         )}
       </div>

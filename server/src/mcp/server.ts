@@ -9,6 +9,7 @@ import type { JsonRpcResponse, McpCallToolResult, McpToolDescriptor } from './ty
 
 export interface CanvasMcpBridge {
   list(): CanvasSummary[];
+  create(input: { id?: string; title?: string }): Promise<{ canvas: CanvasDocument }>;
   get(id: string): CanvasDocument | null;
   addNodes(id: string, nodes: AddCanvasNodeInput[]): Promise<{ canvas: CanvasDocument; created: Array<Record<string, any>> }>;
   updateNodes(id: string, updates: UpdateCanvasNodeInput[]): Promise<{ canvas: CanvasDocument; updated: string[] }>;
@@ -174,6 +175,17 @@ const MCP_TOOLS: McpToolDescriptor[] = [
     name: 'canvas.list',
     description: '列出所有画布（id、标题、节点数与更新时间）',
     inputSchema: { type: 'object', properties: {} },
+  },
+  {
+    name: 'canvas.create',
+    description: '创建一个新的独立画布（用于新的故事/短视频/创作任务，避免和其他任务混在默认画布）。流程：先 canvas.create 拿到 canvasId，后续 canvas.add_nodes/connect/run_node 等都传这个 canvasId。',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        title: { type: 'string', description: '画布标题，建议用故事/短片名称' },
+        id: { type: 'string', description: '可选的画布 ID（仅小写字母数字-_），通常不传由后端生成' },
+      },
+    },
   },
   {
     name: 'canvas.get',
@@ -483,6 +495,28 @@ export function createMcpServer(options: McpServerOptions): McpServerInstance {
       case 'canvas.list': {
         if (!options.canvas) return { content: [{ type: 'text', text: '画布功能未启用' }], isError: true };
         return { content: [{ type: 'text', text: JSON.stringify({ canvases: options.canvas.list() }, null, 2) }] };
+      }
+
+      case 'canvas.create': {
+        if (!options.canvas) return { content: [{ type: 'text', text: '画布功能未启用' }], isError: true };
+        try {
+          const result = await options.canvas.create({
+            id: typeof args.id === 'string' && args.id.trim() ? args.id.trim() : undefined,
+            title: typeof args.title === 'string' ? args.title : undefined,
+          });
+          return {
+            content: [{
+              type: 'text',
+              text: JSON.stringify({
+                canvasId: result.canvas.id,
+                title: result.canvas.title,
+                nodeCount: result.canvas.nodes.length,
+              }, null, 2),
+            }],
+          };
+        } catch (err) {
+          return { content: [{ type: 'text', text: `错误: ${(err as Error).message}` }], isError: true };
+        }
       }
 
       case 'canvas.get': {

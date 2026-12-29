@@ -7,6 +7,7 @@ import { inferMimeType, type DraftStore } from '../drafts.js';
 import { getCachedWorkflow, getWorkflows, type WorkflowSpec } from '../workflow.js';
 import { computeResolution } from '../resolution.js';
 import { readSettings } from '../settings.js';
+import { readPromptStore } from '../prompts.js';
 import { readSessions } from '../sessions.js';
 import { buildGenerationMetadata } from '../image-metadata.js';
 import {
@@ -74,6 +75,7 @@ export type TaskExecutor = (
 export interface TaskQueueOptions {
   dataFile: string;
   settingsFile?: string;
+  promptsFile?: string;
   /** 会话存储文件；提供后支持把 @imageN/@videoN 标签解析为会话历史中的真实产物 */
   sessionsFile?: string;
   drafts?: DraftStore;
@@ -133,6 +135,7 @@ function toDataUrl(data: Buffer, mime: string): string {
 export class TaskQueue extends EventEmitter {
   private dataFile: string;
   private settingsFile?: string;
+  private promptsFile?: string;
   private sessionsFile?: string;
   private drafts?: DraftStore;
   private mediaDir?: string;
@@ -147,6 +150,7 @@ export class TaskQueue extends EventEmitter {
     super();
     this.dataFile = options.dataFile;
     this.settingsFile = options.settingsFile;
+    this.promptsFile = options.promptsFile;
     this.sessionsFile = options.sessionsFile;
     this.drafts = options.drafts;
     this.mediaDir = options.mediaDir;
@@ -638,6 +642,25 @@ export class TaskQueue extends EventEmitter {
       inputs[primaryPromptInput.id] = task.prompt;
     } else if (task.prompt && task.prompt.trim() && !('prompt' in inputs) && !spec.inputs.some(i => i.kind === 'text' && i.id === 'prompt')) {
       // 模型没有 prompt 输入时不强行注入
+    }
+
+    // 按模型配置的默认提示词：正向默认词/风格词与负向默认词在提交前合并进 inputs
+    const modelDefaults = this.promptsFile ? readPromptStore(this.promptsFile).modelDefaults[spec.id] : undefined;
+    if (modelDefaults) {
+      const promptKey = primaryPromptInput?.id ?? (spec.inputs.some(i => i.kind === 'text' && i.id === 'prompt') ? 'prompt' : undefined);
+      if (promptKey && (modelDefaults.positive || modelDefaults.style)) {
+        const base = typeof inputs[promptKey] === 'string' ? inputs[promptKey].trim() : '';
+        const parts = [modelDefaults.positive, base, modelDefaults.style].map(v => (v ?? '').trim()).filter(Boolean);
+        if (parts.length) inputs[promptKey] = parts.join(' ');
+      }
+      if (modelDefaults.negative) {
+        const negativeKey = spec.inputs.find(i => i.kind === 'text' && /negative/i.test(i.id))?.id
+          ?? (spec.params.some(p => /negative/i.test(p.id)) ? 'negative' : undefined);
+        if (negativeKey) {
+          const base = typeof inputs[negativeKey] === 'string' ? inputs[negativeKey].trim() : '';
+          inputs[negativeKey] = [base, modelDefaults.negative.trim()].filter(Boolean).join(', ');
+        }
+      }
     }
 
     const isVideo = spec.outputs.some(o => o.kind === 'video');

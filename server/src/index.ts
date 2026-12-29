@@ -44,6 +44,15 @@ import type { TaskItem } from './tasks/types.js';
 import { createDirectorMCPServer, type McpServerInstance, type WorkflowRoute } from './mcp/server.js';
 import { DATA_ROOT, SKILLS_ROOT } from './paths.js';
 import {
+  PROMPTS_FILE,
+  createPromptTemplate,
+  deletePromptTemplate,
+  readPromptStore,
+  updateModelPromptDefaults,
+  updatePromptTemplate,
+  updateSystemPrompt,
+} from './prompts.js';
+import {
   createGlobalSkill,
   deleteGlobalSkill,
   getGlobalSkill,
@@ -64,6 +73,7 @@ import {
   type RenderedResponseBlock,
   type ResponseTiming,
 } from './workflow-response.js';
+import { DEFAULT_AGENT_SYSTEM_PROMPT, resolveAgentSystemPrompt } from './agent/system-prompt.js';
 import { listAgentModels, runAgentStream, buildAgentInput, generateConversationTitle, toolCallFingerprint, runCanvasPromptOptimizer, type AgentStreamEvent } from './agent/bridge.js';
 import {
   SessionError,
@@ -131,6 +141,7 @@ export const canvasStore = new CanvasStore(path.join(DATA_ROOT, 'canvases'));
 export const taskQueue = new TaskQueue({
   dataFile: TASKS_FILE,
   settingsFile: SETTINGS_FILE,
+  promptsFile: PROMPTS_FILE,
   sessionsFile: SESSIONS_FILE,
   drafts: draftStore,
   mediaDir: CHAT_MEDIA_DIR,
@@ -256,12 +267,16 @@ async function submitCanvasNodeTask(input: {
   textInputs?: Record<string, string>;
   params?: Record<string, unknown>;
   ratio?: string;
-  mediaInputs?: Record<string, CanvasMediaInputArg>;
+  mediaInputs?: Record<string, CanvasMediaInputArg | CanvasMediaInputArg[]>;
 }): Promise<TaskItem> {
   const modelId = input.workflowId.trim();
   const specs = await getWorkflows();
   const spec = specs.find(s => s.id === modelId);
-  const fileSlots = spec ? spec.inputs.filter(i => i.kind === 'image' || i.kind === 'video').map(i => ({ id: i.id, kind: i.kind })) : [];
+  const fileSlots = spec
+    ? spec.inputs
+        .filter(i => i.kind === 'image' || i.kind === 'video')
+        .map(i => ({ id: i.id, kind: i.kind, type: i.type }))
+    : [];
   const usedSlots = new Set<string>();
   const files: Record<string, string[]> = {};
 
@@ -273,36 +288,43 @@ async function submitCanvasNodeTask(input: {
   }
 
   const mediaInputs = input.mediaInputs ?? {};
-  for (const [slotKey, media] of Object.entries(mediaInputs)) {
-    if (!media || typeof media !== 'object') continue;
-    const kind: 'image' | 'video' = media.kind === 'video' ? 'video' : 'image';
-    let value: string | undefined;
-    const draftMatch = typeof media.url === 'string' ? /^\/api\/drafts\/([\w-]+)\/file$/.exec(media.url) : null;
-    const draftId = (typeof media.draftId === 'string' && media.draftId.trim()) ? media.draftId.trim() : draftMatch?.[1];
+  for (const [slotKey, rawMedia] of Object.entries(mediaInputs)) {
+    const list = Array.isArray(rawMedia) ? rawMedia : [rawMedia];
+    for (const media of list) {
+      if (!media || typeof media !== 'object') continue;
+      const kind: 'image' | 'video' = media.kind === 'video' ? 'video' : 'image';
+      let value: string | undefined;
+      const draftMatch = typeof media.url === 'string' ? /^\/api\/drafts\/([\w-]+)\/file$/.exec(media.url) : null;
+      const draftId = (typeof media.draftId === 'string' && media.draftId.trim()) ? media.draftId.trim() : draftMatch?.[1];
 
-    if (draftId) {
-      const filePath = draftStore.filePath(draftId);
-      if (!filePath || !existsSync(filePath)) {
-        throw Object.assign(new Error(`Draft file not found: ${draftId}`), { statusCode: 400 });
+      if (draftId) {
+        const filePath = draftStore.filePath(draftId);
+        if (!filePath || !existsSync(filePath)) {
+          throw Object.assign(new Error(`Draft file not found: ${draftId}`), { statusCode: 400 });
+        }
+        const mime = draftStore.contentType(draftId) ?? (kind === 'video' ? 'video/mp4' : 'image/png');
+        value = `data:${mime};base64,${readFileSync(filePath).toString('base64')}`;
+      } else if (typeof media.dataUrl === 'string' && media.dataUrl.trim()) {
+        const parsed = parseDataUrl(media.dataUrl);
+        if (!parsed) throw Object.assign(new Error(`Invalid media dataUrl for input: ${slotKey}`), { statusCode: 400 });
+        value = media.dataUrl;
+      } else if (typeof media.url === 'string' && /^https?:\/\//i.test(media.url)) {
+        value = media.url;
       }
-      const mime = draftStore.contentType(draftId) ?? (kind === 'video' ? 'video/mp4' : 'image/png');
-      value = `data:${mime};base64,${readFileSync(filePath).toString('base64')}`;
-    } else if (typeof media.dataUrl === 'string' && media.dataUrl.trim()) {
-      const parsed = parseDataUrl(media.dataUrl);
-      if (!parsed) throw Object.assign(new Error(`Invalid media dataUrl for input: ${slotKey}`), { statusCode: 400 });
-      value = media.dataUrl;
-    } else if (typeof media.url === 'string' && /^https?:\/\//i.test(media.url)) {
-      value = media.url;
+      if (!value) continue;
+      const slotDef = fileSlots.find(slot => slot.id === slotKey);
+      const isListSlot = slotDef?.type === 'file_list';
+      let targetSlot = slotKey;
+      if (!slotDef || (!isListSlot && usedSlots.has(slotKey))) {
+        const next = fileSlots.find(slot => slot.kind === kind && !usedSlots.has(slot.id))
+          ?? fileSlots.find(slot => slot.kind === kind && slot.type === 'file_list');
+        if (!next) continue;
+        targetSlot = next.id;
+      }
+      usedSlots.add(targetSlot);
+      if (isListSlot) files[targetSlot] = [...(files[targetSlot] ?? []), value];
+      else files[targetSlot] = [value];
     }
-    if (!value) continue;
-    let targetSlot = slotKey;
-    if (!fileSlots.some(slot => slot.id === slotKey) || usedSlots.has(slotKey)) {
-      const next = fileSlots.find(slot => slot.kind === kind && !usedSlots.has(slot.id));
-      if (!next) continue;
-      targetSlot = next.id;
-    }
-    usedSlots.add(targetSlot);
-    files[targetSlot] = [value];
   }
 
   return taskQueue.submit({
@@ -336,6 +358,25 @@ export const mcpServer: McpServerInstance = createDirectorMCPServer(
     canvas: {
       list: () => canvasStore.list(),
       get: id => canvasStore.get(id),
+      create: async (input: { id?: string; title?: string }) => {
+        const title = typeof input.title === 'string' && input.title.trim() ? input.title.trim() : '新画布';
+        let id = typeof input.id === 'string' && input.id.trim() ? input.id.trim() : `canvas-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
+        if (!/^[a-zA-Z0-9_-]{1,64}$/.test(id)) {
+          throw new Error('画布 ID 只能包含字母、数字、- 和 _，且不超过 64 个字符');
+        }
+        if (canvasStore.get(id)) {
+          throw new Error(`画布已存在：${id}`);
+        }
+        const doc = canvasStore.save(id, {
+          title,
+          nodes: [],
+          edges: [],
+          viewport: { x: 40, y: 48, scale: 0.92 },
+        });
+        broadcastCanvas('*', { type: 'canvas:updated', canvas: doc });
+        console.log(`[canvas.create] id=${doc.id} title=${doc.title}`);
+        return { canvas: doc };
+      },
       addNodes: async (id, inputs) => {
         const doc = ensureCanvasDoc(id);
         const res = addCanvasNodes(doc.nodes as AnyCanvasNode[], inputs);
@@ -377,20 +418,24 @@ export const mcpServer: McpServerInstance = createDirectorMCPServer(
         }
         const workflowId = String(genNode.workflowId || genNode.model || '').trim();
         const nodeMap = new Map(nodes.map(n => [n.id, n]));
-        const mediaInputs: Record<string, CanvasMediaInputArg> = {};
+        const mediaInputs: Record<string, CanvasMediaInputArg | CanvasMediaInputArg[]> = {};
         for (const edge of edges) {
           if (edge.targetId !== nodeId || edge.kind !== 'reference') continue;
           const src = nodeMap.get(edge.sourceId);
           if (!src || (src.kind !== 'image' && src.kind !== 'video')) continue;
           const slotId = edge.targetInputId || `ref_${src.id}`;
           const draftMatch = typeof src.url === 'string' ? /^\/api\/drafts\/([\w-]+)\/file$/.exec(src.url) : null;
-          mediaInputs[slotId] = {
+          const item: CanvasMediaInputArg = {
             kind: src.kind,
             draftId: src.assetId ?? draftMatch?.[1],
             url: typeof src.url === 'string' && !src.url.startsWith('data:') ? src.url : undefined,
             dataUrl: typeof src.url === 'string' && src.url.startsWith('data:') ? src.url : undefined,
             filename: src.title,
           };
+          const prev = mediaInputs[slotId];
+          if (Array.isArray(prev)) prev.push(item);
+          else if (prev) mediaInputs[slotId] = [prev, item];
+          else mediaInputs[slotId] = item;
         }
 
         const task = await submitCanvasNodeTask({
@@ -870,6 +915,77 @@ app.get('/api/settings', (_req, res) => {
     imageGen: current.imageGen,
     storage: current.storage,
   });
+});
+
+/* ---------------- 提示词管理 ---------------- */
+
+app.get('/api/prompts', (_req, res) => {
+  const store = readPromptStore(PROMPTS_FILE);
+  res.json({
+    ...store,
+    systemPrompt: resolveAgentSystemPrompt(store.systemPrompt),
+    systemPromptIsDefault: !store.systemPrompt.trim(),
+  });
+});
+
+app.put('/api/prompts/system', (req, res) => {
+  try {
+    const content = typeof req.body?.content === 'string' ? req.body.content : '';
+    const isDefault = content.trim() === DEFAULT_AGENT_SYSTEM_PROMPT.trim();
+    const store = updateSystemPrompt(isDefault ? '' : content, PROMPTS_FILE);
+    res.json({ ok: true, systemPrompt: resolveAgentSystemPrompt(store.systemPrompt), systemPromptIsDefault: !store.systemPrompt.trim() });
+  } catch (e) {
+    res.status(400).json({ ok: false, error: (e as Error).message });
+  }
+});
+
+app.post('/api/prompt-templates', (req, res) => {
+  try {
+    const name = typeof req.body?.name === 'string' ? req.body.name : '';
+    const content = typeof req.body?.content === 'string' ? req.body.content : '';
+    const description = typeof req.body?.description === 'string' ? req.body.description : undefined;
+    const store = createPromptTemplate({ name, content, description }, PROMPTS_FILE);
+    res.json({ ok: true, templates: store.templates });
+  } catch (e) {
+    res.status(400).json({ ok: false, error: (e as Error).message });
+  }
+});
+
+app.put('/api/prompt-templates/:id', (req, res) => {
+  try {
+    const store = updatePromptTemplate(req.params.id, {
+      name: typeof req.body?.name === 'string' ? req.body.name : undefined,
+      description: typeof req.body?.description === 'string' ? req.body.description : undefined,
+      content: typeof req.body?.content === 'string' ? req.body.content : undefined,
+    }, PROMPTS_FILE);
+    res.json({ ok: true, templates: store.templates });
+  } catch (e) {
+    const message = (e as Error).message;
+    res.status(message.includes('不存在') ? 404 : 400).json({ ok: false, error: message });
+  }
+});
+
+app.delete('/api/prompt-templates/:id', (req, res) => {
+  try {
+    const store = deletePromptTemplate(req.params.id, PROMPTS_FILE);
+    res.json({ ok: true, templates: store.templates });
+  } catch (e) {
+    const message = (e as Error).message;
+    res.status(message.includes('不存在') ? 404 : 400).json({ ok: false, error: message });
+  }
+});
+
+app.put('/api/prompts/model-defaults/:id', (req, res) => {
+  try {
+    const store = updateModelPromptDefaults(req.params.id, {
+      positive: typeof req.body?.positive === 'string' ? req.body.positive : undefined,
+      negative: typeof req.body?.negative === 'string' ? req.body.negative : undefined,
+      style: typeof req.body?.style === 'string' ? req.body.style : undefined,
+    }, PROMPTS_FILE);
+    res.json({ ok: true, modelDefaults: store.modelDefaults });
+  } catch (e) {
+    res.status(400).json({ ok: false, error: (e as Error).message });
+  }
 });
 
 /** Agent 模型列表：设置弹窗按需从当前 Pi 配置读取 */
@@ -1476,7 +1592,7 @@ app.post('/api/canvas/generate', async (req, res) => {
         : undefined,
       ratio: typeof body.ratio === 'string' ? body.ratio : undefined,
       mediaInputs: body.mediaInputs && typeof body.mediaInputs === 'object' && !Array.isArray(body.mediaInputs)
-        ? (body.mediaInputs as Record<string, CanvasMediaInputArg>)
+        ? (body.mediaInputs as Record<string, CanvasMediaInputArg | CanvasMediaInputArg[]>)
         : undefined,
     });
     res.json({ ok: true, task });
@@ -1948,19 +2064,7 @@ app.post('/api/chat', async (req, res) => {
       images: chatImages.length > 0 ? chatImages : undefined,
       videos: chatVideos.length > 0 ? chatVideos : undefined,
     });
-    const agentSystemPrompt = [
-      '你运行在「Minidream」中。生成结果（图片/视频）会自动展示在用户界面中，',
-      '当用户只给出一个灵感或故事点子、没有明确说明要故事脚本、图片/分镜图还是视频成片时，必须先用一个简短的问题确认交付形式，得到回答后再执行；禁止在确认前调用 canvas.* 或 generation.submit，也不要把“做出来”擅自理解为直接生成图片或视频。',
-      '不要向用户报告内部文件名、存储路径、接口地址或任务 ID 等实现细节，',
-      '工作流选择与参数回答规则见 director-copilot skill：询问可用工作流或可调参数时必须先调用 workflow.list，',
-      '选定模型后必须调用 workflow.skill 获取该模型的完整使用说明；回复正文按 skill 规范组织。',
-      '只介绍清单中真实存在的参数及其 description，不得凭通用知识补充未配置的参数。',
-      '不要在正文中输出“正在适配工作流”“正在提交任务”“生成中”等无意义状态句；工具调用和任务进度由界面结构化处理。',
-      '每次用户请求最多调用一次 generation.submit；提交成功后不要重复提交相同任务。',
-      '如果生成进度由界面事件流自动展示，不要调用 generation.status 轮询。',
-      '若用户指令中以 @imageN 或 @videoN 提及会话素材（【参考图片】/【参考视频】中对应名称），图生图/图生视频时必须按序传入对应文件名。',
-      '使用参考图生视频模型（如 mmh3-ref2v、mmh3-fl2v 等）时，generation.submit 的 prompt 必须按 moody-h3-prompt-writing 的六段式 Ref2V 格式编写（subject_definitions、summary、retention_analysis、detailed_description、overall_soundscape、non_diegetic_music），用 <Picture 1>/<Picture 2> 引用参考图并用 <Subject N> 定义主体；禁止只写一段普通场景描述。',
-    ].join('\n');
+    const agentSystemPrompt = resolveAgentSystemPrompt(readPromptStore(PROMPTS_FILE).systemPrompt);
 
     try {
       await runAgentStream(agentInput, {

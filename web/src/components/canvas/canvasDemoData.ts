@@ -203,12 +203,16 @@ export function createInitialDemoState(): {
   };
 }
 
-export function normalizeCanvasNodes(rawNodes: CanvasNode[]): CanvasNode[] {
+export function normalizeCanvasNodes(
+  rawNodes: CanvasNode[],
+  options: { resetTransient?: boolean } = {},
+): CanvasNode[] {
+  const resetTransient = Boolean(options.resetTransient);
   return rawNodes.map(node => {
     if (node.kind !== 'generator') return node;
     const legacy = node as Partial<typeof node>;
     const isTransient = node.status === 'queued' || node.status === 'running';
-    return {
+    const base = {
       ...node,
       providerId: typeof legacy.providerId === 'string' && legacy.providerId ? legacy.providerId : 'default',
       workflowId: typeof legacy.workflowId === 'string' && legacy.workflowId ? legacy.workflowId : (legacy.model || 'demo-flux'),
@@ -223,6 +227,10 @@ export function normalizeCanvasNodes(rawNodes: CanvasNode[]): CanvasNode[] {
           ? legacy.paramValues
           : {},
       paramsExpanded: Boolean(legacy.paramsExpanded),
+    };
+    if (!resetTransient) return base;
+    return {
+      ...base,
       status: isTransient ? ('idle' as const) : node.status,
       progress: isTransient ? 0 : node.progress,
       activeTaskId: undefined,
@@ -252,7 +260,7 @@ export function loadCanvasDemoState(): {
       return createInitialDemoState();
     }
     return {
-      nodes: normalizeCanvasNodes(parsed.nodes),
+      nodes: normalizeCanvasNodes(parsed.nodes, { resetTransient: true }),
       edges: parsed.edges,
       viewport: parsed.viewport,
     };

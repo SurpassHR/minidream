@@ -121,10 +121,22 @@ export function resolveLoraOverrides(
 ): WorkflowLoraOverride[] {
   if (!groups.length) return [];
   if (Array.isArray(value)) {
-    return value
-      .filter((item): item is WorkflowLoraOverride =>
-        Boolean(item && typeof item === 'object' && typeof (item as { node?: unknown }).node === 'string' && typeof (item as { row?: unknown }).row === 'string'),
-      );
+    const saved = value.filter((item): item is WorkflowLoraOverride =>
+      Boolean(item && typeof item === 'object' && typeof (item as { node?: unknown }).node === 'string' && typeof (item as { row?: unknown }).row === 'string'),
+    );
+    return groups.flatMap(group =>
+      group.rows.map(row => {
+        const prev = saved.find(item => item.row === row.key && item.node === group.node)
+          ?? saved.find(item => item.row === row.key);
+        return {
+          node: group.node,
+          row: row.key,
+          name: row.name,
+          strength: typeof prev?.strength === 'number' ? prev.strength : row.strength,
+          enabled: typeof prev?.enabled === 'boolean' ? prev.enabled : row.on,
+        };
+      }),
+    );
   }
   return defaultLoraOverrides(groups);
 }

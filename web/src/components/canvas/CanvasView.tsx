@@ -180,6 +180,34 @@ async function blobUrlToDataUrl(url: string): Promise<string> {
   });
 }
 
+function referenceEdgeSlotRow(
+  edges: CanvasEdge[],
+  targetId: string,
+  schema: ReturnType<typeof extractWorkflowSchema>,
+  edge: CanvasEdge,
+): number | null {
+  let row = 0;
+  for (let i = 0; i < schema.mediaInputs.length; i++) {
+    const input = schema.mediaInputs[i]!;
+    if (input.type === 'file_list') {
+      const slotEdges = edges.filter(
+        e =>
+          e.kind === 'reference' &&
+          e.targetId === targetId &&
+          (e.targetInputId === input.id || (i === 0 && !e.targetInputId)),
+      );
+      const pos = slotEdges.findIndex(e => e.id === edge.id);
+      if (pos >= 0) return row + pos;
+      row += slotEdges.length + 1;
+    } else {
+      const matches = edge.targetInputId === input.id || (i === 0 && !edge.targetInputId);
+      if (matches) return row;
+      row += 1;
+    }
+  }
+  return null;
+}
+
 function computeTaskProgress(task: TaskItem): number {
   const stages = task.stages ?? [];
   if (stages.length === 0) return task.status === 'running' ? 30 : 8;
@@ -425,7 +453,7 @@ export default function CanvasView({
         if (!active) return;
         if (result?.canvas) {
           const doc = result.canvas;
-          const loadedNodes = normalizeCanvasNodes(doc.nodes as CanvasNode[]);
+          const loadedNodes = normalizeCanvasNodes(doc.nodes as CanvasNode[], { resetTransient: true });
           skipNextSaveRef.current = true;
           lastSavedUpdatedAtRef.current = doc.updatedAt;
           setNodes(loadedNodes);
@@ -1186,7 +1214,7 @@ export default function CanvasView({
     setConnecting({ sourceId, currentWorld: world, hoveredTargetId: null, hoveredInputId: null });
   }, []);
 
-  const handleCompleteConnectSlot = useCallback((e: React.PointerEvent<HTMLElement>, targetId: string, inputId?: string) => {
+  const handleCompleteConnectSlot = useCallback((e: React.PointerEvent<HTMLElement>, targetId: string, inputId?: string, portIndex?: number) => {
     const conn = connectingRef.current;
     if (!conn) return;
     e.stopPropagation();
@@ -1224,9 +1252,12 @@ export default function CanvasView({
           .map(edge => edge.targetInputId)
           .filter((id): id is string => Boolean(id)),
       );
-      targetSlot = compatible.find(item => !occupied.has(item.id)) ?? compatible[0]!;
+      targetSlot = compatible.find(item => item.type === 'file_list')
+        ?? compatible.find(item => !occupied.has(item.id))
+        ?? compatible[0]!;
     }
 
+    const isListSlot = targetSlot.type === 'file_list';
     const alreadySame = edgesRef.current.some(
       edge =>
         edge.sourceId === sourceNode.id &&
@@ -1236,11 +1267,38 @@ export default function CanvasView({
     );
     if (alreadySame) return;
 
+    if (isListSlot && targetSlot.kind !== sourceKind) {
+      showToast(t('canvas.toast.incompatibleInput'));
+      return;
+    }
+
+    const listEdges = isListSlot
+      ? edgesRef.current.filter(
+          edge =>
+            edge.kind === 'reference' &&
+            edge.targetId === targetNode.id &&
+            (edge.targetInputId === targetSlot!.id ||
+              (!edge.targetInputId && schema.mediaInputs[0]?.id === targetSlot!.id)),
+        )
+      : [];
+    const replaceEdge = isListSlot && portIndex !== undefined && portIndex < listEdges.length
+      ? listEdges[portIndex]
+      : undefined;
+
     pushHistory();
     setEdges(prev => {
-      const filtered = prev.filter(
-        edge => !(edge.kind === 'reference' && edge.targetId === targetNode.id && edge.targetInputId === targetSlot!.id),
-      );
+      if (replaceEdge) {
+        return prev.map(edge =>
+          edge.id === replaceEdge.id
+            ? { ...edge, sourceId: sourceNode.id, targetInputId: targetSlot!.id }
+            : edge,
+        );
+      }
+      const filtered = isListSlot
+        ? prev
+        : prev.filter(
+            edge => !(edge.kind === 'reference' && edge.targetId === targetNode.id && edge.targetInputId === targetSlot!.id),
+          );
       return [
         ...filtered,
         {
@@ -1779,30 +1837,35 @@ export default function CanvasView({
 
       void (async () => {
         try {
-          const mediaInputs: Record<string, CanvasGenerateMediaInput> = {};
+          const mediaInputs: Record<string, CanvasGenerateMediaInput | CanvasGenerateMediaInput[]> = {};
           const nodeMap = new Map(nodesRef.current.map(n => [n.id, n]));
           for (let i = 0; i < schema.mediaInputs.length; i++) {
             const slot = schema.mediaInputs[i]!;
-            const edge =
-              incoming.find(e => e.targetInputId === slot.id) ??
-              (i === 0 ? incoming.find(e => !e.targetInputId) : undefined);
-            if (!edge) continue;
-            const source = nodeMap.get(edge.sourceId);
-            if (!source || (source.kind !== 'image' && source.kind !== 'video')) continue;
+            const slotEdges = incoming.filter(e => e.targetInputId === slot.id);
+            const candidateEdges = slotEdges.length > 0
+              ? slotEdges
+              : (i === 0 ? incoming.filter(e => !e.targetInputId) : []);
+            const items: CanvasGenerateMediaInput[] = [];
+            for (const edge of candidateEdges) {
+              const source = nodeMap.get(edge.sourceId);
+              if (!source || (source.kind !== 'image' && source.kind !== 'video')) continue;
 
-            const kind = source.kind;
-            const draftMatch = /^\/api\/drafts\/([\w-]+)\/file$/.exec(source.url);
-            const draftId = source.assetId ?? draftMatch?.[1];
-            if (draftId) {
-              mediaInputs[slot.id] = { kind, draftId, url: source.url, filename: source.title };
-            } else if (source.url.startsWith('data:')) {
-              mediaInputs[slot.id] = { kind, dataUrl: source.url, filename: source.title };
-            } else if (source.url.startsWith('blob:')) {
-              const dataUrl = await blobUrlToDataUrl(source.url);
-              mediaInputs[slot.id] = { kind, dataUrl, filename: source.title };
-            } else {
-              mediaInputs[slot.id] = { kind, url: source.url, filename: source.title };
+              const kind = source.kind;
+              const draftMatch = /^\/api\/drafts\/([\w-]+)\/file$/.exec(source.url);
+              const draftId = source.assetId ?? draftMatch?.[1];
+              if (draftId) {
+                items.push({ kind, draftId, url: source.url, filename: source.title });
+              } else if (source.url.startsWith('data:')) {
+                items.push({ kind, dataUrl: source.url, filename: source.title });
+              } else if (source.url.startsWith('blob:')) {
+                const dataUrl = await blobUrlToDataUrl(source.url);
+                items.push({ kind, dataUrl, filename: source.title });
+              } else {
+                items.push({ kind, url: source.url, filename: source.title });
+              }
             }
+            if (items.length === 0) continue;
+            mediaInputs[slot.id] = items.length === 1 ? items[0]! : items;
           }
 
           const { task } = await submitCanvasGeneration({
@@ -2207,10 +2270,8 @@ export default function CanvasView({
                 const spec = targetList.find(wf => wf.id === target.workflowId);
                 const schema = extractWorkflowSchema(spec);
                 if (schema.mediaInputs.length > 0) {
-                  const slotIdx = edge.targetInputId
-                    ? Math.max(0, schema.mediaInputs.findIndex(item => item.id === edge.targetInputId))
-                    : 0;
-                  end = inputSlotPortPosition(target, slotIdx);
+                  const row = referenceEdgeSlotRow(edges, target.id, schema, edge);
+                  if (row !== null) end = inputSlotPortPosition(target, row);
                 }
               }
               const d = computeEdgePath(start, end);

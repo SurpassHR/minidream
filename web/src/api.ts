@@ -1417,7 +1417,7 @@ export interface CanvasGeneratePayload {
   textInputs?: Record<string, string>;
   params?: Record<string, unknown>;
   ratio?: string;
-  mediaInputs?: Record<string, CanvasGenerateMediaInput>;
+  mediaInputs?: Record<string, CanvasGenerateMediaInput | CanvasGenerateMediaInput[]>;
 }
 
 export async function fetchCanvases(): Promise<{ canvases: CanvasSummary[] }> {
@@ -1623,4 +1623,68 @@ export function openTaskEvents(
     es.close();
   };
   return () => es.close();
+}
+
+/* ---------------- 提示词管理 ---------------- */
+
+export interface PromptTemplate {
+  id: string;
+  name: string;
+  description?: string;
+  content: string;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface ModelPromptDefaults {
+  positive?: string;
+  negative?: string;
+  style?: string;
+}
+
+export interface PromptStore {
+  systemPrompt: string;
+  systemPromptIsDefault?: boolean;
+  templates: PromptTemplate[];
+  modelDefaults: Record<string, ModelPromptDefaults>;
+}
+
+export async function fetchPromptStore(): Promise<PromptStore> {
+  return http('/api/prompts');
+}
+
+export async function saveSystemPrompt(content: string): Promise<{ ok: boolean; systemPrompt: string; systemPromptIsDefault?: boolean }> {
+  return http('/api/prompts/system', {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ content }),
+  });
+}
+
+export async function createPromptTemplate(payload: { name: string; description?: string; content: string }): Promise<{ ok: boolean; templates: PromptTemplate[] }> {
+  return http('/api/prompt-templates', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+}
+
+export async function savePromptTemplate(id: string, payload: { name?: string; description?: string; content?: string }): Promise<{ ok: boolean; templates: PromptTemplate[] }> {
+  return http(`/api/prompt-templates/${encodeURIComponent(id)}`, {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+}
+
+export async function deletePromptTemplate(id: string): Promise<{ ok: boolean; templates: PromptTemplate[] }> {
+  return http(`/api/prompt-templates/${encodeURIComponent(id)}`, { method: 'DELETE' });
+}
+
+export async function saveModelPromptDefaults(modelId: string, defaults: ModelPromptDefaults): Promise<{ ok: boolean; modelDefaults: Record<string, ModelPromptDefaults> }> {
+  return http(`/api/prompts/model-defaults/${encodeURIComponent(modelId)}`, {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(defaults),
+  });
 }

@@ -357,8 +357,8 @@
   align-items: center;
   justify-content: space-between;
   gap: 6px;
-  height: 30px;
-  padding: 0 6px 0 10px;
+  min-height: 30px;
+  padding: 3px 6px 3px 10px;
   border-radius: 8px;
   border: 1px dashed var(--border-strong);
   background: color-mix(in srgb, var(--graph-canvas) 70%, transparent);
@@ -574,7 +574,7 @@
   display: flex;
   flex-direction: column;
   gap: 4px;
-  max-height: 168px;
+  max-height: 480px;
   overflow-y: auto;
   padding-right: 2px;
 }
@@ -809,6 +809,15 @@ select.canvas-gen-param-input {
   font-size: 11px;
 }
 
+.canvas-gen-ref-chips {
+  display: flex;
+  flex: 1;
+  min-width: 0;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 4px;
+}
+
 .canvas-gen-ref-chip {
   display: inline-flex;
   align-items: center;
@@ -828,6 +837,21 @@ select.canvas-gen-param-input {
   height: 16px;
   border-radius: 4px;
   object-fit: cover;
+}
+
+.canvas-gen-ref-order {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 14px;
+  height: 14px;
+  padding: 0 3px;
+  border-radius: 999px;
+  background: var(--brand-soft);
+  color: var(--brand);
+  font-size: 9px;
+  font-weight: 700;
+  line-height: 1;
 }
 
 .canvas-gen-ref-label {
