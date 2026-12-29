@@ -152,6 +152,9 @@ const zh = {
     generatedImageAlt: '生成图片 {{n}}',
     openLocation: '打开文件位置',
     regenerate: '重新生成',
+    taskFailedSummary: '{{model}} 生成失败（点击查看原因）',
+    taskCanceled: '{{model}} 任务已取消',
+    taskFailedUnknown: '生成失败，未返回错误原因',
   },
   activity: {
     kicker: '实时状态',

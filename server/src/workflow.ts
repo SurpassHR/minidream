@@ -27,6 +27,7 @@ export interface WorkflowParam {
   field: string;
   type: 'INT' | 'FLOAT' | 'BOOLEAN' | 'SEED' | 'STRING' | 'combo';
   default: unknown;
+  required?: boolean;
   min?: number;
   max?: number;
   step?: number;
@@ -182,14 +183,13 @@ export function toWorkflowSpec(gw: GatewayWorkflow): WorkflowSpec {
       description: raw.description,
       nodeId: '',
       field: name,
-      classType: '',
       type: paramType(raw),
       default: hasDefault,
       ...(typeof raw.min === 'number' ? { min: raw.min } : {}),
       ...(typeof raw.max === 'number' ? { max: raw.max } : {}),
       ...(options && options.length ? { options } : {}),
       ...(raw.required ? { required: true } : {}),
-    } as WorkflowParam);
+    });
   }
 
   const modalities = Array.isArray(gw.output_modalities) && gw.output_modalities.length > 0

@@ -120,7 +120,7 @@ describe('Director MCP Server', () => {
     const { text, isError } = await call('generation.submit', {
       workflowId: 'krea2-t2i',
       prompt: 'a cat',
-      params: { steps: 30 },
+      params: { width: 1024, height: 1024, seed: 42, steps: 30 },
       sessionId: 'session-1',
     });
     expect(isError).toBe(false);
@@ -129,22 +129,35 @@ describe('Director MCP Server', () => {
     expect(payload.route.finalWorkflowId).toBe('krea2-t2i');
     const task = taskQueue.get(payload.taskId);
     expect(task?.status).toBe('queued');
-    expect(task?.params).toEqual({ steps: 30 });
+    expect(task?.params).toEqual({ width: 1024, height: 1024, seed: 42, steps: 30 });
     expect(task?.sessionId).toBe('session-1');
   });
 
-  it('generation.submit 拒绝需要参考图却未传图的模型', async () => {
-    const { isError, text } = await call('generation.submit', {
+  it('generation.submit 拒绝缺少必填参数或参考图的提交', async () => {
+    const missingParams = await call('generation.submit', {
+      workflowId: 'krea2-t2i',
+      prompt: 'a cat',
+    });
+    expect(missingParams.isError).toBe(true);
+    expect(missingParams.text).toContain('缺少必填项');
+    expect(missingParams.text).toContain('width');
+    expect(missingParams.text).toContain('seed');
+
+    const missingImages = await call('generation.submit', {
       workflowId: 'mmh3-fl2v',
       prompt: 'a cat running',
     });
-    // TaskQueue 交给网关校验；MCP 层只要求传入 images
-    expect(isError).toBe(false);
-    expect(text).toContain('taskId');
+    expect(missingImages.isError).toBe(true);
+    expect(missingImages.text).toContain('缺少必填项');
+    expect(missingImages.text).toContain('参考图');
   });
 
   it('generation.cancel 取消排队任务', async () => {
-    const submit = await call('generation.submit', { workflowId: 'krea2-t2i', prompt: 'cancel me' });
+    const submit = await call('generation.submit', {
+      workflowId: 'krea2-t2i',
+      prompt: 'cancel me',
+      params: { width: 1024, height: 1024, seed: 7 },
+    });
     const { taskId } = JSON.parse(submit.text);
     const res = await call('generation.cancel', { taskId });
     expect(JSON.parse(res.text).canceled).toBe(true);

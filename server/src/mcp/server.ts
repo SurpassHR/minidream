@@ -48,11 +48,15 @@ export interface McpServerOptions {
   gateway?: GatewayMcpBridge;
 }
 
+export interface McpRequestContext {
+  sessionId?: string;
+}
+
 export interface McpServerInstance {
   start(): Promise<{ port: number; url: string }>;
   close(): Promise<void>;
   getUrl(): string | undefined;
-  handleRpcMessage(reqBody: any): Promise<JsonRpcResponse>;
+  handleRpcMessage(reqBody: any, context?: McpRequestContext): Promise<JsonRpcResponse>;
 }
 
 const UPSCALE_INTENT = /放大|超分|upscale|enlarge|提升分辨率|分辨率提升|高清化|变清晰|提高清晰|画质增强|画质提升|增强画质|锐化/i;
@@ -66,15 +70,19 @@ function summarizeModels(models: WorkflowSpec[]): unknown[] {
     inputs: spec.inputs.filter(i => !i.hidden).map(i => ({
       id: i.id,
       kind: i.kind,
+      type: i.type,
       label: i.label,
       required: i.required === true,
       ...(i.primary ? { primary: true } : {}),
       description: i.description,
     })),
+    requiredInputs: spec.inputs.filter(i => !i.hidden && i.kind !== 'text' && i.required).map(i => i.id),
+    requiredParams: spec.params.filter(p => !p.hidden && p.llm !== false && !p.bypass && p.required).map(p => p.id),
     params: spec.params.filter(p => !p.hidden && p.llm !== false && !p.bypass).map(p => ({
       id: p.id,
       label: p.label,
       type: p.type,
+      ...(p.required ? { required: true } : {}),
       ...(p.default !== undefined ? { default: p.default } : {}),
       ...(p.min !== undefined ? { min: p.min } : {}),
       ...(p.max !== undefined ? { max: p.max } : {}),
@@ -134,7 +142,7 @@ const MCP_TOOLS: McpToolDescriptor[] = [
         },
         sessionId: {
           type: 'string',
-          description: '关联的对话会话 ID，用于展示任务所属会话与解析 @imageN/@videoN。',
+          description: '当前对话的会话 ID（通常由服务端自动注入，仅为兼容手动调用保留；使用 @imageN/@videoN 时由后端据此解析会话素材）。',
         },
       },
       required: ['workflowId', 'prompt'],
@@ -296,7 +304,7 @@ export function createMcpServer(options: McpServerOptions): McpServerInstance {
     return spec;
   };
 
-  async function handleToolCall(name: string, args: Record<string, any> = {}): Promise<McpCallToolResult> {
+  async function handleToolCall(name: string, args: Record<string, any> = {}, context?: McpRequestContext): Promise<McpCallToolResult> {
     try {
       onActivity?.(`agent → ${name}${args.workflowId ? ` [${args.workflowId}]` : ''}${args.taskId ? ` [${args.taskId}]` : ''}`);
     } catch {
@@ -355,10 +363,37 @@ export function createMcpServer(options: McpServerOptions): McpServerInstance {
             isError: true,
           };
         }
+        const submitSpec = routed ? (await findModel(workflowId)) ?? spec : spec;
+        const missingParts: string[] = [];
+        const requiredMedia = submitSpec.inputs.filter(i => !i.hidden && i.kind !== 'text' && i.required);
+        const requiredImgCount = requiredMedia.filter(i => i.kind === 'image').length;
+        const requiredVidCount = requiredMedia.filter(i => i.kind === 'video').length;
+        if ((Array.isArray(args.images) ? args.images.length : 0) < requiredImgCount) {
+          missingParts.push(`参考图 ${requiredImgCount} 张（images）`);
+        }
+        if ((Array.isArray(args.videos) ? args.videos.length : 0) < requiredVidCount) {
+          missingParts.push(`参考视频 ${requiredVidCount} 个（videos）`);
+        }
+        for (const param of submitSpec.params.filter(p => !p.hidden && p.llm !== false && !p.bypass && p.required)) {
+          const provided =
+            (args.params && typeof args.params === 'object' && args.params[param.id] !== undefined && args.params[param.id] !== null && args.params[param.id] !== '')
+            || (args.inputs && typeof args.inputs === 'object' && args.inputs[param.id] !== undefined && args.inputs[param.id] !== null && args.inputs[param.id] !== '');
+          if (!provided) {
+            const optionsHint = param.options?.length ? `（可选值：${param.options.join(' / ')}）` : '';
+            missingParts.push(`${param.id}${optionsHint}`);
+          }
+        }
+        if (missingParts.length > 0) {
+          return {
+            content: [{ type: 'text', text: `错误: 模型 ${submitSpec.id} 缺少必填项：${missingParts.join('、')}。请先根据 workflow.skill 与用户需求补齐后再调用 generation.submit。` }],
+            isError: true,
+          };
+        }
+        const boundSessionId = context?.sessionId || (args.sessionId ? String(args.sessionId) : undefined);
         const resolveAssetLabel = (raw: string): string => {
           const trimmed = raw.trim();
           if (!/^@?(image|video)\d+$/i.test(trimmed)) return raw;
-          return sessionAssetResolver?.(args.sessionId ? String(args.sessionId) : undefined, trimmed) ?? raw;
+          return sessionAssetResolver?.(boundSessionId, trimmed) ?? raw;
         };
         console.log(
           `[generation.submit] workflowId=${requestedWorkflowId}${routed ? ` -> ${workflowId}` : ''} ` +
@@ -383,7 +418,7 @@ export function createMcpServer(options: McpServerOptions): McpServerInstance {
           videos: Array.isArray(args.videos) ? args.videos.map(v => resolveAssetLabel(String(v))) : undefined,
           params: args.params && typeof args.params === 'object' ? args.params : undefined,
           inputValues: args.inputs && typeof args.inputs === 'object' ? args.inputs : undefined,
-          sessionId: args.sessionId ? String(args.sessionId) : undefined,
+          sessionId: boundSessionId,
         });
         console.log(`[generation.submit] 已入队 taskId=${task.id} status=${task.status}`);
         const routedResult = { ...route, taskId: task.id };
@@ -565,7 +600,7 @@ export function createMcpServer(options: McpServerOptions): McpServerInstance {
     }
   }
 
-  async function handleRpcMessage(reqBody: any): Promise<JsonRpcResponse> {
+  async function handleRpcMessage(reqBody: any, context?: McpRequestContext): Promise<JsonRpcResponse> {
     const id = reqBody?.id ?? null;
     const method = reqBody?.method;
     const params = reqBody?.params || {};
@@ -605,7 +640,7 @@ export function createMcpServer(options: McpServerOptions): McpServerInstance {
       if (!toolName || typeof toolName !== 'string') {
         return { jsonrpc: '2.0', id, error: { code: -32602, message: 'Invalid params: missing tool name' } };
       }
-      const callRes = await handleToolCall(toolName, toolArgs);
+      const callRes = await handleToolCall(toolName, toolArgs, context);
       return { jsonrpc: '2.0', id, result: callRes };
     }
 
@@ -688,8 +723,8 @@ export function createMcpServer(options: McpServerOptions): McpServerInstance {
       return serverUrl;
     },
 
-    handleRpcMessage(reqBody: any): Promise<JsonRpcResponse> {
-      return handleRpcMessage(reqBody);
+    handleRpcMessage(reqBody: any, context?: McpRequestContext): Promise<JsonRpcResponse> {
+      return handleRpcMessage(reqBody, context);
     },
   };
 }

@@ -98,6 +98,34 @@ function mimeForName(name: string, kind: 'image' | 'video' | 'audio' = 'image'):
   return 'image/png';
 }
 
+/** 把网关/ComfyUI 原始错误压缩成用户可读的一句话（去掉大段张量/节点 JSON dump） */
+export function formatGenerationError(raw: string): string {
+  const text = String(raw ?? '').trim();
+  if (!text) return '生成失败';
+  const exMsg = /exception_message:\s*([\s\S]*?)\s+exception_type:/.exec(text);
+  if (exMsg?.[1]) {
+    const exType = /exception_type:\s*([^\s]+)/.exec(text)?.[1];
+    const nodeType = /node_type:\s*([^\s]+)/.exec(text)?.[1];
+    const nodeId = /node_id:\s*([^\s]+)/.exec(text)?.[1];
+    const message = exMsg[1].trim();
+    return `ComfyUI 执行出错：${message}${exType ? `（${exType}）` : ''}${nodeType ? ` @ ${nodeType}${nodeId ? ` #${nodeId}` : ''}` : ''}`;
+  }
+  if (text.startsWith('ComfyUI /prompt HTTP 400:')) {
+    const json = text.slice('ComfyUI /prompt HTTP 400:'.length).trim();
+    try {
+      const body = JSON.parse(json) as any;
+      const err = body?.error;
+      if (err?.message) {
+        const details = typeof err.details === 'string' && err.details.trim() ? `：${err.details.trim().slice(0, 300)}` : '';
+        return `工作流校验失败：${err.message}${details}`;
+      }
+    } catch {
+      /* 非 JSON 响应 */
+    }
+  }
+  return text.length > 800 ? `${text.slice(0, 800)}…` : text;
+}
+
 function toDataUrl(data: Buffer, mime: string): string {
   return `data:${mime};base64,${data.toString('base64')}`;
 }
@@ -523,8 +551,8 @@ export class TaskQueue extends EventEmitter {
     const sessionLabels = resolveSessionAssetLabels(this.sessionsFile, task.sessionId);
     const files: Record<string, string[]> = { ...(task.files ?? {}) };
 
-    const imageSlots = spec.inputs.filter(i => i.kind === 'image').map(i => i.id);
-    const videoSlots = spec.inputs.filter(i => i.kind === 'video').map(i => i.id);
+    const imageInputs = spec.inputs.filter(i => i.kind === 'image');
+    const videoInputs = spec.inputs.filter(i => i.kind === 'video');
 
     const resolvedImages: Array<string | null> = task.images
       ? await Promise.all(task.images.map(v => this.resolveMediaRef(String(v), 'image', task, sessionLabels)))
@@ -532,32 +560,55 @@ export class TaskQueue extends EventEmitter {
     const resolvedVideos: Array<string | null> = task.videos
       ? await Promise.all(task.videos.map(v => this.resolveMediaRef(String(v), 'video', task, sessionLabels)))
       : [];
-
-    for (let i = 0; i < imageSlots.length; i++) {
-      const slot = imageSlots[i]!;
-      if (files[slot]?.length) continue;
+    const imageItems: string[] = [];
+    for (let i = 0; i < Math.max(task.imageUploads?.length ?? 0, resolvedImages.length); i++) {
       const raw = task.imageUploads?.[i]?.dataUrl ?? resolvedImages[i] ?? null;
       if (!raw) continue;
       const local = /^data:/i.test(raw) ? raw : this.resolveMediaRef(raw, 'image', task, sessionLabels);
       const final = await local;
-      if (final) {
-        (files[slot] ??= []).push(final);
-      }
+      if (final) imageItems.push(final);
     }
-    for (let i = 0; i < videoSlots.length; i++) {
-      const slot = videoSlots[i]!;
-      if (files[slot]?.length) continue;
+    const videoItems: string[] = [];
+    for (let i = 0; i < Math.max(task.videoUploads?.length ?? 0, resolvedVideos.length); i++) {
       const raw = task.videoUploads?.[i]?.dataUrl ?? resolvedVideos[i] ?? null;
       if (!raw) continue;
       const local = /^data:/i.test(raw) ? raw : this.resolveMediaRef(raw, 'video', task, sessionLabels);
       const final = await local;
-      if (final) {
-        (files[slot] ??= []).push(final);
+      if (final) videoItems.push(final);
+    }
+
+    // 普通 file 槽位按顺序一张图一个槽位；file_list 槽位接收所有剩余素材（如 ref2v 的多参考图 images）
+    let imageCursor = 0;
+    for (const input of imageInputs) {
+      if (files[input.id]?.length) continue;
+      if (input.type === 'file_list') {
+        const rest = imageItems.slice(imageCursor);
+        if (rest.length) {
+          files[input.id] = rest;
+          imageCursor = imageItems.length;
+        }
+      } else if (imageCursor < imageItems.length) {
+        files[input.id] = [imageItems[imageCursor]!];
+        imageCursor += 1;
+      }
+    }
+    let videoCursor = 0;
+    for (const input of videoInputs) {
+      if (files[input.id]?.length) continue;
+      if (input.type === 'file_list') {
+        const rest = videoItems.slice(videoCursor);
+        if (rest.length) {
+          files[input.id] = rest;
+          videoCursor = videoItems.length;
+        }
+      } else if (videoCursor < videoItems.length) {
+        files[input.id] = [videoItems[videoCursor]!];
+        videoCursor += 1;
       }
     }
 
     // 2. 组装 inputs：默认值 ← 显式参数 ← 提示词 / 分辨率 / 种子
-    const inputNames = new Set([...imageSlots, ...videoSlots]);
+    const inputNames = new Set([...imageInputs.map(i => i.id), ...videoInputs.map(i => i.id)]);
     const inputs: Record<string, unknown> = {};
     let loraOverrides: Array<Record<string, unknown>> | undefined;
 
@@ -590,6 +641,7 @@ export class TaskQueue extends EventEmitter {
     }
 
     const isVideo = spec.outputs.some(o => o.kind === 'video');
+    const imageGen = this.settingsFile ? readSettings(this.settingsFile).imageGen : undefined;
     const resolution = computeResolution(task.ratio, task.size, isVideo ? 1344 : 2048);
     const paramByName = new Map(spec.params.map(p => [p.id, p]));
     if (resolution) {
@@ -601,7 +653,6 @@ export class TaskQueue extends EventEmitter {
 
     const seedParam = spec.params.find(p => p.id === 'seed' || p.type === 'SEED');
     if (seedParam && (inputs[seedParam.id] === undefined || inputs[seedParam.id] === null || inputs[seedParam.id] === '')) {
-      const imageGen = this.settingsFile ? readSettings(this.settingsFile).imageGen : undefined;
       inputs[seedParam.id] = imageGen?.seedMode === 'fixed' && Number.isFinite(imageGen.seed) && imageGen.seed >= 0
         ? Math.floor(imageGen.seed)
         : Math.floor(Math.random() * 2_147_483_647);
@@ -666,7 +717,7 @@ export class TaskQueue extends EventEmitter {
       const errMsg = typeof terminal.error === 'string'
         ? terminal.error
         : terminal.error?.message || '生成失败';
-      throw new Error(errMsg);
+      throw new Error(formatGenerationError(errMsg));
     }
 
     this.updateTask(task.id, t => {

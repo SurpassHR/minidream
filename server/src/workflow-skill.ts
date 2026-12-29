@@ -109,13 +109,18 @@ function paramLines(params: WorkflowSpec['params']): string {
   if (visible.length === 0) return '无（该工作流的 widget 由模板固定，不可由 LLM 调整）';
   return visible.map(p => {
     const bits: string[] = [`id \`${p.id}\``, `类型 ${TYPE_LABEL[p.type] ?? p.type}`];
+    if (p.required) bits.push('必填');
     if (p.bypass) bits.push('节点屏蔽：true 时跳过该节点（对应 ComfyUI 的 bypass），该节点及其失效分支不再参与生成');
     if (p.multiple) bits.push(p.strengthable ? '多选（每项可调强度）' : '多选');
     if (p.default !== undefined && p.default !== null && p.default !== '') bits.push(`默认 ${formatDefault(p.default)}`);
     if (p.min !== undefined) bits.push(`范围 ${p.min} ~ ${p.max ?? '∞'}${p.step ? `，步长 ${p.step}` : ''}`);
-    if (p.type === 'combo' && p.options?.length) {
-      const shown = p.options.slice(0, 8).join('、');
-      bits.push(`可选：${shown}${p.options.length > 8 ? '…' : ''}`);
+    if (p.type === 'combo') {
+      if (p.options?.length) {
+        const shown = p.options.slice(0, 8).join('、');
+        bits.push(`可选：${shown}${p.options.length > 8 ? '…' : ''}`);
+      } else {
+        bits.push('模型未返回可选值，提交前需谨慎确认或向用户询问');
+      }
     }
     if (p.applyTo?.length) bits.push(`同时作用于节点 ${p.applyTo.join('、')}`);
     // 节点标题（如 Width/Height）比字段名更有语义；与字段名不同时合并展示
@@ -134,11 +139,24 @@ function deriveRules(spec: WorkflowSpec): string[] {
   }
   const requiredImages = imageInputs.filter(i => i.required || !String(i.defaultValue ?? '').trim());
   if (requiredImages.length > 0) {
-    rules.push(`必须按顺序传入 ${requiredImages.length} 张参考图（\`generation.submit\` 的 \`images\` 参数）。`);
+    const listInputs = requiredImages.filter(i => i.type === 'file_list');
+    if (listInputs.length > 0) {
+      rules.push(`参考图输入 \`${listInputs[0]!.id}\` 是图片列表，必须通过 \`generation.submit\` 的 \`images\` 按顺序传入 1 张或多张参考图。`);
+    } else {
+      rules.push(`必须按顺序传入 ${requiredImages.length} 张参考图（\`generation.submit\` 的 \`images\` 参数）。`);
+    }
   }
   const requiredVideos = videoInputs.filter(i => i.required || !String(i.defaultValue ?? '').trim());
   if (requiredVideos.length > 0) {
     rules.push(`必须按顺序传入 ${requiredVideos.length} 个参考视频（\`generation.submit\` 的 \`videos\` 参数）。`);
+  }
+  const isRefVideo = spec.outputs.some(o => o.kind === 'video') && spec.inputs.some(i => i.kind === 'image');
+  if (isRefVideo) {
+    rules.push('这是参考图生视频模型：prompt 必须严格按 moody-h3-prompt-writing Skill 的六段式 Ref2V 格式编写（依次为 subject_definitions、summary、retention_analysis、detailed_description、overall_soundscape、non_diegetic_music），正文用英文；参考图用 <Picture 1>/<Picture 2>… 引用，主体用 <Subject 1>/<Subject 2>… 定义，禁止只写一段普通场景描述。');
+  }
+  const requiredParams = spec.params.filter(p => p.required && !p.hidden && p.llm !== false && !p.bypass);
+  if (requiredParams.length > 0) {
+    rules.push(`以下参数标记为必填，必须在 \`generation.submit\` 的 \`params\` 中显式提供，不能省略：${requiredParams.map(p => `\`${p.id}\``).join('、')}。请根据用户需求与画面/视频比例自行决定合理取值。`);
   }
   if (rules.length === 0) rules.push('按提示词直接生成即可，无额外素材要求。');
   return rules;
@@ -158,6 +176,12 @@ export function generatePluginSkill(spec: WorkflowSpec): string {
   }).join('\n');
   const outputs = spec.outputs.filter(o => !o.hidden);
   const outputLines = outputs.map(o => `- **${o.label}**（${KIND_LABEL[o.kind] ?? o.kind}）${o.description ? `\n  - ${o.description}` : ''}`).join('\n');
+  const requiredMediaInputs = inputs.filter(i => i.kind !== 'text' && i.required);
+  const requiredParams = spec.params.filter(p => p.required && !p.hidden && p.llm !== false && !p.bypass);
+  const requiredLines = [
+    ...requiredMediaInputs.map(i => `- 素材输入：\`${i.id}\`（${i.kind === 'video' ? '参考视频' : '参考图片'}，通过 \`images\`/\`videos\` 按顺序传入）`),
+    ...requiredParams.map(p => `- 参数：\`${p.id}\`（通过 \`params.\${p.id}\` 传入）`),
+  ];
 
   return [
     '---',
@@ -172,6 +196,10 @@ export function generatePluginSkill(spec: WorkflowSpec): string {
     '## 用途',
     '',
     description,
+    '',
+    '## 必填项',
+
+    requiredLines.length > 0 ? requiredLines.join('\n') : '无必填项。',
     '',
     '## 输入',
     '',

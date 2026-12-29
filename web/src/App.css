@@ -3296,6 +3296,8 @@
 
 /* 错误块 */
 .chat-error {
+  white-space: pre-wrap;
+  word-break: break-word;
   padding: 12px 14px;
   border-radius: 12px;
   background: var(--error-bg);
@@ -3304,6 +3306,21 @@
   line-height: 1.7;
   color: var(--error-fg);
   max-width: 480px;
+}
+
+.chat-error-collapsible summary {
+  cursor: pointer;
+  user-select: none;
+  font-weight: 520;
+}
+
+.chat-error-detail {
+  margin-top: 8px;
+  font-size: 12px;
+  line-height: 1.6;
+  opacity: 0.9;
+  white-space: pre-wrap;
+  word-break: break-word;
 }
 
 /* 任务元数据行 */

@@ -581,7 +581,9 @@ function GeneratorNodeBody({
         ) : (
           schema.textInputs.map((input, idx) => {
             const isPrimary = idx === 0;
-            const value = node.textInputs[input.id] ?? (isPrimary ? node.prompt : (typeof input.defaultValue === 'string' ? input.defaultValue : ''));
+            const value = isPrimary
+              ? (node.prompt || node.textInputs[input.id] || '')
+              : (node.textInputs[input.id] ?? (typeof input.defaultValue === 'string' ? input.defaultValue : ''));
             return (
               <div key={input.id} className={`canvas-gen-text-field${isPrimary ? ' is-primary' : ''}`}>
                 {schema.textInputs.length > 1 && (

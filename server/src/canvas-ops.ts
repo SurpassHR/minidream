@@ -243,9 +243,18 @@ export function updateCanvasNodes(
         next.workflowId = patch.workflowId;
         next.model = patch.workflowId;
       }
-      if (patch.prompt !== undefined) next.prompt = patch.prompt;
+      if (patch.prompt !== undefined) {
+        next.prompt = patch.prompt;
+        // 画布节点同时保存 prompt 与 textInputs（前者供 Agent/MCP，后者供文本输入框）；保持同步，避免显示旧提示词
+        const prevInputs = node.textInputs && typeof node.textInputs === 'object' ? node.textInputs : {};
+        const keys = Object.keys(prevInputs);
+        if (keys.length === 0 || keys.includes('prompt') || keys.length === 1) {
+          next.textInputs = { ...prevInputs, prompt: patch.prompt };
+        }
+      }
       if (patch.textInputs !== undefined) {
         next.textInputs = { ...(node.textInputs ?? {}), ...patch.textInputs };
+        if (next.textInputs.prompt !== undefined) next.prompt = next.textInputs.prompt;
       }
       if (patch.paramValues !== undefined) {
         next.paramValues = { ...(node.paramValues ?? {}), ...patch.paramValues };

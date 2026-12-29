@@ -1070,7 +1070,8 @@ app.post('/api/gateway/test', async (req, res) => {
 
 app.post('/api/mcp', async (req, res) => {
   try {
-    const jsonRpcRes = await mcpServer.handleRpcMessage(req.body);
+    const sessionId = typeof req.query.sessionId === 'string' && req.query.sessionId.trim() ? req.query.sessionId.trim() : undefined;
+    const jsonRpcRes = await mcpServer.handleRpcMessage(req.body, { sessionId });
     res.json(jsonRpcRes);
   } catch (err: any) {
     res.status(500).json({
@@ -1933,7 +1934,7 @@ app.post('/api/chat', async (req, res) => {
       unsubscribeResponse();
     });
 
-    const mcpUrl = mcpServer.getUrl() || `http://127.0.0.1:${PORT}/api/mcp`;
+    const mcpUrl = `${mcpServer.getUrl() || `http://127.0.0.1:${PORT}/api/mcp`}?sessionId=${encodeURIComponent(sid)}`;
     const reqRatio = typeof req.body?.ratio === 'string' ? req.body.ratio.trim() : undefined;
     const reqSize =
       typeof req.body?.size === 'number' && Number.isFinite(req.body.size) && req.body.size > 0
@@ -1949,6 +1950,7 @@ app.post('/api/chat', async (req, res) => {
     });
     const agentSystemPrompt = [
       '你运行在「Minidream」中。生成结果（图片/视频）会自动展示在用户界面中，',
+      '当用户只给出一个灵感或故事点子、没有明确说明要故事脚本、图片/分镜图还是视频成片时，必须先用一个简短的问题确认交付形式，得到回答后再执行；禁止在确认前调用 canvas.* 或 generation.submit，也不要把“做出来”擅自理解为直接生成图片或视频。',
       '不要向用户报告内部文件名、存储路径、接口地址或任务 ID 等实现细节，',
       '工作流选择与参数回答规则见 director-copilot skill：询问可用工作流或可调参数时必须先调用 workflow.list，',
       '选定模型后必须调用 workflow.skill 获取该模型的完整使用说明；回复正文按 skill 规范组织。',
@@ -1957,6 +1959,7 @@ app.post('/api/chat', async (req, res) => {
       '每次用户请求最多调用一次 generation.submit；提交成功后不要重复提交相同任务。',
       '如果生成进度由界面事件流自动展示，不要调用 generation.status 轮询。',
       '若用户指令中以 @imageN 或 @videoN 提及会话素材（【参考图片】/【参考视频】中对应名称），图生图/图生视频时必须按序传入对应文件名。',
+      '使用参考图生视频模型（如 mmh3-ref2v、mmh3-fl2v 等）时，generation.submit 的 prompt 必须按 moody-h3-prompt-writing 的六段式 Ref2V 格式编写（subject_definitions、summary、retention_analysis、detailed_description、overall_soundscape、non_diegetic_music），用 <Picture 1>/<Picture 2> 引用参考图并用 <Subject N> 定义主体；禁止只写一段普通场景描述。',
     ].join('\n');
 
     try {

@@ -519,6 +519,7 @@ function AssistantMessageBody({
   const legacyThinkingLogs = stages?.flatMap(s => (s.type === 'thinking' ? s.logs ?? [] : [])) ?? [];
   const legacyTaskStage = stages?.find(s => s.type === 'task');
   const legacyErrorStage = stages?.find(s => s.type === 'error');
+  const failedTasks = (message.tasks ?? []).filter(t => t.status === 'failed' || t.status === 'interrupted' || t.status === 'canceled');
 
   return (
     <div className="assistant-stages">
@@ -581,6 +582,18 @@ function AssistantMessageBody({
 
       {/* 错误展示 */}
       {legacyErrorStage && <div className="chat-error">{legacyErrorStage.logs?.join('\n')}</div>}
+      {failedTasks.map(task => (
+        task.status === 'canceled' ? (
+          <div key={task.id} className="chat-error" role="status">
+            {i18n.t('chat.taskCanceled', { model: task.workflowId })}
+          </div>
+        ) : (
+          <details key={task.id} className="chat-error chat-error-collapsible">
+            <summary>{i18n.t('chat.taskFailedSummary', { model: task.workflowId })}</summary>
+            <div className="chat-error-detail">{task.error || i18n.t('chat.taskFailedUnknown')}</div>
+          </details>
+        )
+      ))}
 
       {/* 底部操作区（重新生成） */}
       {!live && (

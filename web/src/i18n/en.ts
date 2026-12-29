@@ -159,6 +159,9 @@ const en: DeepStringify<typeof zh> = {
     generatedImageAlt: 'Generated image {{n}}',
     openLocation: 'Open file location',
     regenerate: 'Regenerate',
+    taskFailedSummary: '{{model}} generation failed (click to view reason)',
+    taskCanceled: '{{model}} task canceled',
+    taskFailedUnknown: 'Generation failed with no error message',
   },
   activity: {
     kicker: 'Live status',
