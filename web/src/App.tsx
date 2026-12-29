@@ -45,6 +45,7 @@ import SettingsModal from './components/SettingsModal';
 import Composer, { type ComposerSubmitOpts } from './components/Composer';
 import ChatView from './components/ChatView';
 import DraftsView from './components/DraftsView';
+import AssetsView from './components/AssetsView';
 import SessionAssetsPanel from './components/SessionAssetsPanel';
 import { extractSessionAssets, findMentionedSessionAssets, type SessionAsset } from './sessionAssets';
 import './App.css';
@@ -1086,7 +1087,9 @@ export default function App() {
     ? conversations.find(conversation => conversation.id === activeConv)?.title ?? t('app.newChatTitle')
     : activeNav === 'drafts'
       ? t('drafts.title')
-      : devLabel;
+      : activeNav === 'assets'
+        ? t('assetsView.title')
+        : devLabel;
   const runningTaskCount = activity.tasks.filter(task => task.status === 'running' || task.status === 'queued').length;
   const comfyState = comfyStatus === null ? 'unknown' : comfyStatus.connected ? 'online' : 'offline';
   const comfyLabel = comfyState === 'online'
@@ -1197,6 +1200,8 @@ export default function App() {
           <main className="main">
           {activeNav === 'drafts' ? (
             <DraftsView />
+          ) : activeNav === 'assets' ? (
+            <AssetsView />
           ) : activeNav === 'generate' ? (
             isEmpty ? (
               <div className="generate-empty">

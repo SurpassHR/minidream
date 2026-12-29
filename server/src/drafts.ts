@@ -2,6 +2,16 @@ import { existsSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileS
 import { basename, dirname, isAbsolute, join } from 'node:path';
 import { randomUUID } from 'node:crypto';
 
+export interface DraftGeneration {
+  taskId?: string;
+  workflowId?: string;
+  prompt?: string;
+  params?: Record<string, unknown>;
+  ratio?: string;
+  size?: number;
+  createdAt?: number;
+}
+
 export interface DraftRecord {
   id: string;
   taskId?: string;
@@ -11,6 +21,8 @@ export interface DraftRecord {
   mime?: string;
   size: number;
   createdAt: number;
+  /** 生成元数据，供资产页/查看器复用与对话图一致的信息面板 */
+  generation?: DraftGeneration;
 }
 
 export interface DraftStoreOptions {
@@ -24,6 +36,7 @@ export interface SaveDraftInput {
   sourceName: string;
   mime?: string;
   data: Buffer;
+  generation?: DraftGeneration;
 }
 
 const MIME_BY_EXTENSION: Record<string, string> = {
@@ -105,6 +118,7 @@ export class DraftStore {
       mime: input.mime,
       size: input.data.byteLength,
       createdAt: Date.now(),
+      ...(input.generation ? { generation: input.generation } : {}),
     };
     this.records.push(record);
     this.persist();

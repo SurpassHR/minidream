@@ -1,5 +1,5 @@
 import Button from './Button';
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import i18n from '../i18n';
 
@@ -41,6 +41,7 @@ export default function ImageLightbox({
   const [zoom, setZoom] = useState(1);
   const [offset, setOffset] = useState({ x: 0, y: 0 });
   const [naturalSize, setNaturalSize] = useState<{ w: number; h: number } | null>(null);
+  const [fitted, setFitted] = useState(false);
   const [infoOpen, setInfoOpen] = useState(Boolean(image.generation));
   const [copied, setCopied] = useState(false);
   const [dragging, setDragging] = useState(false);
@@ -52,6 +53,7 @@ export default function ImageLightbox({
     setZoom(1);
     setOffset({ x: 0, y: 0 });
     setNaturalSize(null);
+    setFitted(false);
     setInfoOpen(Boolean(image.generation));
     setCopied(false);
   }, [image.url, image.generation]);
@@ -80,6 +82,7 @@ export default function ImageLightbox({
       x: (stage.clientWidth - img.naturalWidth * scale) / 2,
       y: (stage.clientHeight - img.naturalHeight * scale) / 2,
     });
+    setFitted(true);
   }, []);
 
   // 面板开合/窗口尺寸变化后重新适配，避免图片被面板遮挡
@@ -93,6 +96,12 @@ export default function ImageLightbox({
     window.addEventListener('resize', onResize);
     return () => window.removeEventListener('resize', onResize);
   }, [fitImage]);
+
+  // 缓存图片可能不触发 onLoad：布局完成后立即适配，避免以原始尺寸闪现
+  useLayoutEffect(() => {
+    const img = imgRef.current;
+    if (img?.complete && img.naturalWidth > 0) fitImage();
+  }, [image.url, fitImage]);
 
   const zoomBy = useCallback(
     (factor: number) => {
@@ -256,6 +265,7 @@ export default function ImageLightbox({
             onClick={e => e.stopPropagation()}
             style={{
               transform: `translate(${offset.x}px, ${offset.y}px) scale(${baseScale * zoom})`,
+              opacity: fitted ? 1 : 0,
             }}
           />
           <div className="lightbox-stage-hint">{t('lightbox.hint')}</div>

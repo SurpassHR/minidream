@@ -3760,3 +3760,214 @@
   }
   .lightbox-toolbar { margin-bottom: 10px; }
 }
+
+/* ============ 资产库 ============ */
+.assets-view {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 30px 34px 42px;
+}
+.assets-header {
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 18px;
+  max-width: 1120px;
+  margin: 0 auto 22px;
+}
+.assets-kicker {
+  color: var(--text-tertiary);
+  font-size: 11px;
+}
+.assets-header h1 {
+  margin: 5px 0 6px;
+  font-size: 23px;
+  font-weight: 480;
+  letter-spacing: -0.02em;
+}
+.assets-header p {
+  max-width: 560px;
+  color: var(--text-secondary);
+  font-size: 12.5px;
+  line-height: 1.6;
+}
+.assets-header-actions {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-shrink: 0;
+}
+.assets-filters {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 3px;
+  border: 1px solid var(--border-soft);
+  border-radius: 10px;
+  background: var(--surface-2);
+}
+.assets-filter {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 28px;
+  padding: 0 10px;
+  border: 0;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: 12px;
+  cursor: pointer;
+}
+.assets-filter:hover { color: var(--text-primary); }
+.assets-filter.active {
+  color: var(--text-primary);
+  background: var(--bg-card);
+  box-shadow: var(--raised-shadow);
+}
+.assets-filter-count {
+  color: var(--text-tertiary);
+  font-size: 10.5px;
+  font-variant-numeric: tabular-nums;
+}
+.assets-refresh.ui-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 34px;
+  height: 34px;
+  padding: 0;
+  border-radius: 9px;
+  color: var(--text-secondary);
+}
+.assets-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(230px, 1fr));
+  gap: 14px;
+  max-width: 1120px;
+  margin: 0 auto;
+}
+.asset-card {
+  overflow: hidden;
+  border: 1px solid var(--border-soft);
+  border-radius: 14px;
+  background: var(--surface-2);
+  transition: border-color 0.15s, transform 0.15s;
+}
+.asset-card:hover {
+  border-color: var(--border-strong);
+  transform: translateY(-1px);
+}
+.asset-media {
+  position: relative;
+  aspect-ratio: 4 / 3;
+  overflow: hidden;
+  background: var(--bg-hover);
+}
+.asset-image-button {
+  display: block;
+  width: 100%;
+  height: 100%;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  cursor: zoom-in;
+}
+.asset-media img,
+.asset-video {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+.asset-kind-badge {
+  position: absolute;
+  left: 10px;
+  top: 10px;
+  padding: 2px 7px;
+  border-radius: 999px;
+  background: rgba(8, 8, 12, 0.62);
+  color: rgba(255, 255, 255, 0.9);
+  font-size: 10.5px;
+  line-height: 16px;
+  pointer-events: none;
+  backdrop-filter: blur(8px);
+}
+.asset-delete.ui-btn {
+  position: absolute;
+  right: 8px;
+  top: 8px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border: 0;
+  border-radius: 8px;
+  background: rgba(8, 8, 12, 0.58);
+  color: rgba(255, 255, 255, 0.8);
+  opacity: 0;
+  transition: opacity 0.15s, background-color 0.15s;
+  backdrop-filter: blur(8px);
+}
+.asset-card:hover .asset-delete.ui-btn,
+.asset-delete.ui-btn:focus-visible { opacity: 1; }
+.asset-delete.ui-btn:hover {
+  background: rgba(199, 68, 82, 0.88);
+  color: #fff;
+}
+.asset-card-body {
+  padding: 10px 12px 12px;
+}
+.asset-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text-primary);
+  font-size: 12.5px;
+  font-weight: 500;
+}
+.asset-meta {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+  margin-top: 5px;
+  color: var(--text-tertiary);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+}
+.assets-empty {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 7px;
+  max-width: 420px;
+  margin: 72px auto 0;
+  padding: 0 20px;
+  text-align: center;
+  color: var(--text-secondary);
+  font-size: 12.5px;
+  line-height: 1.7;
+}
+.assets-empty-icon {
+  display: grid;
+  place-items: center;
+  width: 46px;
+  height: 46px;
+  margin-bottom: 4px;
+  border-radius: 13px;
+  color: var(--brand-deep);
+  background: var(--brand-soft);
+}
+.assets-empty h2 {
+  margin: 0;
+  color: var(--text-primary);
+  font-size: 15px;
+  font-weight: 500;
+}
+@media (max-width: 760px) {
+  .assets-view { padding: 22px 16px 32px; }
+  .assets-header { flex-direction: column; align-items: flex-start; }
+  .assets-grid { grid-template-columns: repeat(auto-fill, minmax(160px, 1fr)); gap: 10px; }
+}

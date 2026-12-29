@@ -73,7 +73,7 @@ export default function DraftsView() {
                     src={`/api/drafts/${draft.id}/file`}
                     alt={draft.filename}
                     loading="lazy"
-                    onClick={() => setLightbox({ url: `/api/drafts/${draft.id}/file`, alt: draft.filename })}
+                    onClick={() => setLightbox({ url: `/api/drafts/${draft.id}/file`, alt: draft.filename, generation: draft.generation })}
                   />
                 )}
                 <Button className="draft-delete" onClick={() => void remove(draft.id)} title={t('drafts.delete')} aria-label={t('drafts.delete')}>×</Button>

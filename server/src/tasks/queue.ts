@@ -911,6 +911,7 @@ export class TaskQueue extends EventEmitter {
         sourceName: output.filename,
         mime,
         data,
+        generation,
       });
       if (!output.data && output.filename) {
         await deleteOutput(output.filename, output.subfolder ?? '', output.type ?? 'output', baseUrl).catch(() => undefined);

@@ -826,7 +826,20 @@ app.post('/api/settings/storage', (req, res) => {
 
 /** 当前草稿列表 */
 app.get('/api/drafts', (_req, res) => {
-  res.json({ drafts: draftStore.list().map(({ path: _path, ...draft }) => draft) });
+  // 旧草稿记录没有保存 generation，从已完成任务产物中回填，保证资产页查看器与对话内一致
+  const tasks = taskQueue.list();
+  res.json({
+    drafts: draftStore.list().map(({ path: _path, ...draft }) => {
+      if (draft.generation) return draft;
+      const task = draft.taskId ? tasks.find(item => item.id === draft.taskId) : undefined;
+      const output = task?.outputs?.find(item =>
+        item.url === `/api/drafts/${draft.id}/file`
+        || item.filename === draft.filename
+        || item.generation?.taskId === draft.taskId);
+      const generation = output?.generation;
+      return generation ? { ...draft, generation } : draft;
+    }),
+  });
 });
 
 /** 读取草稿文件 */

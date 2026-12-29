@@ -762,6 +762,15 @@ export interface DraftRecord {
   mime?: string;
   size: number;
   createdAt: number;
+  generation?: {
+    taskId?: string;
+    workflowId?: string;
+    prompt?: string;
+    params?: Record<string, unknown>;
+    ratio?: string;
+    size?: number;
+    createdAt?: number;
+  };
 }
 
 export type AgentThinking = 'off' | 'minimal' | 'low' | 'medium' | 'high' | 'xhigh' | 'max';
