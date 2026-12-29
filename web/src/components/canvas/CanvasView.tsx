@@ -3,14 +3,18 @@ import { createPortal } from 'react-dom';
 import { useTranslation } from 'react-i18next';
 import {
   cancelTask,
+  deleteCanvas,
   fetchCanvas,
+  fetchCanvases,
   fetchProviders,
   fetchWorkflows,
+  openCanvasEvents,
   openTaskEvents,
   optimizeCanvasPrompt,
   saveCanvas,
   submitCanvasGeneration,
   type CanvasGenerateMediaInput,
+  type CanvasSummary,
   type ProviderRecord,
   type TaskItem,
   type WorkflowSpec,
@@ -181,6 +185,17 @@ function computeTaskProgress(task: TaskItem): number {
 }
 
 const DEFAULT_CANVAS_ID = 'default';
+const ACTIVE_CANVAS_STORAGE_KEY = 'minidream.activeCanvasId';
+
+function readStoredCanvasId(): string {
+  try {
+    const saved = localStorage.getItem(ACTIVE_CANVAS_STORAGE_KEY);
+    if (saved && /^[a-zA-Z0-9_-]{1,64}$/.test(saved)) return saved;
+  } catch {
+    /* ignore */
+  }
+  return DEFAULT_CANVAS_ID;
+}
 
 export default function CanvasView({ workflows }: CanvasViewProps) {
   const { t } = useTranslation();
@@ -221,7 +236,14 @@ export default function CanvasView({ workflows }: CanvasViewProps) {
   const [loadingProviders, setLoadingProviders] = useState<Record<string, boolean>>({});
   const [optimizingByNode, setOptimizingByNode] = useState<Record<string, string[]>>({});
   const [syncState, setSyncState] = useState<'loading' | 'saved' | 'saving' | 'local'>('loading');
+  const [activeCanvasId, setActiveCanvasId] = useState<string>(readStoredCanvasId);
+  const [activeCanvasTitle, setActiveCanvasTitle] = useState<string>('默认画布');
+  const [canvasList, setCanvasList] = useState<CanvasSummary[]>([]);
   const hydratedFromServerRef = useRef(false);
+  const lastSavedUpdatedAtRef = useRef(0);
+  const skipNextSaveRef = useRef(false);
+  const activeCanvasTitleRef = useRef(activeCanvasTitle);
+  activeCanvasTitleRef.current = activeCanvasTitle;
   const fetchedProvidersRef = useRef<Set<string>>(new Set(workflows.length > 0 ? ['default'] : []));
 
   const viewportRef = useRef<HTMLDivElement>(null);
@@ -373,21 +395,54 @@ export default function CanvasView({ workflows }: CanvasViewProps) {
     return () => ro.disconnect();
   }, []);
 
-  // Hydrate canvas from backend persistence on mount
+  const refreshCanvasList = useCallback(() => {
+    fetchCanvases()
+      .then(res => setCanvasList(res.canvases))
+      .catch(() => undefined);
+  }, []);
+
+  // Load canvas list on mount
+  useEffect(() => {
+    refreshCanvasList();
+  }, [refreshCanvasList]);
+
+  // Persist activeCanvasId choice
+  useEffect(() => {
+    try {
+      localStorage.setItem(ACTIVE_CANVAS_STORAGE_KEY, activeCanvasId);
+    } catch {
+      /* ignore */
+    }
+  }, [activeCanvasId]);
+
+  // Hydrate active canvas from backend persistence
   useEffect(() => {
     let active = true;
-    fetchCanvas(DEFAULT_CANVAS_ID)
+    hydratedFromServerRef.current = false;
+    setSyncState('loading');
+    fetchCanvas(activeCanvasId)
       .then(result => {
         if (!active) return;
         if (result?.canvas) {
           const doc = result.canvas;
           const loadedNodes = normalizeCanvasNodes(doc.nodes as CanvasNode[]);
+          skipNextSaveRef.current = true;
+          lastSavedUpdatedAtRef.current = doc.updatedAt;
+          setActiveCanvasTitle(doc.title || activeCanvasId);
           setNodes(loadedNodes);
           setEdges(doc.edges as CanvasEdge[]);
           setViewport(doc.viewport);
           setHistory({ past: [], future: [] });
           setSyncState('saved');
+        } else if (activeCanvasId === DEFAULT_CANVAS_ID) {
+          setActiveCanvasTitle(t('canvas.switcher.defaultTitle'));
+          setSyncState('saved');
         } else {
+          skipNextSaveRef.current = true;
+          setNodes([]);
+          setEdges([]);
+          setViewport({ x: 60, y: 60, scale: 1 });
+          setHistory({ past: [], future: [] });
           setSyncState('saved');
         }
         hydratedFromServerRef.current = true;
@@ -400,25 +455,108 @@ export default function CanvasView({ workflows }: CanvasViewProps) {
     return () => {
       active = false;
     };
-  }, []);
+  }, [activeCanvasId, t]);
+
+  // Subscribe to real-time SSE canvas updates (from Director Agent / backend tasks)
+  useEffect(() => {
+    const unsub = openCanvasEvents(activeCanvasId, event => {
+      if (event.type === 'canvas:updated') {
+        const doc = event.canvas;
+        if (doc.updatedAt <= lastSavedUpdatedAtRef.current) return;
+        lastSavedUpdatedAtRef.current = doc.updatedAt;
+        skipNextSaveRef.current = true;
+        setActiveCanvasTitle(doc.title || doc.id);
+        setNodes(doc.nodes as CanvasNode[]);
+        setEdges(doc.edges as CanvasEdge[]);
+        setSyncState('saved');
+        refreshCanvasList();
+      } else if (event.type === 'canvas:deleted') {
+        refreshCanvasList();
+        if (event.id === activeCanvasId && event.id !== DEFAULT_CANVAS_ID) {
+          setActiveCanvasId(DEFAULT_CANVAS_ID);
+        }
+      }
+    });
+    return unsub;
+  }, [activeCanvasId, refreshCanvasList]);
 
   // Persist canvas state to localStorage + backend (debounced)
   useEffect(() => {
+    if (skipNextSaveRef.current) {
+      skipNextSaveRef.current = false;
+      if (activeCanvasId === DEFAULT_CANVAS_ID) {
+        saveCanvasDemoState({ nodes, edges, viewport });
+      }
+      return;
+    }
     const timer = window.setTimeout(() => {
-      saveCanvasDemoState({ nodes, edges, viewport });
+      if (activeCanvasId === DEFAULT_CANVAS_ID) {
+        saveCanvasDemoState({ nodes, edges, viewport });
+      }
       if (!hydratedFromServerRef.current) return;
       setSyncState('saving');
-      saveCanvas(DEFAULT_CANVAS_ID, {
-        title: '默认画布',
+      saveCanvas(activeCanvasId, {
+        title: activeCanvasTitleRef.current || activeCanvasId,
         nodes: normalizeCanvasNodes(nodes),
         edges,
         viewport,
       })
-        .then(() => setSyncState('saved'))
+        .then(res => {
+          lastSavedUpdatedAtRef.current = res.canvas.updatedAt;
+          setSyncState('saved');
+          refreshCanvasList();
+        })
         .catch(() => setSyncState('local'));
     }, 600);
     return () => window.clearTimeout(timer);
-  }, [nodes, edges, viewport]);
+  }, [activeCanvasId, nodes, edges, viewport, refreshCanvasList]);
+
+  const handleCreateCanvas = useCallback(() => {
+    const title = window.prompt(t('canvas.switcher.createPrompt'), t('canvas.switcher.newTitle'))?.trim();
+    if (!title) return;
+    const id = `canvas-${Date.now().toString(36)}`;
+    saveCanvas(id, {
+      title,
+      nodes: [],
+      edges: [],
+      viewport: { x: 60, y: 60, scale: 1 },
+    })
+      .then(() => {
+        setActiveCanvasTitle(title);
+        setActiveCanvasId(id);
+        refreshCanvasList();
+      })
+      .catch(() => undefined);
+  }, [refreshCanvasList, t]);
+
+  const handleRenameCanvas = useCallback(() => {
+    const next = window.prompt(t('canvas.switcher.renamePrompt'), activeCanvasTitleRef.current)?.trim();
+    if (!next || next === activeCanvasTitleRef.current) return;
+    setActiveCanvasTitle(next);
+    saveCanvas(activeCanvasId, {
+      title: next,
+      nodes: normalizeCanvasNodes(nodesRef.current),
+      edges: edgesRef.current,
+      viewport: viewportStateRef.current,
+    })
+      .then(res => {
+        lastSavedUpdatedAtRef.current = res.canvas.updatedAt;
+        refreshCanvasList();
+      })
+      .catch(() => undefined);
+  }, [activeCanvasId, refreshCanvasList, t]);
+
+  const handleDeleteCanvas = useCallback(() => {
+    if (canvasList.length <= 1 && activeCanvasId === DEFAULT_CANVAS_ID) return;
+    if (!window.confirm(t('canvas.switcher.deleteConfirm', { title: activeCanvasTitleRef.current }))) return;
+    deleteCanvas(activeCanvasId)
+      .then(() => {
+        const remaining = canvasList.filter(c => c.id !== activeCanvasId);
+        setActiveCanvasId(remaining[0]?.id ?? DEFAULT_CANVAS_ID);
+        refreshCanvasList();
+      })
+      .catch(() => undefined);
+  }, [activeCanvasId, canvasList, refreshCanvasList, t]);
 
   // Cleanup timers and SSE subscriptions on unmount
   useEffect(() => {
@@ -915,7 +1053,7 @@ export default function CanvasView({ workflows }: CanvasViewProps) {
     const el = viewportRef.current;
     if (!el) return;
     const target = e.target as HTMLElement;
-    if (target.closest('.canvas-toolbar, .canvas-selection-bar, .canvas-minimap-wrap, .canvas-assets-drawer, .canvas-context-menu, .canvas-quick-add')) {
+    if (target.closest('.canvas-toolbar, .canvas-selection-bar, .canvas-minimap-wrap, .canvas-assets-drawer, .canvas-context-menu, .canvas-quick-add, .canvas-switcher')) {
       return;
     }
     setContextMenu(null);
@@ -938,7 +1076,7 @@ export default function CanvasView({ workflows }: CanvasViewProps) {
     const el = viewportRef.current;
     if (!el) return;
     const target = e.target as HTMLElement;
-    if (target.closest('.canvas-node, .canvas-toolbar, .canvas-selection-bar, .canvas-minimap-wrap, .canvas-assets-drawer, .canvas-context-menu, .canvas-quick-add')) {
+    if (target.closest('.canvas-node, .canvas-toolbar, .canvas-selection-bar, .canvas-minimap-wrap, .canvas-assets-drawer, .canvas-context-menu, .canvas-quick-add, .canvas-switcher')) {
       return;
     }
 
@@ -2279,6 +2417,50 @@ export default function CanvasView({ workflows }: CanvasViewProps) {
             <span>{t('canvas.dropHint')}</span>
           </div>
         )}
+
+        <div
+          className="canvas-switcher"
+          onPointerDown={e => e.stopPropagation()}
+          onDoubleClick={e => e.stopPropagation()}
+          onWheel={e => e.stopPropagation()}
+        >
+          <select
+            className="canvas-switcher-select"
+            value={activeCanvasId}
+            aria-label={t('canvas.switcher.selectAria')}
+            onChange={e => setActiveCanvasId(e.target.value)}
+          >
+            {!canvasList.some(c => c.id === activeCanvasId) && (
+              <option value={activeCanvasId}>{activeCanvasTitle || activeCanvasId}</option>
+            )}
+            {canvasList.map(c => (
+              <option key={c.id} value={c.id}>{c.title}</option>
+            ))}
+          </select>
+          <button
+            type="button"
+            className="canvas-switcher-btn"
+            title={t('canvas.switcher.newCanvas')}
+            aria-label={t('canvas.switcher.newCanvas')}
+            onClick={handleCreateCanvas}
+          >+</button>
+          <button
+            type="button"
+            className="canvas-switcher-btn"
+            title={t('canvas.switcher.rename')}
+            aria-label={t('canvas.switcher.rename')}
+            onClick={handleRenameCanvas}
+          >✎</button>
+          {(canvasList.length > 1 || activeCanvasId !== DEFAULT_CANVAS_ID) && (
+            <button
+              type="button"
+              className="canvas-switcher-btn is-danger"
+              title={t('canvas.switcher.delete')}
+              aria-label={t('canvas.switcher.delete')}
+              onClick={handleDeleteCanvas}
+            >×</button>
+          )}
+        </div>
 
         <div className="canvas-demo-banner">
           <span className={`canvas-demo-dot is-${syncState}`} />

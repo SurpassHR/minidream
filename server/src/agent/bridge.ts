@@ -74,6 +74,14 @@ const PROJECT_SKILL_PATH = path.resolve(
   path.dirname(fileURLToPath(import.meta.url)),
   '../../../.pi/skills/director-copilot/SKILL.md',
 );
+const SHORT_VIDEO_SCRIPT_SKILL_PATH = path.resolve(
+  path.dirname(fileURLToPath(import.meta.url)),
+  '../../../.pi/skills/short-video-script/SKILL.md',
+);
+const MOODY_H3_SKILL_PATH = path.resolve(
+  path.dirname(fileURLToPath(import.meta.url)),
+  '../../../.pi/skills/moody-h3-prompt-writing/SKILL.md',
+);
 const PLUGIN_SKILL_CREATOR_PATH = path.resolve(
   path.dirname(fileURLToPath(import.meta.url)),
   '../../../.pi/skills/plugin-creator/SKILL.md',
@@ -81,8 +89,12 @@ const PLUGIN_SKILL_CREATOR_PATH = path.resolve(
 
 function appendSkillIsolationArgs(args: string[], includeProjectSkill: boolean): void {
   args.push('--no-skills');
-  if (includeProjectSkill && fs.existsSync(PROJECT_SKILL_PATH)) {
-    args.push('--skill', PROJECT_SKILL_PATH);
+  if (includeProjectSkill) {
+    for (const skillPath of [PROJECT_SKILL_PATH, SHORT_VIDEO_SCRIPT_SKILL_PATH, MOODY_H3_SKILL_PATH]) {
+      if (fs.existsSync(skillPath)) {
+        args.push('--skill', skillPath);
+      }
+    }
   }
 }
 
@@ -604,6 +616,7 @@ export interface CanvasPromptOptimizeOptions {
   workflowDescription?: string;
   skillPath?: string;
   skillContent?: string;
+  extraSkills?: Array<{ name: string; dir: string }>;
   references?: Array<{ title: string; kind: 'image' | 'video'; slotLabel?: string }>;
   model?: string;
   timeoutMs?: number;
@@ -647,9 +660,32 @@ export async function runCanvasPromptOptimizer(
   const resolvedSkill =
     opts.skillContent?.trim() ||
     (opts.skillPath && fs.existsSync(opts.skillPath) ? fs.readFileSync(opts.skillPath, 'utf8').trim() : '');
-  const systemPrompt = resolvedSkill
-    ? `${CANVAS_PROMPT_OPTIMIZER_SYSTEM_PROMPT}\n\n## 当前工作流 Skill 规范（必须严格遵守）\n\n${resolvedSkill}`
-    : CANVAS_PROMPT_OPTIMIZER_SYSTEM_PROMPT;
+
+  const extraSections: string[] = [];
+  for (const extra of opts.extraSkills ?? []) {
+    const extraSkillMd = path.join(extra.dir, 'SKILL.md');
+    if (fs.existsSync(extraSkillMd)) {
+      extraSections.push(`## 附加创作 Skill：${extra.name}\n\n${fs.readFileSync(extraSkillMd, 'utf8').trim()}`);
+    }
+    const refsDir = path.join(extra.dir, 'references');
+    if (fs.existsSync(refsDir)) {
+      for (const entry of fs.readdirSync(refsDir).sort()) {
+        if (!entry.endsWith('.md')) continue;
+        const refContent = fs.readFileSync(path.join(refsDir, entry), 'utf8').trim();
+        if (refContent) {
+          extraSections.push(`### Skill 参考规范：${entry}\n\n${refContent}`);
+        }
+      }
+    }
+  }
+
+  let systemPrompt = CANVAS_PROMPT_OPTIMIZER_SYSTEM_PROMPT;
+  if (resolvedSkill) {
+    systemPrompt += `\n\n## 当前工作流 Skill 规范（必须严格遵守）\n\n${resolvedSkill}`;
+  }
+  if (extraSections.length > 0) {
+    systemPrompt += `\n\n${extraSections.join('\n\n')}`;
+  }
   args.push('--append-system-prompt', systemPrompt);
 
   const lines: string[] = [];
@@ -658,10 +694,15 @@ export async function runCanvasPromptOptimizer(
   if (opts.inputId) lines.push(`目标字段 ID：${opts.inputId}`);
   if (opts.fieldLabel) lines.push(`目标字段：${opts.fieldLabel}`);
   if (opts.references && opts.references.length > 0) {
+    let picIdx = 0;
+    let vidIdx = 0;
     const refText = opts.references
-      .map(ref => `${ref.slotLabel ? `[${ref.slotLabel}] ` : ''}${ref.kind === 'video' ? '视频' : '图片'}「${ref.title}」`)
-      .join('、');
-    lines.push(`已连接参考素材：${refText}`);
+      .map(ref => {
+        const tag = ref.kind === 'video' ? `<Video ${++vidIdx}>` : `<Picture ${++picIdx}>`;
+        return `${tag}${ref.slotLabel ? ` [${ref.slotLabel}]` : ''} ${ref.kind === 'video' ? '视频' : '图片'}「${ref.title}」`;
+      })
+      .join('\n- ');
+    lines.push('已连接参考素材（请在提示词中使用对应标签指代）：\n- ' + refText);
   }
   lines.push('', '原始提示词：', opts.prompt.trim());
   const input = lines.join('\n');

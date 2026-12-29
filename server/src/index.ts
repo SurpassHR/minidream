@@ -36,7 +36,17 @@ import {
 import { cancelJob, subscribeJob, getJob, jobSnapshot } from './jobs.js';
 import { ActivityRegistry } from './activity.js';
 import { DraftStore, inferMimeType } from './drafts.js';
-import { CanvasStore } from './canvas-store.js';
+import { CanvasStore, type CanvasDocument } from './canvas-store.js';
+import {
+  addCanvasNodes,
+  appendTaskOutputsToCanvas,
+  connectCanvasNodes,
+  deleteCanvasNodes,
+  disconnectCanvasEdges,
+  updateCanvasNodes,
+  type AnyCanvasEdge,
+  type AnyCanvasNode,
+} from './canvas-ops.js';
 import { TaskQueue } from './tasks/queue.js';
 import type { TaskItem } from './tasks/types.js';
 import { createDirectorMCPServer, type McpServerInstance, type WorkflowRoute } from './mcp/server.js';
@@ -271,6 +281,143 @@ export async function resolveModelReference(
 }
 
 export const activityRegistry = new ActivityRegistry(taskQueue);
+
+type CanvasStreamEvent =
+  | { type: 'canvas:updated'; canvas: CanvasDocument }
+  | { type: 'canvas:deleted'; id: string };
+
+const canvasSubscribers = new Map<string, Set<(event: CanvasStreamEvent) => void>>();
+
+function broadcastCanvas(canvasId: string, event: CanvasStreamEvent): void {
+  const subs = canvasSubscribers.get(canvasId);
+  if (!subs) return;
+  for (const send of subs) {
+    try {
+      send(event);
+    } catch {
+      /* ignore closed stream */
+    }
+  }
+}
+
+function ensureCanvasDoc(canvasId: string): CanvasDocument {
+  return (
+    canvasStore.get(canvasId) ??
+    canvasStore.save(canvasId, {
+      title: canvasId === 'default' ? '默认画布' : canvasId,
+      nodes: [],
+      edges: [],
+      viewport: { x: 40, y: 48, scale: 0.92 },
+    })
+  );
+}
+
+interface CanvasMediaInputArg {
+  kind?: string;
+  draftId?: string;
+  url?: string;
+  dataUrl?: string;
+  filename?: string;
+}
+
+async function submitCanvasNodeTask(input: {
+  providerId?: string;
+  workflowId: string;
+  prompt?: string;
+  textInputs?: Record<string, string>;
+  params?: Record<string, unknown>;
+  ratio?: string;
+  mediaInputs?: Record<string, CanvasMediaInputArg>;
+}): Promise<TaskItem> {
+  const providerId = typeof input.providerId === 'string' && input.providerId.trim()
+    ? input.providerId.trim()
+    : DEFAULT_PROVIDER_ID;
+  const baseUrl = providerBaseUrl(providerId);
+  if (!baseUrl) {
+    throw Object.assign(new Error(`Provider not found: ${providerId}`), { statusCode: 404 });
+  }
+
+  const inputValues: Record<string, unknown> = {};
+  if (input.textInputs && typeof input.textInputs === 'object') {
+    for (const [key, value] of Object.entries(input.textInputs)) {
+      if (typeof value === 'string') inputValues[key] = value;
+    }
+  }
+
+  const uploaded: Record<string, string> = {};
+  const mediaInputs = input.mediaInputs ?? {};
+  for (const [inputId, media] of Object.entries(mediaInputs)) {
+    if (!media || typeof media !== 'object') continue;
+    const kind: 'image' | 'video' = media.kind === 'video' ? 'video' : 'image';
+    const draftMatch = typeof media.url === 'string' ? /^\/api\/drafts\/([\w-]+)\/file$/.exec(media.url) : null;
+    const draftId = (typeof media.draftId === 'string' && media.draftId.trim()) ? media.draftId.trim() : draftMatch?.[1];
+
+    if (draftId) {
+      const filePath = draftStore.filePath(draftId);
+      if (!filePath || !existsSync(filePath)) {
+        throw Object.assign(new Error(`Draft file not found: ${draftId}`), { statusCode: 400 });
+      }
+      const buf = readFileSync(filePath);
+      const safeName = (typeof media.filename === 'string' && media.filename.trim())
+        ? media.filename.trim()
+        : `canvas-${Date.now()}.${kind === 'video' ? 'mp4' : 'png'}`;
+      const up = await uploadFile(kind, safeName, buf, baseUrl);
+      uploaded[inputId] = up.subfolder ? `${up.subfolder}/${up.name}` : up.name;
+      continue;
+    }
+
+    if (typeof media.dataUrl === 'string' && media.dataUrl.trim()) {
+      const parsed = parseDataUrl(media.dataUrl);
+      if (!parsed) {
+        throw Object.assign(new Error(`Invalid media dataUrl for input: ${inputId}`), { statusCode: 400 });
+      }
+      const ext = canvasMediaExt(parsed.mime, kind);
+      const safeName = (typeof media.filename === 'string' && media.filename.trim() && media.filename.includes('.'))
+        ? media.filename.trim()
+        : `canvas-${Date.now()}.${ext}`;
+      const up = await uploadFile(kind, safeName, parsed.data, baseUrl);
+      uploaded[inputId] = up.subfolder ? `${up.subfolder}/${up.name}` : up.name;
+      continue;
+    }
+
+    if (typeof media.url === 'string' && media.url.startsWith('/api/comfyui/view?')) {
+      const parsedUrl = new URL(media.url, 'http://localhost');
+      const filename = parsedUrl.searchParams.get('filename') ?? '';
+      const subfolder = parsedUrl.searchParams.get('subfolder') ?? '';
+      const type = parsedUrl.searchParams.get('type') ?? 'output';
+      if (!filename) continue;
+      if (type === 'input') {
+        uploaded[inputId] = subfolder ? `${subfolder}/${filename}` : filename;
+      } else {
+        const downloaded = await downloadOutput(filename, subfolder, type, baseUrl);
+        const up = await uploadFile(kind, filename, downloaded.data, baseUrl);
+        uploaded[inputId] = up.subfolder ? `${up.subfolder}/${up.name}` : up.name;
+      }
+    }
+  }
+
+  return taskQueue.submit({
+    workflowId: input.workflowId,
+    providerId,
+    prompt: typeof input.prompt === 'string' ? input.prompt : '',
+    params: input.params,
+    inputValues,
+    uploaded,
+    ratio: typeof input.ratio === 'string' ? input.ratio : undefined,
+  });
+}
+
+function saveAndBroadcastCanvas(doc: CanvasDocument, nextNodes: unknown[], nextEdges: unknown[]): CanvasDocument {
+  const saved = canvasStore.save(doc.id, {
+    title: doc.title,
+    nodes: nextNodes,
+    edges: nextEdges,
+    viewport: doc.viewport,
+  });
+  broadcastCanvas(doc.id, { type: 'canvas:updated', canvas: saved });
+  return saved;
+}
+
 export const mcpServer: McpServerInstance = createDirectorMCPServer(
   taskQueue,
   isWorkflowEnabled,
@@ -280,6 +427,117 @@ export const mcpServer: McpServerInstance = createDirectorMCPServer(
     listModels: listAllProviderModels,
     resolveModel: resolveModelReference,
     skillsDirFor: providerSkillsDir,
+    canvas: {
+      list: () => canvasStore.list(),
+      get: id => canvasStore.get(id),
+      addNodes: async (id, inputs) => {
+        const doc = ensureCanvasDoc(id);
+        const res = addCanvasNodes(doc.nodes as AnyCanvasNode[], inputs);
+        const canvas = saveAndBroadcastCanvas(doc, res.nodes, doc.edges);
+        return { canvas, created: res.created };
+      },
+      updateNodes: async (id, updates) => {
+        const doc = ensureCanvasDoc(id);
+        const res = updateCanvasNodes(doc.nodes as AnyCanvasNode[], updates);
+        const canvas = saveAndBroadcastCanvas(doc, res.nodes, doc.edges);
+        return { canvas, updated: res.updated };
+      },
+      deleteNodes: async (id, nodeIds) => {
+        const doc = ensureCanvasDoc(id);
+        const res = deleteCanvasNodes(doc.nodes as AnyCanvasNode[], doc.edges as AnyCanvasEdge[], nodeIds);
+        const canvas = saveAndBroadcastCanvas(doc, res.nodes, res.edges);
+        return { canvas, deleted: res.deleted };
+      },
+      connect: async (id, links) => {
+        const doc = ensureCanvasDoc(id);
+        const res = connectCanvasNodes(doc.nodes as AnyCanvasNode[], doc.edges as AnyCanvasEdge[], links);
+        const canvas = saveAndBroadcastCanvas(doc, doc.nodes, res.edges);
+        return { canvas, connected: res.connected };
+      },
+      disconnect: async (id, edgeIds) => {
+        const doc = ensureCanvasDoc(id);
+        const res = disconnectCanvasEdges(doc.edges as AnyCanvasEdge[], edgeIds);
+        const canvas = saveAndBroadcastCanvas(doc, doc.nodes, res.edges);
+        return { canvas, removed: res.removed };
+      },
+      runNode: async (id, nodeId) => {
+        const doc = canvasStore.get(id);
+        if (!doc) throw new Error(`画布不存在: ${id}`);
+        const nodes = doc.nodes as AnyCanvasNode[];
+        const edges = doc.edges as AnyCanvasEdge[];
+        const genNode = nodes.find(n => n.id === nodeId);
+        if (!genNode || genNode.kind !== 'generator') {
+          throw new Error(`找不到 generator 节点: ${nodeId}`);
+        }
+        const workflowId = String(genNode.workflowId || genNode.model || '').trim();
+        const providerId = String(genNode.providerId || DEFAULT_PROVIDER_ID).trim();
+        const nodeMap = new Map(nodes.map(n => [n.id, n]));
+        const mediaInputs: Record<string, CanvasMediaInputArg> = {};
+        for (const edge of edges) {
+          if (edge.targetId !== nodeId || edge.kind !== 'reference') continue;
+          const src = nodeMap.get(edge.sourceId);
+          if (!src || (src.kind !== 'image' && src.kind !== 'video')) continue;
+          const slotId = edge.targetInputId || `ref_${src.id}`;
+          const draftMatch = typeof src.url === 'string' ? /^\/api\/drafts\/([\w-]+)\/file$/.exec(src.url) : null;
+          mediaInputs[slotId] = {
+            kind: src.kind,
+            draftId: src.assetId ?? draftMatch?.[1],
+            url: typeof src.url === 'string' && !src.url.startsWith('data:') ? src.url : undefined,
+            dataUrl: typeof src.url === 'string' && src.url.startsWith('data:') ? src.url : undefined,
+            filename: src.title,
+          };
+        }
+
+        const task = await submitCanvasNodeTask({
+          providerId,
+          workflowId,
+          prompt: typeof genNode.prompt === 'string' ? genNode.prompt : '',
+          textInputs: genNode.textInputs && typeof genNode.textInputs === 'object' ? genNode.textInputs : undefined,
+          params: genNode.paramValues && typeof genNode.paramValues === 'object' ? genNode.paramValues : undefined,
+          ratio: typeof genNode.ratio === 'string' ? genNode.ratio : undefined,
+          mediaInputs,
+        });
+
+        const runningNodes = nodes.map(n =>
+          n.id === nodeId ? { ...n, status: 'queued', progress: 5, activeTaskId: task.id, error: undefined } : n,
+        );
+        saveAndBroadcastCanvas(doc, runningNodes, edges);
+
+        const unsubscribe = taskQueue.subscribeTask(task.id, (event, updatedTask) => {
+          const latest = canvasStore.get(id);
+          if (!latest) {
+            if (event === 'completed' || event === 'failed' || event === 'canceled') unsubscribe();
+            return;
+          }
+          if (event === 'completed') {
+            unsubscribe();
+            const appended = appendTaskOutputsToCanvas(
+              latest.nodes as AnyCanvasNode[],
+              latest.edges as AnyCanvasEdge[],
+              nodeId,
+              updatedTask,
+            );
+            saveAndBroadcastCanvas(latest, appended.nodes, appended.edges);
+          } else if (event === 'failed') {
+            unsubscribe();
+            const failedNodes = (latest.nodes as AnyCanvasNode[]).map(n =>
+              n.id === nodeId
+                ? { ...n, status: 'idle', progress: 0, activeTaskId: undefined, error: updatedTask.error || '生成失败' }
+                : n,
+            );
+            saveAndBroadcastCanvas(latest, failedNodes, latest.edges);
+          } else if (event === 'canceled') {
+            unsubscribe();
+            const canceledNodes = (latest.nodes as AnyCanvasNode[]).map(n =>
+              n.id === nodeId ? { ...n, status: 'idle', progress: 0, activeTaskId: undefined } : n,
+            );
+            saveAndBroadcastCanvas(latest, canceledNodes, latest.edges);
+          }
+        });
+
+        return { taskId: task.id, status: task.status };
+      },
+    },
   },
 );
 
@@ -1132,6 +1390,39 @@ app.get('/api/canvases/:id', (req, res) => {
   }
 });
 
+app.get('/api/canvases/:id/events', (req, res) => {
+  const canvasId = req.params.id;
+  res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
+  res.setHeader('Cache-Control', 'no-cache, no-transform');
+  res.setHeader('Connection', 'keep-alive');
+  res.flushHeaders?.();
+
+  const send = (event: CanvasStreamEvent) => {
+    res.write(`event: canvas\ndata: ${JSON.stringify(event)}\n\n`);
+  };
+
+  let set = canvasSubscribers.get(canvasId);
+  if (!set) {
+    set = new Set();
+    canvasSubscribers.set(canvasId, set);
+  }
+  set.add(send);
+
+  try {
+    const existing = canvasStore.get(canvasId);
+    if (existing) send({ type: 'canvas:updated', canvas: existing });
+  } catch {
+    /* ignore invalid id */
+  }
+
+  req.on('close', () => {
+    const current = canvasSubscribers.get(canvasId);
+    if (!current) return;
+    current.delete(send);
+    if (current.size === 0) canvasSubscribers.delete(canvasId);
+  });
+});
+
 app.put('/api/canvases/:id', (req, res) => {
   const body = req.body as Record<string, unknown> | undefined;
   const nodes = body?.nodes;
@@ -1155,6 +1446,7 @@ app.put('/api/canvases/:id', (req, res) => {
       edges,
       viewport: { x: viewport.x, y: viewport.y, scale: viewport.scale },
     });
+    broadcastCanvas(canvas.id, { type: 'canvas:updated', canvas });
     res.json({ ok: true, canvas });
   } catch (error) {
     res.status(400).json({ error: (error as Error).message });
@@ -1168,6 +1460,7 @@ app.delete('/api/canvases/:id', (req, res) => {
       res.status(404).json({ error: 'Canvas not found' });
       return;
     }
+    broadcastCanvas(req.params.id, { type: 'canvas:deleted', id: req.params.id });
     res.json({ ok: true });
   } catch (error) {
     res.status(400).json({ error: (error as Error).message });
@@ -1230,7 +1523,17 @@ app.post('/api/canvas/optimize-prompt', async (req, res) => {
     }
   }
 
-  console.log(`[canvas:optimize-prompt] provider=${providerId} model=${modelId || '-'} inputId=${inputId ?? '-'} skillChars=${skillContent?.length ?? 0}`);
+  const extraSkills: Array<{ name: string; dir: string }> = [];
+  const wfKey = `${modelId} ${workflowName ?? ''}`.toLowerCase();
+  const isH3RefWorkflow = /h3|minimax/.test(wfKey) && /r2v|ref|i2v|reference/.test(wfKey);
+  if (isH3RefWorkflow) {
+    const moodyDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../.pi/skills/moody-h3-prompt-writing');
+    if (existsSync(moodyDir)) {
+      extraSkills.push({ name: 'moody-h3-prompt-writing', dir: moodyDir });
+    }
+  }
+
+  console.log(`[canvas:optimize-prompt] provider=${providerId} model=${modelId || '-'} inputId=${inputId ?? '-'} skillChars=${skillContent?.length ?? 0} extraSkills=${extraSkills.map(s => s.name).join(',') || '-'}`);
   const agentModel = readSettings(SETTINGS_FILE).agent?.model;
   try {
     const optimized = await runCanvasPromptOptimizer({
@@ -1241,6 +1544,7 @@ app.post('/api/canvas/optimize-prompt', async (req, res) => {
       workflowDescription,
       skillPath,
       skillContent,
+      extraSkills,
       references,
       model: agentModel,
     });
@@ -1258,96 +1562,28 @@ app.post('/api/canvas/generate', async (req, res) => {
     return;
   }
 
-  const providerId = typeof body.providerId === 'string' && body.providerId.trim()
-    ? body.providerId.trim()
-    : DEFAULT_PROVIDER_ID;
-  const baseUrl = providerBaseUrl(providerId);
-  if (!baseUrl) {
-    res.status(404).json({ error: `Provider not found: ${providerId}` });
-    return;
-  }
-
-  const inputValues: Record<string, unknown> = {};
-  if (body.textInputs && typeof body.textInputs === 'object' && !Array.isArray(body.textInputs)) {
-    for (const [key, value] of Object.entries(body.textInputs as Record<string, unknown>)) {
-      if (typeof value === 'string') inputValues[key] = value;
-    }
-  }
-
-  const uploaded: Record<string, string> = {};
-  const mediaInputs = body.mediaInputs && typeof body.mediaInputs === 'object' && !Array.isArray(body.mediaInputs)
-    ? (body.mediaInputs as Record<string, { kind?: string; draftId?: string; url?: string; dataUrl?: string; filename?: string }>)
-    : {};
-
   try {
-    for (const [inputId, media] of Object.entries(mediaInputs)) {
-      if (!media || typeof media !== 'object') continue;
-      const kind: 'image' | 'video' = media.kind === 'video' ? 'video' : 'image';
-      const draftMatch = typeof media.url === 'string' ? /^\/api\/drafts\/([\w-]+)\/file$/.exec(media.url) : null;
-      const draftId = (typeof media.draftId === 'string' && media.draftId.trim()) ? media.draftId.trim() : draftMatch?.[1];
-
-      if (draftId) {
-        const filePath = draftStore.filePath(draftId);
-        if (!filePath || !existsSync(filePath)) {
-          res.status(400).json({ error: `Draft file not found: ${draftId}` });
-          return;
-        }
-        const buf = readFileSync(filePath);
-        const safeName = (typeof media.filename === 'string' && media.filename.trim())
-          ? media.filename.trim()
-          : `canvas-${Date.now()}.${kind === 'video' ? 'mp4' : 'png'}`;
-        const up = await uploadFile(kind, safeName, buf, baseUrl);
-        uploaded[inputId] = up.subfolder ? `${up.subfolder}/${up.name}` : up.name;
-        continue;
-      }
-
-      if (typeof media.dataUrl === 'string' && media.dataUrl.trim()) {
-        const parsed = parseDataUrl(media.dataUrl);
-        if (!parsed) {
-          res.status(400).json({ error: `Invalid media dataUrl for input: ${inputId}` });
-          return;
-        }
-        const ext = canvasMediaExt(parsed.mime, kind);
-        const safeName = (typeof media.filename === 'string' && media.filename.trim() && media.filename.includes('.'))
-          ? media.filename.trim()
-          : `canvas-${Date.now()}.${ext}`;
-        const up = await uploadFile(kind, safeName, parsed.data, baseUrl);
-        uploaded[inputId] = up.subfolder ? `${up.subfolder}/${up.name}` : up.name;
-        continue;
-      }
-
-      if (typeof media.url === 'string' && media.url.startsWith('/api/comfyui/view?')) {
-        const parsedUrl = new URL(media.url, 'http://localhost');
-        const filename = parsedUrl.searchParams.get('filename') ?? '';
-        const subfolder = parsedUrl.searchParams.get('subfolder') ?? '';
-        const type = parsedUrl.searchParams.get('type') ?? 'output';
-        if (!filename) continue;
-        if (type === 'input') {
-          uploaded[inputId] = subfolder ? `${subfolder}/${filename}` : filename;
-        } else {
-          const downloaded = await downloadOutput(filename, subfolder, type, baseUrl);
-          const up = await uploadFile(kind, filename, downloaded.data, baseUrl);
-          uploaded[inputId] = up.subfolder ? `${up.subfolder}/${up.name}` : up.name;
-        }
-      }
-    }
-
-    const params = body.params && typeof body.params === 'object' && !Array.isArray(body.params)
-      ? (body.params as Record<string, unknown>)
-      : undefined;
-
-    const task = taskQueue.submit({
+    const task = await submitCanvasNodeTask({
+      providerId: typeof body.providerId === 'string' ? body.providerId : undefined,
       workflowId,
-      providerId,
       prompt: typeof body.prompt === 'string' ? body.prompt : '',
-      params,
-      inputValues,
-      uploaded,
+      textInputs: body.textInputs && typeof body.textInputs === 'object' && !Array.isArray(body.textInputs)
+        ? (body.textInputs as Record<string, string>)
+        : undefined,
+      params: body.params && typeof body.params === 'object' && !Array.isArray(body.params)
+        ? (body.params as Record<string, unknown>)
+        : undefined,
       ratio: typeof body.ratio === 'string' ? body.ratio : undefined,
+      mediaInputs: body.mediaInputs && typeof body.mediaInputs === 'object' && !Array.isArray(body.mediaInputs)
+        ? (body.mediaInputs as Record<string, CanvasMediaInputArg>)
+        : undefined,
     });
     res.json({ ok: true, task });
   } catch (error) {
-    res.status(502).json({ error: (error as Error).message });
+    const code = typeof (error as { statusCode?: number }).statusCode === 'number'
+      ? (error as { statusCode: number }).statusCode
+      : 502;
+    res.status(code).json({ error: (error as Error).message });
   }
 });
 

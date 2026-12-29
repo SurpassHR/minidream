@@ -1424,6 +1424,31 @@ export async function deleteCanvas(id: string): Promise<{ ok: boolean }> {
   });
 }
 
+export type CanvasStreamEvent =
+  | { type: 'canvas:updated'; canvas: CanvasDocument }
+  | { type: 'canvas:deleted'; id: string };
+
+/** 订阅指定画布的实时 SSE 事件流（Agent 修改或后台任务完成后实时同步） */
+export function openCanvasEvents(
+  canvasId: string,
+  onEvent: (event: CanvasStreamEvent) => void,
+  onError?: () => void,
+): () => void {
+  const es = new EventSource(`/api/canvases/${encodeURIComponent(canvasId)}/events`);
+  es.addEventListener('canvas', event => {
+    try {
+      const data = JSON.parse((event as MessageEvent).data) as CanvasStreamEvent;
+      onEvent(data);
+    } catch {
+      /* ignore malformed payload */
+    }
+  });
+  es.onerror = () => {
+    onError?.();
+  };
+  return () => es.close();
+}
+
 export interface CanvasPromptOptimizePayload {
   providerId?: string;
   workflowId?: string;

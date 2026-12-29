@@ -4,7 +4,12 @@ import { DATA_ROOT, SKILLS_ROOT } from './paths.js';
 import { DEFAULT_PROVIDER_ID, PROVIDERS_FILE, ensureDefaultProvider } from './providers.js';
 
 /** 全局 skill，不归属任何提供商，迁移时必须保留在原位。 */
-export const GLOBAL_SKILL_IDS = new Set(['director-copilot', 'plugin-creator']);
+export const GLOBAL_SKILL_IDS = new Set([
+  'director-copilot',
+  'plugin-creator',
+  'short-video-script',
+  'moody-h3-prompt-writing',
+]);
 
 function moveFile(source: string, target: string): void {
   fs.mkdirSync(path.dirname(target), { recursive: true });

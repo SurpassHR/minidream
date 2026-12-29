@@ -327,3 +327,95 @@ describe('OOM 自动恢复辅助', () => {
     expect(scaleResolution({ width: 512, height: 512 }, 0.5)).toEqual({ width: 256, height: 256 });
   });
 });
+
+describe('跨模型切换自动释放显存', () => {
+  let dir: string;
+  let file: string;
+
+  beforeEach(() => {
+    dir = mkdtempSync(join(tmpdir(), 'minidream-vram-switch-'));
+    file = join(dir, 'tasks.json');
+  });
+
+  afterEach(() => {
+    rmSync(dir, { recursive: true, force: true });
+  });
+
+  const waitDone = (queue: TaskQueue, ids: string[]) =>
+    new Promise<void>(resolve => {
+      const check = () => {
+        if (ids.every(id => queue.get(id)?.status === 'completed')) resolve();
+        else setTimeout(check, 10);
+      };
+      check();
+    });
+
+  it('连续执行同一模型时不释放显存', async () => {
+    const freed: Array<string | undefined> = [];
+    const queue = new TaskQueue({
+      dataFile: file,
+      autoStart: true,
+      vramSettleMs: 0,
+      freeMemory: async baseUrl => { freed.push(baseUrl); },
+      executor: async () => ({ outputs: [] }),
+    });
+    const t1 = queue.submit({ workflowId: 'model-a', prompt: '1' });
+    const t2 = queue.submit({ workflowId: 'model-a', prompt: '2' });
+    await waitDone(queue, [t1.id, t2.id]);
+    expect(freed).toEqual([]);
+  });
+
+  it('同一提供商切换模型时自动释放显存并记录日志', async () => {
+    const events: string[] = [];
+    const queue = new TaskQueue({
+      dataFile: file,
+      autoStart: true,
+      vramSettleMs: 0,
+      provider: () => ({
+        baseUrl: 'http://127.0.0.1:8188',
+        specs: async () => [],
+        workflowJson: () => null,
+        objectInfo: async () => ({}),
+      }),
+      freeMemory: async baseUrl => { events.push(`free:${baseUrl}`); },
+      executor: async task => {
+        events.push(`run:${task.workflowId}`);
+        return { outputs: [] };
+      },
+    });
+    const t1 = queue.submit({ workflowId: 'model-a', prompt: '1' });
+    const t2 = queue.submit({ workflowId: 'model-b', prompt: '2' });
+    await waitDone(queue, [t1.id, t2.id]);
+
+    expect(events).toEqual(['run:model-a', 'free:http://127.0.0.1:8188', 'run:model-b']);
+    const logs = (queue.get(t2.id)?.stages ?? []).flatMap(s => s.logs);
+    expect(logs.some(log => log.includes('model-a') && log.includes('model-b') && log.includes('释放显存'))).toBe(true);
+  });
+
+  it('不同 ComfyUI 提供商地址独立追踪上次加载模型', async () => {
+    const freed: Array<string | undefined> = [];
+    const urls: Record<string, string> = {
+      p1: 'http://127.0.0.1:8188',
+      p2: 'http://127.0.0.1:8189',
+    };
+    const queue = new TaskQueue({
+      dataFile: file,
+      autoStart: true,
+      vramSettleMs: 0,
+      provider: pid => (urls[pid] ? {
+        baseUrl: urls[pid]!,
+        specs: async () => [],
+        workflowJson: () => null,
+        objectInfo: async () => ({}),
+      } : undefined),
+      freeMemory: async baseUrl => { freed.push(baseUrl); },
+      executor: async () => ({ outputs: [] }),
+    });
+    const t1 = queue.submit({ providerId: 'p1', workflowId: 'model-a', prompt: '1' });
+    const t2 = queue.submit({ providerId: 'p2', workflowId: 'model-b', prompt: '2' });
+    const t3 = queue.submit({ providerId: 'p1', workflowId: 'model-c', prompt: '3' });
+    await waitDone(queue, [t1.id, t2.id, t3.id]);
+
+    expect(freed).toEqual(['http://127.0.0.1:8188']);
+  });
+});

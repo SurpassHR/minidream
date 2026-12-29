@@ -94,6 +94,10 @@ export interface TaskQueueOptions {
   executor?: TaskExecutor;
   /** 多提供商解析器；未配置时沿用默认提供商的全局工作流缓存与默认 ComfyUI 地址 */
   provider?: (providerId: string) => ProviderRuntime | undefined;
+  /** 跨模型切换时释放显存的钩子（测试注入用；真实执行默认调用 freeComfyMemory） */
+  freeMemory?: (baseUrl?: string) => Promise<void>;
+  /** 释放显存后的短暂等待毫秒数；默认 250ms */
+  vramSettleMs?: number;
 }
 
 /**
@@ -158,6 +162,9 @@ export class TaskQueue extends EventEmitter {
   private isProcessing = false;
   private customExecutor?: TaskExecutor;
   private provider?: (providerId: string) => ProviderRuntime | undefined;
+  private customFreeMemory?: (baseUrl?: string) => Promise<void>;
+  private vramSettleMs: number;
+  private lastWorkflowByTarget = new Map<string, string>();
   private currentAbortController?: AbortController;
   private currentComfyPromptId?: string;
   private currentProviderBaseUrl?: string;
@@ -171,6 +178,8 @@ export class TaskQueue extends EventEmitter {
     this.drafts = options.drafts;
     this.customExecutor = options.executor;
     this.provider = options.provider;
+    this.customFreeMemory = options.freeMemory;
+    this.vramSettleMs = options.vramSettleMs ?? 250;
 
     this.loadFromDisk();
     if (options.autoStart !== false) {
@@ -424,6 +433,9 @@ export class TaskQueue extends EventEmitter {
     );
 
     try {
+      const targetBaseUrl = this.provider?.(nextTask.providerId ?? 'default')?.baseUrl;
+      await this.maybeFreeVramOnModelSwitch(nextTask, targetBaseUrl);
+
       if (this.customExecutor) {
         const res = await this.customExecutor(
           nextTask,
@@ -489,6 +501,33 @@ export class TaskQueue extends EventEmitter {
     task.updatedAt = this.nextTimestamp();
     this.persist();
     this.emit('task:progress', task);
+  }
+
+  private resolveTargetKey(providerId: string, baseUrl?: string): string {
+    return (baseUrl || COMFYUI_BASE_URL || providerId).replace(/\/+$/, '').toLowerCase();
+  }
+
+  private async maybeFreeVramOnModelSwitch(task: TaskItem, baseUrl?: string): Promise<void> {
+    const freeFn = this.customFreeMemory ?? (this.customExecutor ? undefined : freeComfyMemory);
+    const providerId = task.providerId ?? 'default';
+    const key = this.resolveTargetKey(providerId, baseUrl);
+    const prevWorkflowId = this.lastWorkflowByTarget.get(key);
+    this.lastWorkflowByTarget.set(key, task.workflowId);
+    if (!freeFn || !prevWorkflowId || prevWorkflowId === task.workflowId) {
+      return;
+    }
+
+    this.updateTask(task.id, t => {
+      const stage = t.stages.find(s => s.status === 'active') ?? t.stages[0];
+      stage?.logs.push(`切换模型（${prevWorkflowId} → ${task.workflowId}），正在卸载旧模型并释放显存`);
+    });
+    console.log(`[task:${task.id}] 切换模型 ${prevWorkflowId} → ${task.workflowId}，释放显存 (${baseUrl ?? 'default'})`);
+    await freeFn(baseUrl).catch(err => {
+      console.warn(`[task:${task.id}] 切换模型释放显存失败（忽略并继续）:`, (err as Error).message);
+    });
+    if (this.vramSettleMs > 0) {
+      await new Promise(r => setTimeout(r, this.vramSettleMs));
+    }
   }
 
   private async executeRealComfyTask(task: TaskItem, signal: AbortSignal): Promise<void> {

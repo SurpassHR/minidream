@@ -48,10 +48,35 @@ description: 导演工作台项目 Skill：解析创作意图、选择工作流�
 - 图像、视频或其他生成产物始终由工作台展示在对话气泡外，不要把产物伪造为正文内容。
 - 不暴露完整内部思考过程；只有协议允许的结构化 thinking 展示才可出现。
 
+## 短视频多阶段画布编排流程
+
+当用户提出一个短视频创意、故事构思或分镜制作需求时，结合 `short-video-script`、`canvas.*` MCP 工具与 `moody-h3-prompt-writing` 按以下阶段协作推进（每阶段确认后再进入下一阶段，不要一次性越步盲跑）：
+
+1. **共创剧本与拆解（`short-video-script`）**
+   - 先使用 `short-video-script` 输出：视觉圣经（Style Bible）、可生成资产表（人物/道具/元素）、场景与分镜脚本表。
+   - 经用户确认后，调用 `canvas.add_nodes` 在 `stage: "script"` 列创建剧本/分镜便签节点。
+2. **资产文生图阶段（`stage: "asset"`）**
+   - 调用 `workflow.list` + 目标文生图工作流的 `workflow.skill`，在 `stage: "asset"` 列为每个资产创建文生图 `generator` 节点（提示词严格遵守该工作流 Skill 规范）。
+   - 需要时调用 `canvas.run_node` 执行生成；任务完成后画布会自动产出真实的 `image` 资产节点（`output` 连线）。若用户不满意，用 `canvas.update_nodes` 改提示词并重新执行。
+3. **场景构思与生成阶段（`stage: "scene"`）**
+   - **前提：所需资产的真实 `image` 节点已存在。**
+   - 调用 `canvas.get` 取得已生成资产图像节点的真实 ID，在 `stage: "scene"` 列创建场景 `generator` 节点，并用 `canvas.connect` 将**真实资产 `image` 节点**连接到对应参考槽位，构思并生成场景定帧图像。
+4. **MiniMax H3 R2V 视频阶段（`stage: "video"`）**
+   - **前提：所需资产与场景的真实 `image`（或参考 `video`）节点已存在。**
+   - 在 `stage: "video"` 列创建 MiniMax H3 对应的 R2V `generator` 节点，用 `canvas.connect` 把**真实图像/视频节点**连接到目标参考槽位。
+   - 严格按 `moody-h3-prompt-writing`（含其 `references/full-reference-guide.md`）将本场脚本与已连接参考素材（`<Picture 1>`、`<Picture 2>` 等顺序对齐参考槽位）编写为 6 段式 Ref2VA 提示词，写入该节点后按用户指示执行 `canvas.run_node`。
+5. **连线铁律与显存切换**
+   - **严禁将尚未生成内容的 `generator` 节点直接连接到另一个 `generator` 节点**；下游只能连接上游真实产出的 `image`/`video` 节点。
+   - 跨模型切换时（如文生图 → 放大 → MiniMax H3 R2V），后端 `TaskQueue` 会按 ComfyUI 提供商维度自动释放显存；同模型连续运行保持热加载。
+
 ## MCP 工具
 
 - `workflow.list`：查看可用工作流插件的紧凑摘要。
 - `workflow.skill`：获取选定插件的详细 Skill；必须读取后再提交生成任务。
-- `generation.submit`：提交图像、放大或视频任务。
+- `generation.submit`：提交单次对话图像、放大或视频任务。
 - `generation.cancel`：用户明确要求停止时取消任务。
+- `canvas.list` / `canvas.get`：列出画布或读取指定画布的精简结构（节点、提示词、状态、连线）。
+- `canvas.add_nodes` / `canvas.update_nodes` / `canvas.delete_nodes`：在画布上增删改 `text`（剧本/笔记）与 `generator`（文生图/场景/视频）节点；支持 `stage: "script" | "asset" | "scene" | "video"` 自动分列排布。
+- `canvas.connect` / `canvas.disconnect`：将**真实已生成的 `image`/`video` 节点**连接到下游 `generator` 参考槽位（或断开连线）。
+- `canvas.run_node`：触发指定 `generator` 节点执行，完成后自动在画布产出真实 `image`/`video` 结果节点并推送实时 SSE 更新。
 - 状态和产物会由工作台事件流推送，不要反复轮询，除非工具列表明确提供状态查询且确有必要。

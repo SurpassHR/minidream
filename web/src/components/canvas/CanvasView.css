@@ -1006,6 +1006,72 @@ select.canvas-gen-param-input {
   z-index: 25;
 }
 
+/* ---------- multi-canvas switcher ---------- */
+.canvas-switcher {
+  position: absolute;
+  top: 12px;
+  left: 12px;
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  height: 30px;
+  padding: 2px 4px;
+  border-radius: 10px;
+  border: 1px solid var(--raised-border);
+  background: var(--raised-bg);
+  box-shadow: var(--shadow-card);
+  z-index: 26;
+}
+
+.canvas-switcher-select {
+  max-width: 170px;
+  height: 24px;
+  padding: 0 22px 0 8px;
+  border: 0;
+  border-radius: 7px;
+  background-color: transparent;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='10' height='10' viewBox='0 0 12 12' fill='none'%3E%3Cpath d='M3 4.5 6 7.5 9 4.5' stroke='%238c8d98' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");
+  background-repeat: no-repeat;
+  background-position: right 6px center;
+  appearance: none;
+  -webkit-appearance: none;
+  color: var(--text-primary);
+  font-size: 12px;
+  font-weight: 520;
+  line-height: 24px;
+  outline: none;
+  cursor: pointer;
+}
+
+.canvas-switcher-select:hover {
+  background-color: var(--bg-hover);
+}
+
+.canvas-switcher-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: 13px;
+  cursor: pointer;
+}
+
+.canvas-switcher-btn:hover {
+  background: var(--bg-hover);
+  color: var(--text-primary);
+}
+
+.canvas-switcher-btn.is-danger:hover {
+  background: rgba(239, 68, 68, 0.12);
+  color: var(--error-fg, #dc2626);
+}
+
 /* ---------- floating demo badge ---------- */
 .canvas-demo-banner {
   position: absolute;
@@ -1231,7 +1297,7 @@ select.canvas-gen-param-input {
 /* ---------- assets drawer ---------- */
 .canvas-assets-drawer {
   position: absolute;
-  top: 12px;
+  top: 50px;
   left: 12px;
   bottom: 16px;
   width: 264px;

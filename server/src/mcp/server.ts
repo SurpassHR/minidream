@@ -5,7 +5,20 @@ import { buildSpecsCached, type WorkflowSpec } from '../workflow.js';
 import { summarizeWorkflowsForLlm } from '../workflow-plugin-api.js';
 import { PLUGIN_SKILLS_DIR, generatePluginSkill, readPluginSkill } from '../workflow-skill.js';
 import { parseModelRef } from '../providers.js';
+import { summarizeCanvasForLlm, type AddCanvasNodeInput, type ConnectCanvasInput, type UpdateCanvasNodeInput } from '../canvas-ops.js';
+import type { CanvasDocument, CanvasSummary } from '../canvas-store.js';
 import type { JsonRpcRequest, JsonRpcResponse, McpCallToolResult, McpToolDescriptor } from './types.js';
+
+export interface CanvasMcpBridge {
+  list(): CanvasSummary[];
+  get(id: string): CanvasDocument | null;
+  addNodes(id: string, nodes: AddCanvasNodeInput[]): Promise<{ canvas: CanvasDocument; created: Array<Record<string, any>> }>;
+  updateNodes(id: string, updates: UpdateCanvasNodeInput[]): Promise<{ canvas: CanvasDocument; updated: string[] }>;
+  deleteNodes(id: string, nodeIds: string[]): Promise<{ canvas: CanvasDocument; deleted: string[] }>;
+  connect(id: string, links: ConnectCanvasInput[]): Promise<{ canvas: CanvasDocument; connected: Array<Record<string, any>> }>;
+  disconnect(id: string, edgeIds: string[]): Promise<{ canvas: CanvasDocument; removed: string[] }>;
+  runNode(id: string, nodeId: string): Promise<{ taskId: string; status: string }>;
+}
 
 export type WorkflowRouteIntent = 'text_to_image' | 'image_to_image' | 'image_upscale' | 'text_to_video' | 'image_to_video' | 'unknown';
 
@@ -45,6 +58,8 @@ export interface McpServerOptions {
    * 解析为已上传到 ComfyUI 的真实文件名；返回 undefined 时保留原值。
    */
   sessionAssetResolver?: (sessionId: string | undefined, label: string) => string | undefined;
+  /** 画布编排桥接：配置后暴露 canvas.* MCP 工具 */
+  canvas?: CanvasMcpBridge;
 }
 
 export interface McpServerInstance {
@@ -146,6 +161,112 @@ const MCP_TOOLS: McpToolDescriptor[] = [
         },
       },
       required: ['taskId'],
+    },
+  },
+  {
+    name: 'canvas.list',
+    description: '列出所有画布（id、标题、节点数与更新时间）',
+    inputSchema: { type: 'object', properties: {} },
+  },
+  {
+    name: 'canvas.get',
+    description: '读取指定画布的精简结构（节点、提示词、参数、状态与连线），不包含 base64 图像数据',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        canvasId: { type: 'string', description: '画布 ID，缺省为 default' },
+      },
+    },
+  },
+  {
+    name: 'canvas.add_nodes',
+    description: '在画布上新增 text（剧本/笔记）或 generator（文生图/场景/视频生成器）节点；支持按 stage（script/asset/scene/video）自动分列排布',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        canvasId: { type: 'string', description: '画布 ID，缺省为 default' },
+        nodes: {
+          type: 'array',
+          description: '要创建的节点数组，每项支持 kind(text|generator)、title、stage(script|asset|scene|video)、content/tone 或 providerId/workflowId/prompt/textInputs/paramValues/ratio',
+          items: { type: 'object' },
+        },
+      },
+      required: ['nodes'],
+    },
+  },
+  {
+    name: 'canvas.update_nodes',
+    description: '修改画布上已有节点的标题、位置、内容、提示词、参数或工作流',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        canvasId: { type: 'string', description: '画布 ID，缺省为 default' },
+        updates: {
+          type: 'array',
+          description: '更新项数组，每项必须包含 id',
+          items: { type: 'object' },
+        },
+      },
+      required: ['updates'],
+    },
+  },
+  {
+    name: 'canvas.delete_nodes',
+    description: '删除画布上的指定节点及其关联连线',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        canvasId: { type: 'string', description: '画布 ID，缺省为 default' },
+        nodeIds: {
+          type: 'array',
+          items: { type: 'string' },
+          description: '要删除的节点 ID 列表',
+        },
+      },
+      required: ['nodeIds'],
+    },
+  },
+  {
+    name: 'canvas.connect',
+    description: '将已生成的真实 image/video 节点连接到下游 generator 节点的参考输入槽位。严禁将尚未生成内容的 generator 节点直接连到另一个 generator 节点。',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        canvasId: { type: 'string', description: '画布 ID，缺省为 default' },
+        links: {
+          type: 'array',
+          description: '连线列表，每项含 sourceId（image/video 节点）、targetId（generator 节点）、可选 targetInputId（目标输入槽位 id）',
+          items: { type: 'object' },
+        },
+      },
+      required: ['links'],
+    },
+  },
+  {
+    name: 'canvas.disconnect',
+    description: '断开画布上指定的连线',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        canvasId: { type: 'string', description: '画布 ID，缺省为 default' },
+        edgeIds: {
+          type: 'array',
+          items: { type: 'string' },
+        },
+      },
+      required: ['edgeIds'],
+    },
+  },
+  {
+    name: 'canvas.run_node',
+    description: '触发画布上某个 generator 节点提交到统一任务队列执行（跨模型自动释放显存），完成后会自动在画布上生成真实 image/video 结果节点并建立 output 连线',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        canvasId: { type: 'string', description: '画布 ID，缺省为 default' },
+        nodeId: { type: 'string', description: '要执行的 generator 节点 ID' },
+      },
+      required: ['nodeId'],
     },
   },
 ];
@@ -417,6 +538,103 @@ export function createMcpServer(options: McpServerOptions): McpServerInstance {
             },
           ],
         };
+      }
+
+      case 'canvas.list': {
+        if (!options.canvas) return { content: [{ type: 'text', text: '画布功能未启用' }], isError: true };
+        return { content: [{ type: 'text', text: JSON.stringify({ canvases: options.canvas.list() }, null, 2) }] };
+      }
+
+      case 'canvas.get': {
+        if (!options.canvas) return { content: [{ type: 'text', text: '画布功能未启用' }], isError: true };
+        const canvasId = typeof args.canvasId === 'string' && args.canvasId.trim() ? args.canvasId.trim() : 'default';
+        const doc = options.canvas.get(canvasId);
+        if (!doc) return { content: [{ type: 'text', text: `画布不存在: ${canvasId}` }], isError: true };
+        return { content: [{ type: 'text', text: JSON.stringify(summarizeCanvasForLlm(doc), null, 2) }] };
+      }
+
+      case 'canvas.add_nodes': {
+        if (!options.canvas) return { content: [{ type: 'text', text: '画布功能未启用' }], isError: true };
+        const canvasId = typeof args.canvasId === 'string' && args.canvasId.trim() ? args.canvasId.trim() : 'default';
+        const nodes = Array.isArray(args.nodes) ? (args.nodes as AddCanvasNodeInput[]) : [];
+        if (nodes.length === 0) return { content: [{ type: 'text', text: '错误: nodes 必须为非空数组' }], isError: true };
+        try {
+          const result = await options.canvas.addNodes(canvasId, nodes);
+          return {
+            content: [{
+              type: 'text',
+              text: JSON.stringify({
+                canvasId: result.canvas.id,
+                created: result.created.map(n => ({ id: n.id, kind: n.kind, title: n.title, x: n.x, y: n.y })),
+              }, null, 2),
+            }],
+          };
+        } catch (err) {
+          return { content: [{ type: 'text', text: `错误: ${(err as Error).message}` }], isError: true };
+        }
+      }
+
+      case 'canvas.update_nodes': {
+        if (!options.canvas) return { content: [{ type: 'text', text: '画布功能未启用' }], isError: true };
+        const canvasId = typeof args.canvasId === 'string' && args.canvasId.trim() ? args.canvasId.trim() : 'default';
+        const updates = Array.isArray(args.updates) ? (args.updates as UpdateCanvasNodeInput[]) : [];
+        if (updates.length === 0) return { content: [{ type: 'text', text: '错误: updates 必须为非空数组' }], isError: true };
+        try {
+          const result = await options.canvas.updateNodes(canvasId, updates);
+          return { content: [{ type: 'text', text: JSON.stringify({ canvasId: result.canvas.id, updated: result.updated }, null, 2) }] };
+        } catch (err) {
+          return { content: [{ type: 'text', text: `错误: ${(err as Error).message}` }], isError: true };
+        }
+      }
+
+      case 'canvas.delete_nodes': {
+        if (!options.canvas) return { content: [{ type: 'text', text: '画布功能未启用' }], isError: true };
+        const canvasId = typeof args.canvasId === 'string' && args.canvasId.trim() ? args.canvasId.trim() : 'default';
+        const nodeIds = Array.isArray(args.nodeIds) ? args.nodeIds.map(String) : [];
+        try {
+          const result = await options.canvas.deleteNodes(canvasId, nodeIds);
+          return { content: [{ type: 'text', text: JSON.stringify({ canvasId: result.canvas.id, deleted: result.deleted }, null, 2) }] };
+        } catch (err) {
+          return { content: [{ type: 'text', text: `错误: ${(err as Error).message}` }], isError: true };
+        }
+      }
+
+      case 'canvas.connect': {
+        if (!options.canvas) return { content: [{ type: 'text', text: '画布功能未启用' }], isError: true };
+        const canvasId = typeof args.canvasId === 'string' && args.canvasId.trim() ? args.canvasId.trim() : 'default';
+        const links = Array.isArray(args.links) ? (args.links as ConnectCanvasInput[]) : [];
+        if (links.length === 0) return { content: [{ type: 'text', text: '错误: links 必须为非空数组' }], isError: true };
+        try {
+          const result = await options.canvas.connect(canvasId, links);
+          return { content: [{ type: 'text', text: JSON.stringify({ canvasId: result.canvas.id, connected: result.connected }, null, 2) }] };
+        } catch (err) {
+          return { content: [{ type: 'text', text: `错误: ${(err as Error).message}` }], isError: true };
+        }
+      }
+
+      case 'canvas.disconnect': {
+        if (!options.canvas) return { content: [{ type: 'text', text: '画布功能未启用' }], isError: true };
+        const canvasId = typeof args.canvasId === 'string' && args.canvasId.trim() ? args.canvasId.trim() : 'default';
+        const edgeIds = Array.isArray(args.edgeIds) ? args.edgeIds.map(String) : [];
+        try {
+          const result = await options.canvas.disconnect(canvasId, edgeIds);
+          return { content: [{ type: 'text', text: JSON.stringify({ canvasId: result.canvas.id, removed: result.removed }, null, 2) }] };
+        } catch (err) {
+          return { content: [{ type: 'text', text: `错误: ${(err as Error).message}` }], isError: true };
+        }
+      }
+
+      case 'canvas.run_node': {
+        if (!options.canvas) return { content: [{ type: 'text', text: '画布功能未启用' }], isError: true };
+        const canvasId = typeof args.canvasId === 'string' && args.canvasId.trim() ? args.canvasId.trim() : 'default';
+        const nodeId = typeof args.nodeId === 'string' ? args.nodeId.trim() : '';
+        if (!nodeId) return { content: [{ type: 'text', text: '错误: nodeId 为必填参数' }], isError: true };
+        try {
+          const result = await options.canvas.runNode(canvasId, nodeId);
+          return { content: [{ type: 'text', text: JSON.stringify({ canvasId, nodeId, ...result }, null, 2) }] };
+        } catch (err) {
+          return { content: [{ type: 'text', text: `错误: ${(err as Error).message}` }], isError: true };
+        }
       }
 
       default:
