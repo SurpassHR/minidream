@@ -2620,6 +2620,7 @@
 .markdown-body th {
   background: var(--bg-hover);
   font-weight: 600;
+  white-space: nowrap;
 }
 
 .markdown-body a {

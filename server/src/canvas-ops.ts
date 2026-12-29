@@ -24,9 +24,9 @@ export type CanvasStageColumn = 'script' | 'asset' | 'scene' | 'video';
 
 export const STAGE_COLUMN_X: Record<CanvasStageColumn, number> = {
   script: 80,
-  asset: 460,
-  scene: 860,
-  video: 1260,
+  asset: 500,
+  scene: 980,
+  video: 1460,
 };
 
 function makeId(prefix: string): string {
@@ -37,8 +37,8 @@ function nextZ(nodes: AnyCanvasNode[]): number {
   return nodes.reduce((max, n) => Math.max(max, Number(n.zIndex) || 0), 0) + 1;
 }
 
-function findNextYInColumn(nodes: AnyCanvasNode[], x: number, gap = 36, startY = 80): number {
-  const inColumn = nodes.filter(n => Math.abs((Number(n.x) || 0) - x) < 220);
+function findNextYInColumn(nodes: AnyCanvasNode[], x: number, gap = 52, startY = 80): number {
+  const inColumn = nodes.filter(n => Math.abs((Number(n.x) || 0) - x) < 240);
   if (inColumn.length === 0) return startY;
   const maxBottom = inColumn.reduce(
     (max, n) => Math.max(max, (Number(n.y) || 0) + (Number(n.height) || 260)),
@@ -148,17 +148,18 @@ export function addCanvasNodes(
     const id = input.id?.trim() || makeId(input.kind === 'text' ? 'text' : 'gen');
 
     if (input.kind === 'text') {
+      const textContent = input.content ?? '';
       const node: AnyCanvasNode = {
         id,
         kind: 'text',
         title: input.title?.trim() || '剧本 / 笔记',
         x: colX,
         y: colY,
-        width: input.width ?? 300,
-        height: input.height ?? 220,
+        width: input.width ?? 320,
+        height: input.height ?? Math.max(240, Math.min(520, Math.ceil(textContent.length / 22) * 20 + 96)),
         zIndex: z++,
         tone: input.tone ?? 'blue',
-        content: input.content ?? '',
+        content: textContent,
       };
       nextNodes.push(node);
       created.push(node);
@@ -176,8 +177,8 @@ export function addCanvasNodes(
         title: input.title?.trim() || workflowId,
         x: colX,
         y: colY,
-        width: input.width ?? 320,
-        height: input.height ?? 360,
+        width: input.width ?? 380,
+        height: input.height ?? Math.max(420, 210 + Math.min(360, Math.max(96, Math.ceil(prompt.length / 28) * 20 + 52))),
         zIndex: z++,
         providerId: input.providerId?.trim() || 'default',
         workflowId,

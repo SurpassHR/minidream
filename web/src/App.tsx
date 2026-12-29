@@ -15,16 +15,22 @@ import {
   cancelSession,
   openJobEvents,
   createSession,
+  deleteCanvas as apiDeleteCanvas,
   deleteSession as apiDeleteSession,
   deleteSessions as apiDeleteSessions,
+  fetchCanvases,
   forkSession,
+  openAllCanvasEvents,
+  renameCanvas as apiRenameCanvas,
   revertSession,
+  saveCanvas,
   fetchSessions,
   fetchSessionMessages,
   renameSession as apiRenameSession,
   selectSession as apiSelectSession,
   setMessageVersion,
   updateLastMessage,
+  type CanvasSummary,
   type ChatMessage,
   type ChatStage,
   type ComfyStatus,
@@ -46,7 +52,7 @@ import Composer, { type ComposerSubmitOpts } from './components/Composer';
 import ChatView from './components/ChatView';
 import DraftsView from './components/DraftsView';
 import AssetsView from './components/AssetsView';
-import CanvasView from './components/canvas/CanvasView';
+import CanvasWorkspace from './components/canvas/CanvasWorkspace';
 import SessionAssetsPanel from './components/SessionAssetsPanel';
 import { extractSessionAssets, findMentionedSessionAssets, type SessionAsset } from './sessionAssets';
 import './App.css';
@@ -54,6 +60,50 @@ import './App.css';
 const ASSETS_RATIO_KEY = 'minidream.assetsRatio';
 const NAV_STORAGE_KEY = 'minidream.activeNav';
 const NAV_IDS = new Set(['inspiration', 'generate', 'drafts', 'assets', 'canvas']);
+const DEFAULT_CANVAS_ID = 'default';
+const ACTIVE_CANVAS_STORAGE_KEY = 'minidream.activeCanvasId';
+const OPEN_CANVAS_TABS_KEY = 'minidream.openCanvasTabs';
+const VALID_CANVAS_ID_RE = /^[a-zA-Z0-9_-]{1,64}$/;
+
+function readStoredCanvasId(): string {
+  try {
+    const saved = localStorage.getItem(ACTIVE_CANVAS_STORAGE_KEY);
+    if (saved && VALID_CANVAS_ID_RE.test(saved)) return saved;
+  } catch {
+    /* ignore unavailable storage */
+  }
+  return DEFAULT_CANVAS_ID;
+}
+
+function readStoredOpenCanvasTabs(activeId: string): string[] {
+  try {
+    const raw = localStorage.getItem(OPEN_CANVAS_TABS_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw) as unknown;
+      if (Array.isArray(parsed)) {
+        const seen = new Set<string>();
+        const list: string[] = [];
+        for (const item of parsed) {
+          if (typeof item === 'string' && VALID_CANVAS_ID_RE.test(item) && !seen.has(item)) {
+            seen.add(item);
+            list.push(item);
+          }
+        }
+        if (!seen.has(activeId)) list.push(activeId);
+        if (list.length > 0) return list;
+      }
+    }
+  } catch {
+    /* ignore unavailable storage */
+  }
+  return [activeId];
+}
+
+function upsertCanvasSummary(list: CanvasSummary[], summary: CanvasSummary): CanvasSummary[] {
+  const next = list.filter(item => item.id !== summary.id);
+  next.push(summary);
+  return next.sort((a, b) => b.updatedAt - a.updatedAt);
+}
 const DEFAULT_ASSETS_RATIO = 0.5;
 const MIN_ASSETS_RATIO = 0.28;
 const MAX_ASSETS_RATIO = 0.72;
@@ -316,6 +366,12 @@ export default function App() {
   const [conversations, setConversations] = useState<Conversation[]>([]);
   const [activeConv, setActiveConv] = useState<string | null>(null);
   const [loadedConv, setLoadedConv] = useState<string | null>(null);
+  const [canvasList, setCanvasList] = useState<CanvasSummary[]>([]);
+  const [activeCanvasId, setActiveCanvasId] = useState<string>(readStoredCanvasId);
+  const [openCanvasTabIds, setOpenCanvasTabIds] = useState<string[]>(() =>
+    readStoredOpenCanvasTabs(readStoredCanvasId()),
+  );
+  const [defaultCanvasTitle, setDefaultCanvasTitle] = useState<string>('');
   const [workflows, setWorkflows] = useState<WorkflowSpec[]>([]);
   const [comfyStatus, setComfyStatus] = useState<ComfyStatus | null>(null);
   const [settingsOpen, setSettingsOpen] = useState(false);
@@ -499,6 +555,95 @@ export default function App() {
       /* ignore */
     }
   }, [activeNav]);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(ACTIVE_CANVAS_STORAGE_KEY, activeCanvasId);
+    } catch {
+      /* ignore */
+    }
+  }, [activeCanvasId]);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(OPEN_CANVAS_TABS_KEY, JSON.stringify(openCanvasTabIds));
+    } catch {
+      /* ignore */
+    }
+  }, [openCanvasTabIds]);
+
+  const removeCanvasesFromState = useCallback((ids: string[]) => {
+    if (ids.length === 0) return;
+    const removed = new Set(ids);
+    setCanvasList(prevList => {
+      const nextList = prevList.filter(item => !removed.has(item.id));
+      setOpenCanvasTabIds(prevTabs => {
+        const nextTabs = prevTabs.filter(tabId => !removed.has(tabId));
+        if (nextTabs.length > 0) {
+          setActiveCanvasId(curr => (removed.has(curr) || !nextTabs.includes(curr) ? nextTabs[0]! : curr));
+          return nextTabs;
+        }
+        const fallback = nextList[0]?.id ?? DEFAULT_CANVAS_ID;
+        setActiveCanvasId(fallback);
+        return [fallback];
+      });
+      return nextList;
+    });
+  }, []);
+
+  // 拉取画布列表并订阅全局画布增删改 SSE 事件
+  useEffect(() => {
+    let alive = true;
+    fetchCanvases()
+      .then(res => {
+        if (!alive) return;
+        setCanvasList(res.canvases);
+        if (res.canvases.length > 0) {
+          const known = new Set(res.canvases.map(c => c.id));
+          const storedActive = readStoredCanvasId();
+          const storedTabs = readStoredOpenCanvasTabs(storedActive);
+          const validTabs = storedTabs.filter(id => known.has(id));
+          const nextTabs = validTabs.length > 0 ? validTabs : [res.canvases[0]!.id];
+          const nextActive = nextTabs.includes(storedActive) ? storedActive : nextTabs[0]!;
+          setOpenCanvasTabIds(nextTabs);
+          setActiveCanvasId(nextActive);
+        }
+      })
+      .catch(() => undefined);
+
+    const unsubscribe = openAllCanvasEvents(event => {
+      if (event.type === 'canvas:updated') {
+        const doc = event.canvas;
+        setCanvasList(prev =>
+          upsertCanvasSummary(prev, {
+            id: doc.id,
+            title: doc.title,
+            nodeCount: doc.nodes.length,
+            createdAt: doc.createdAt,
+            updatedAt: doc.updatedAt,
+          }),
+        );
+      } else if (event.type === 'canvas:renamed') {
+        if (event.id === DEFAULT_CANVAS_ID) setDefaultCanvasTitle(event.title);
+        setCanvasList(prev =>
+          prev
+            .map(item =>
+              item.id === event.id
+                ? { ...item, title: event.title, updatedAt: event.updatedAt }
+                : item,
+            )
+            .sort((a, b) => b.updatedAt - a.updatedAt),
+        );
+      } else if (event.type === 'canvas:deleted') {
+        removeCanvasesFromState([event.id]);
+      }
+    });
+
+    return () => {
+      alive = false;
+      unsubscribe();
+    };
+  }, [removeCanvasesFromState]);
 
   // 刷新后重新订阅仍在运行的会话；后端会先回放断线期间的事件。
   useEffect(() => {
@@ -1084,6 +1229,157 @@ export default function App() {
     }
   };
 
+  const displayCanvasList = useMemo<CanvasSummary[]>(() => {
+    if (activeCanvasId === DEFAULT_CANVAS_ID && !canvasList.some(c => c.id === DEFAULT_CANVAS_ID)) {
+      return [
+        {
+          id: DEFAULT_CANVAS_ID,
+          title: defaultCanvasTitle || t('canvas.switcher.defaultTitle'),
+          nodeCount: 0,
+          createdAt: 0,
+          updatedAt: 0,
+        },
+        ...canvasList,
+      ];
+    }
+    return canvasList;
+  }, [activeCanvasId, canvasList, defaultCanvasTitle, t]);
+
+  const openCanvasTabs = useMemo(() => {
+    const titleMap = new Map(displayCanvasList.map(c => [c.id, c.title]));
+    return openCanvasTabIds.map(id => ({
+      id,
+      title:
+        titleMap.get(id) ??
+        (id === DEFAULT_CANVAS_ID
+          ? defaultCanvasTitle || t('canvas.switcher.defaultTitle')
+          : t('canvas.tabs.untitled')),
+    }));
+  }, [displayCanvasList, openCanvasTabIds, defaultCanvasTitle, t]);
+
+  const handleCanvasSynced = useCallback(
+    (summary: { id: string; title: string; updatedAt: number; nodeCount: number }) => {
+      setCanvasList(prev => {
+        const existing = prev.find(item => item.id === summary.id);
+        return upsertCanvasSummary(prev, {
+          id: summary.id,
+          title: summary.title,
+          nodeCount: summary.nodeCount,
+          createdAt: existing?.createdAt ?? summary.updatedAt,
+          updatedAt: Math.max(existing?.updatedAt ?? 0, summary.updatedAt),
+        });
+      });
+    },
+    [],
+  );
+
+  const handleCreateCanvas = async () => {
+    const base = t('canvas.tabs.untitled');
+    const existingTitles = new Set(displayCanvasList.map(c => c.title));
+    let title = base;
+    let suffix = 2;
+    while (existingTitles.has(title)) {
+      title = `${base} ${suffix++}`;
+    }
+    const id = `canvas-${Date.now().toString(36)}`;
+    const now = Date.now();
+    try {
+      const res = await saveCanvas(id, {
+        title,
+        nodes: [],
+        edges: [],
+        viewport: { x: 60, y: 60, scale: 1 },
+      });
+      const doc = res.canvas;
+      setCanvasList(prev =>
+        upsertCanvasSummary(prev, {
+          id: doc.id,
+          title: doc.title,
+          nodeCount: doc.nodes.length,
+          createdAt: doc.createdAt,
+          updatedAt: doc.updatedAt,
+        }),
+      );
+    } catch {
+      setCanvasList(prev =>
+        upsertCanvasSummary(prev, {
+          id,
+          title,
+          nodeCount: 0,
+          createdAt: now,
+          updatedAt: now,
+        }),
+      );
+    }
+    setOpenCanvasTabIds(prev => (prev.includes(id) ? prev : [...prev, id]));
+    setActiveCanvasId(id);
+    setActiveNav('canvas');
+  };
+
+  const handleSelectCanvas = useCallback((id: string) => {
+    setOpenCanvasTabIds(prev => (prev.includes(id) ? prev : [...prev, id]));
+    setActiveCanvasId(id);
+  }, []);
+
+  const handleCloseCanvasTab = useCallback((id: string) => {
+    setOpenCanvasTabIds(prev => {
+      if (prev.length <= 1) return prev;
+      const idx = prev.indexOf(id);
+      if (idx === -1) return prev;
+      const next = prev.filter(tabId => tabId !== id);
+      if (activeCanvasId === id) {
+        const fallback = idx > 0 ? prev[idx - 1]! : prev[1]!;
+        setActiveCanvasId(fallback);
+      }
+      return next;
+    });
+  }, [activeCanvasId]);
+
+  const handleRenameCanvas = async (id: string, nextTitle?: string) => {
+    const current = displayCanvasList.find(c => c.id === id);
+    const currentTitle =
+      current?.title ??
+      (id === DEFAULT_CANVAS_ID
+        ? defaultCanvasTitle || t('canvas.switcher.defaultTitle')
+        : t('canvas.tabs.untitled'));
+    const raw = nextTitle !== undefined ? nextTitle : window.prompt(t('canvas.switcher.renamePrompt'), currentTitle);
+    if (raw == null) return;
+    const trimmed = raw.trim();
+    if (!trimmed || trimmed === currentTitle) return;
+    if (id === DEFAULT_CANVAS_ID) setDefaultCanvasTitle(trimmed);
+    setCanvasList(prev =>
+      prev.map(item => (item.id === id ? { ...item, title: trimmed } : item)),
+    );
+    try {
+      const res = await apiRenameCanvas(id, trimmed);
+      handleCanvasSynced({
+        id: res.canvas.id,
+        title: res.canvas.title,
+        updatedAt: res.canvas.updatedAt,
+        nodeCount: res.canvas.nodes.length,
+      });
+    } catch {
+      /* ignore 404 for unsaved local default canvas */
+    }
+  };
+
+  const handleDeleteCanvas = async (id: string) => {
+    const title = displayCanvasList.find(c => c.id === id)?.title ?? id;
+    if (!window.confirm(t('canvas.switcher.deleteConfirm', { title }))) return;
+    try {
+      await apiDeleteCanvas(id);
+    } catch {
+      /* ignore if unsaved */
+    }
+    removeCanvasesFromState([id]);
+  };
+
+  const handleDeleteCanvases = async (ids: string[]) => {
+    if (ids.length === 0 || !window.confirm(t('canvas.sidebar.confirmDeleteSelected', { count: ids.length }))) return;
+    await Promise.all(ids.map(id => apiDeleteCanvas(id).catch(() => undefined)));
+    removeCanvasesFromState(ids);
+  };
+
   if (error) {
     return (
       <div className="app-error">
@@ -1098,17 +1394,20 @@ export default function App() {
   }
 
   const isEmpty = messages.length === 0;
-  // 会话列表只属于「生成」工作台；草稿是全局产物、其余模块未开发，均不显示
+  // 会话列表属于「生成」工作台，画布列表属于「画布」工作台
   const isChatView = activeNav === 'generate';
+  const isCanvasView = activeNav === 'canvas';
   // 导航文案按 id 走 i18n（服务端仅提供 id/icon）；未知 id 回退为原始值
   const devLabel = t(`nav.${activeNav}` as 'nav.unknown', { defaultValue: activeNav });
   const activeTitle = isChatView
     ? conversations.find(conversation => conversation.id === activeConv)?.title ?? t('app.newChatTitle')
-    : activeNav === 'drafts'
-      ? t('drafts.title')
-      : activeNav === 'assets'
-        ? t('assetsView.title')
-        : devLabel;
+    : isCanvasView
+      ? displayCanvasList.find(c => c.id === activeCanvasId)?.title ?? t('canvas.switcher.defaultTitle')
+      : activeNav === 'drafts'
+        ? t('drafts.title')
+        : activeNav === 'assets'
+          ? t('assetsView.title')
+          : devLabel;
   const runningTaskCount = activity.tasks.filter(task => task.status === 'running' || task.status === 'queued').length;
   const comfyState = comfyStatus === null ? 'unknown' : comfyStatus.connected ? 'online' : 'offline';
   const comfyLabel = comfyState === 'online'
@@ -1130,14 +1429,17 @@ export default function App() {
         onOpenSettings={() => setSettingsOpen(true)}
         tasks={activity.tasks.filter(task => task.sessionId === activeConv)}
         onCancelTask={handleCancelTask}
-        showHistory={isChatView}
-        conversations={conversations}
-        activeConv={activeConv}
-        onNewChat={() => void handleNewChat()}
-        onSelectConversation={handleSelectConversation}
-        onRename={id => void handleRenameConversation(id)}
-        onDelete={id => void handleDeleteConversation(id)}
-        onDeleteMany={ids => void handleDeleteConversations(ids)}
+        showHistory={isChatView || isCanvasView}
+        createLabel={isCanvasView ? t('canvas.switcher.newCanvas') : undefined}
+        historyTitle={isCanvasView ? t('canvas.sidebar.title') : undefined}
+        historyEmptyText={isCanvasView ? t('canvas.sidebar.empty') : undefined}
+        conversations={isCanvasView ? displayCanvasList : conversations}
+        activeConv={isCanvasView ? activeCanvasId : activeConv}
+        onNewChat={isCanvasView ? () => void handleCreateCanvas() : () => void handleNewChat()}
+        onSelectConversation={isCanvasView ? handleSelectCanvas : handleSelectConversation}
+        onRename={isCanvasView ? id => void handleRenameCanvas(id) : id => void handleRenameConversation(id)}
+        onDelete={isCanvasView ? id => void handleDeleteCanvas(id) : id => void handleDeleteConversation(id)}
+        onDeleteMany={isCanvasView ? ids => void handleDeleteCanvases(ids) : ids => void handleDeleteConversations(ids)}
       />
       {sidebarOpen && (
         <Button
@@ -1222,7 +1524,17 @@ export default function App() {
           ) : activeNav === 'assets' ? (
             <AssetsView />
           ) : activeNav === 'canvas' ? (
-            <CanvasView workflows={workflows} />
+            <CanvasWorkspace
+              workflows={workflows}
+              tabs={openCanvasTabs}
+              activeCanvasId={activeCanvasId}
+              onSelectTab={handleSelectCanvas}
+              onCreateTab={() => void handleCreateCanvas()}
+              onCloseTab={handleCloseCanvasTab}
+              onRenameTab={(id, title) => void handleRenameCanvas(id, title)}
+              onCanvasSynced={handleCanvasSynced}
+              onCanvasDeleted={id => removeCanvasesFromState([id])}
+            />
           ) : activeNav === 'generate' ? (
             isEmpty ? (
               <div className="generate-empty">

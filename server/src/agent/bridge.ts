@@ -624,7 +624,8 @@ export interface CanvasPromptOptimizeOptions {
 const CANVAS_PROMPT_OPTIMIZER_SYSTEM_PROMPT = [
   '你是 ComfyUI 工作流节点的提示词优化助手。',
   '请严格遵循已加载的工作流 Skill 中的提示词规范（语言、结构、标签风格、镜头/光影/主体描述要求；若是负向提示词字段，则按负向规则优化）。',
-  '保留用户的核心主体与创作意图，补足具体且高质量的视觉与画面细节。',
+  '严格保留用户的核心主体、颜色、光线与创作意图（例如原词中的蓝光/冷色不得擅自改为金色/暖光），只补足一致且高质量的视觉与画面细节。',
+  '严禁虚构不存在的参考素材标签：当未连接任何参考素材时，绝对禁止输出 <Picture N> 或 <Video N> 引用标签（如使用六段式 H3 规范，仅使用 <Subject N> 纯文本主体定义）。',
   '只输出优化后的最终提示词正文，不要输出 Markdown 代码块、引号、前缀说明或任何解释。',
 ].join('\n');
 
@@ -702,6 +703,8 @@ export async function runCanvasPromptOptimizer(
       })
       .join('\n- ');
     lines.push('已连接参考素材（请在提示词中使用对应标签指代）：\n- ' + refText);
+  } else {
+    lines.push('已连接参考素材：无（严禁在提示词中虚构 <Picture N> 或 <Video N> 引用标签）');
   }
   lines.push('', '原始提示词：', opts.prompt.trim());
   const input = lines.join('\n');

@@ -58,6 +58,15 @@ const RATIO_PRESETS: Array<{ label: string; value: number }> = [
   { label: '3:4', value: 3 / 4 },
 ];
 
+const VIDEO_WORKFLOW_RE = /\b(video|t2v|i2v|r2v|fl2v|l2v)\b|视频|video[-_]|[-_](t2v|i2v|r2v)/i;
+
+export function isVideoWorkflow(spec?: WorkflowSpec): boolean {
+  if (!spec) return false;
+  if (spec.outputs.some(output => output.kind === 'video')) return true;
+  const text = `${spec.id} ${spec.name} ${spec.description ?? ''}`;
+  return VIDEO_WORKFLOW_RE.test(text);
+}
+
 export function extractWorkflowSchema(spec?: WorkflowSpec): VisibleWorkflowSchema {
   if (!spec) return FALLBACK_SCHEMA;
 

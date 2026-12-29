@@ -139,6 +139,28 @@ export class CanvasStore {
     return doc;
   }
 
+  rename(id: string, title: string): CanvasDocument | null {
+    const safeId = this.assertId(id);
+    const trimmed = title.trim();
+    if (!trimmed) {
+      throw new Error('Canvas title must not be empty');
+    }
+    const existing = this.get(safeId);
+    if (!existing) return null;
+    const now = Date.now();
+    const doc: CanvasDocument = {
+      ...existing,
+      title: trimmed,
+      updatedAt: Math.max(now, existing.updatedAt + 1),
+    };
+    const file = this.filePath(safeId);
+    mkdirSync(this.dir, { recursive: true });
+    const tmp = `${file}.${process.pid}.${now}.tmp`;
+    writeFileSync(tmp, JSON.stringify(doc, null, 2), 'utf8');
+    renameSync(tmp, file);
+    return doc;
+  }
+
   remove(id: string): boolean {
     const file = this.filePath(id);
     if (!existsSync(file)) return false;

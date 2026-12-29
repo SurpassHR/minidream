@@ -3,9 +3,7 @@ import { createPortal } from 'react-dom';
 import { useTranslation } from 'react-i18next';
 import {
   cancelTask,
-  deleteCanvas,
   fetchCanvas,
-  fetchCanvases,
   fetchProviders,
   fetchWorkflows,
   openCanvasEvents,
@@ -14,7 +12,6 @@ import {
   saveCanvas,
   submitCanvasGeneration,
   type CanvasGenerateMediaInput,
-  type CanvasSummary,
   type ProviderRecord,
   type TaskItem,
   type WorkflowSpec,
@@ -66,12 +63,18 @@ import {
   extractWorkflowSchema,
   inferRatioFromParams,
   inputSlotPortPosition,
+  isVideoWorkflow,
   resolveEffectiveParams,
 } from './canvasWorkflowSchema';
 import './CanvasView.css';
 
 interface CanvasViewProps {
   workflows: WorkflowSpec[];
+  canvasId: string;
+  canvasTitle: string;
+  isActive?: boolean;
+  onCanvasSynced?: (summary: { id: string; title: string; updatedAt: number; nodeCount: number }) => void;
+  onCanvasDeleted?: (id: string) => void;
 }
 
 const MAX_HISTORY = 60;
@@ -185,23 +188,22 @@ function computeTaskProgress(task: TaskItem): number {
 }
 
 const DEFAULT_CANVAS_ID = 'default';
-const ACTIVE_CANVAS_STORAGE_KEY = 'minidream.activeCanvasId';
 
-function readStoredCanvasId(): string {
-  try {
-    const saved = localStorage.getItem(ACTIVE_CANVAS_STORAGE_KEY);
-    if (saved && /^[a-zA-Z0-9_-]{1,64}$/.test(saved)) return saved;
-  } catch {
-    /* ignore */
-  }
-  return DEFAULT_CANVAS_ID;
-}
-
-export default function CanvasView({ workflows }: CanvasViewProps) {
+export default function CanvasView({
+  workflows,
+  canvasId,
+  canvasTitle,
+  isActive = true,
+  onCanvasSynced,
+  onCanvasDeleted,
+}: CanvasViewProps) {
   const { t } = useTranslation();
   const initialRef = useRef<ReturnType<typeof loadCanvasDemoState> | null>(null);
   if (!initialRef.current) {
-    initialRef.current = loadCanvasDemoState();
+    initialRef.current =
+      canvasId === DEFAULT_CANVAS_ID
+        ? loadCanvasDemoState()
+        : { nodes: [], edges: [], viewport: { x: 60, y: 60, scale: 1 } };
   }
 
   const [nodes, setNodes] = useState<CanvasNode[]>(initialRef.current.nodes);
@@ -236,14 +238,15 @@ export default function CanvasView({ workflows }: CanvasViewProps) {
   const [loadingProviders, setLoadingProviders] = useState<Record<string, boolean>>({});
   const [optimizingByNode, setOptimizingByNode] = useState<Record<string, string[]>>({});
   const [syncState, setSyncState] = useState<'loading' | 'saved' | 'saving' | 'local'>('loading');
-  const [activeCanvasId, setActiveCanvasId] = useState<string>(readStoredCanvasId);
-  const [activeCanvasTitle, setActiveCanvasTitle] = useState<string>('默认画布');
-  const [canvasList, setCanvasList] = useState<CanvasSummary[]>([]);
   const hydratedFromServerRef = useRef(false);
   const lastSavedUpdatedAtRef = useRef(0);
   const skipNextSaveRef = useRef(false);
-  const activeCanvasTitleRef = useRef(activeCanvasTitle);
-  activeCanvasTitleRef.current = activeCanvasTitle;
+  const canvasTitleRef = useRef(canvasTitle);
+  canvasTitleRef.current = canvasTitle;
+  const onCanvasSyncedRef = useRef(onCanvasSynced);
+  onCanvasSyncedRef.current = onCanvasSynced;
+  const onCanvasDeletedRef = useRef(onCanvasDeleted);
+  onCanvasDeletedRef.current = onCanvasDeleted;
   const fetchedProvidersRef = useRef<Set<string>>(new Set(workflows.length > 0 ? ['default'] : []));
 
   const viewportRef = useRef<HTMLDivElement>(null);
@@ -387,7 +390,9 @@ export default function CanvasView({ workflows }: CanvasViewProps) {
     const el = viewportRef.current;
     if (!el) return;
     const update = () => {
-      setViewSize({ width: el.clientWidth, height: el.clientHeight });
+      if (el.clientWidth > 0 && el.clientHeight > 0) {
+        setViewSize({ width: el.clientWidth, height: el.clientHeight });
+      }
     };
     update();
     const ro = new ResizeObserver(update);
@@ -395,32 +400,19 @@ export default function CanvasView({ workflows }: CanvasViewProps) {
     return () => ro.disconnect();
   }, []);
 
-  const refreshCanvasList = useCallback(() => {
-    fetchCanvases()
-      .then(res => setCanvasList(res.canvases))
-      .catch(() => undefined);
-  }, []);
-
-  // Load canvas list on mount
   useEffect(() => {
-    refreshCanvasList();
-  }, [refreshCanvasList]);
+    if (!isActive) return;
+    const el = viewportRef.current;
+    if (!el || el.clientWidth <= 0 || el.clientHeight <= 0) return;
+    setViewSize({ width: el.clientWidth, height: el.clientHeight });
+  }, [isActive]);
 
-  // Persist activeCanvasId choice
-  useEffect(() => {
-    try {
-      localStorage.setItem(ACTIVE_CANVAS_STORAGE_KEY, activeCanvasId);
-    } catch {
-      /* ignore */
-    }
-  }, [activeCanvasId]);
-
-  // Hydrate active canvas from backend persistence
+  // Hydrate canvas from backend persistence
   useEffect(() => {
     let active = true;
     hydratedFromServerRef.current = false;
     setSyncState('loading');
-    fetchCanvas(activeCanvasId)
+    fetchCanvas(canvasId)
       .then(result => {
         if (!active) return;
         if (result?.canvas) {
@@ -428,14 +420,18 @@ export default function CanvasView({ workflows }: CanvasViewProps) {
           const loadedNodes = normalizeCanvasNodes(doc.nodes as CanvasNode[]);
           skipNextSaveRef.current = true;
           lastSavedUpdatedAtRef.current = doc.updatedAt;
-          setActiveCanvasTitle(doc.title || activeCanvasId);
           setNodes(loadedNodes);
           setEdges(doc.edges as CanvasEdge[]);
           setViewport(doc.viewport);
           setHistory({ past: [], future: [] });
           setSyncState('saved');
-        } else if (activeCanvasId === DEFAULT_CANVAS_ID) {
-          setActiveCanvasTitle(t('canvas.switcher.defaultTitle'));
+          onCanvasSyncedRef.current?.({
+            id: doc.id,
+            title: doc.title,
+            updatedAt: doc.updatedAt,
+            nodeCount: loadedNodes.length,
+          });
+        } else if (canvasId === DEFAULT_CANVAS_ID) {
           setSyncState('saved');
         } else {
           skipNextSaveRef.current = true;
@@ -455,48 +451,51 @@ export default function CanvasView({ workflows }: CanvasViewProps) {
     return () => {
       active = false;
     };
-  }, [activeCanvasId, t]);
+  }, [canvasId]);
 
   // Subscribe to real-time SSE canvas updates (from Director Agent / backend tasks)
   useEffect(() => {
-    const unsub = openCanvasEvents(activeCanvasId, event => {
+    const unsub = openCanvasEvents(canvasId, event => {
       if (event.type === 'canvas:updated') {
         const doc = event.canvas;
         if (doc.updatedAt <= lastSavedUpdatedAtRef.current) return;
         lastSavedUpdatedAtRef.current = doc.updatedAt;
         skipNextSaveRef.current = true;
-        setActiveCanvasTitle(doc.title || doc.id);
         setNodes(doc.nodes as CanvasNode[]);
         setEdges(doc.edges as CanvasEdge[]);
         setSyncState('saved');
-        refreshCanvasList();
+        onCanvasSyncedRef.current?.({
+          id: doc.id,
+          title: doc.title,
+          updatedAt: doc.updatedAt,
+          nodeCount: doc.nodes.length,
+        });
+      } else if (event.type === 'canvas:renamed') {
+        lastSavedUpdatedAtRef.current = Math.max(lastSavedUpdatedAtRef.current, event.updatedAt);
       } else if (event.type === 'canvas:deleted') {
-        refreshCanvasList();
-        if (event.id === activeCanvasId && event.id !== DEFAULT_CANVAS_ID) {
-          setActiveCanvasId(DEFAULT_CANVAS_ID);
-        }
+        onCanvasDeletedRef.current?.(event.id);
       }
     });
     return unsub;
-  }, [activeCanvasId, refreshCanvasList]);
+  }, [canvasId]);
 
   // Persist canvas state to localStorage + backend (debounced)
   useEffect(() => {
     if (skipNextSaveRef.current) {
       skipNextSaveRef.current = false;
-      if (activeCanvasId === DEFAULT_CANVAS_ID) {
+      if (canvasId === DEFAULT_CANVAS_ID) {
         saveCanvasDemoState({ nodes, edges, viewport });
       }
       return;
     }
     const timer = window.setTimeout(() => {
-      if (activeCanvasId === DEFAULT_CANVAS_ID) {
+      if (canvasId === DEFAULT_CANVAS_ID) {
         saveCanvasDemoState({ nodes, edges, viewport });
       }
       if (!hydratedFromServerRef.current) return;
       setSyncState('saving');
-      saveCanvas(activeCanvasId, {
-        title: activeCanvasTitleRef.current || activeCanvasId,
+      saveCanvas(canvasId, {
+        title: canvasTitleRef.current || canvasId,
         nodes: normalizeCanvasNodes(nodes),
         edges,
         viewport,
@@ -504,59 +503,17 @@ export default function CanvasView({ workflows }: CanvasViewProps) {
         .then(res => {
           lastSavedUpdatedAtRef.current = res.canvas.updatedAt;
           setSyncState('saved');
-          refreshCanvasList();
+          onCanvasSyncedRef.current?.({
+            id: res.canvas.id,
+            title: res.canvas.title,
+            updatedAt: res.canvas.updatedAt,
+            nodeCount: res.canvas.nodes.length,
+          });
         })
         .catch(() => setSyncState('local'));
     }, 600);
     return () => window.clearTimeout(timer);
-  }, [activeCanvasId, nodes, edges, viewport, refreshCanvasList]);
-
-  const handleCreateCanvas = useCallback(() => {
-    const title = window.prompt(t('canvas.switcher.createPrompt'), t('canvas.switcher.newTitle'))?.trim();
-    if (!title) return;
-    const id = `canvas-${Date.now().toString(36)}`;
-    saveCanvas(id, {
-      title,
-      nodes: [],
-      edges: [],
-      viewport: { x: 60, y: 60, scale: 1 },
-    })
-      .then(() => {
-        setActiveCanvasTitle(title);
-        setActiveCanvasId(id);
-        refreshCanvasList();
-      })
-      .catch(() => undefined);
-  }, [refreshCanvasList, t]);
-
-  const handleRenameCanvas = useCallback(() => {
-    const next = window.prompt(t('canvas.switcher.renamePrompt'), activeCanvasTitleRef.current)?.trim();
-    if (!next || next === activeCanvasTitleRef.current) return;
-    setActiveCanvasTitle(next);
-    saveCanvas(activeCanvasId, {
-      title: next,
-      nodes: normalizeCanvasNodes(nodesRef.current),
-      edges: edgesRef.current,
-      viewport: viewportStateRef.current,
-    })
-      .then(res => {
-        lastSavedUpdatedAtRef.current = res.canvas.updatedAt;
-        refreshCanvasList();
-      })
-      .catch(() => undefined);
-  }, [activeCanvasId, refreshCanvasList, t]);
-
-  const handleDeleteCanvas = useCallback(() => {
-    if (canvasList.length <= 1 && activeCanvasId === DEFAULT_CANVAS_ID) return;
-    if (!window.confirm(t('canvas.switcher.deleteConfirm', { title: activeCanvasTitleRef.current }))) return;
-    deleteCanvas(activeCanvasId)
-      .then(() => {
-        const remaining = canvasList.filter(c => c.id !== activeCanvasId);
-        setActiveCanvasId(remaining[0]?.id ?? DEFAULT_CANVAS_ID);
-        refreshCanvasList();
-      })
-      .catch(() => undefined);
-  }, [activeCanvasId, canvasList, refreshCanvasList, t]);
+  }, [canvasId, nodes, edges, viewport]);
 
   // Cleanup timers and SSE subscriptions on unmount
   useEffect(() => {
@@ -637,16 +594,16 @@ export default function CanvasView({ workflows }: CanvasViewProps) {
     const defaultSpec = providerList[0];
     const defaultWorkflowId = defaultSpec?.id ?? 'demo-flux';
     const schema = extractWorkflowSchema(defaultSpec);
-    const mode: 'image' | 'video' = schema.primaryOutput?.kind === 'video' ? 'video' : 'image';
+    const mode: 'image' | 'video' = isVideoWorkflow(defaultSpec) ? 'video' : 'image';
     const defaultParams = defaultParamValues(schema.params);
     const primaryTextId = schema.textInputs[0]?.id ?? 'prompt';
     const node: GeneratorCanvasNode = {
       id,
       kind: 'generator',
       title: defaultSpec?.name ?? t('canvas.gen.defaultTitle'),
-      x: Math.round(center.x - 160),
+      x: Math.round(center.x - 190),
       y: Math.round(center.y - 190),
-      width: 320,
+      width: 380,
       height: 380,
       zIndex: nextZIndex(nodesRef.current),
       providerId: defaultProviderId,
@@ -685,16 +642,16 @@ export default function CanvasView({ workflows }: CanvasViewProps) {
     const id = createId('gen');
     const spec = (workflowsByProviderRef.current[providerId] ?? []).find(wf => wf.id === workflowId);
     const schema = extractWorkflowSchema(spec);
-    const mode: 'image' | 'video' = schema.primaryOutput?.kind === 'video' ? 'video' : 'image';
+    const mode: 'image' | 'video' = isVideoWorkflow(spec) ? 'video' : 'image';
     const defaultParams = defaultParamValues(schema.params);
     const primaryTextId = schema.textInputs[0]?.id ?? 'prompt';
     const node: GeneratorCanvasNode = {
       id,
       kind: 'generator',
       title: spec?.name ?? workflowId,
-      x: Math.round(center.x - 160),
+      x: Math.round(center.x - 190),
       y: Math.round(center.y - 120),
-      width: 320,
+      width: 380,
       height: 360,
       zIndex: nextZIndex(nodesRef.current),
       providerId,
@@ -770,14 +727,26 @@ export default function CanvasView({ workflows }: CanvasViewProps) {
 
   const addAssetNode = useCallback((payload: AssetDragPayload, at?: CanvasPoint) => {
     const center = at ?? getViewportCenterWorld();
+    let x = Math.round(center.x - 140);
+    let y = Math.round(center.y - 105);
+    if (!at) {
+      for (let step = 0; step < 6; step++) {
+        const collides = nodesRef.current.some(
+          n => Math.abs(n.x - x) < 40 && Math.abs(n.y - y) < 40,
+        );
+        if (!collides) break;
+        x += 36;
+        y += 36;
+      }
+    }
     pushHistory();
     const id = createId(payload.kind);
     const node: CanvasNode = {
       id,
       kind: payload.kind,
       title: payload.filename,
-      x: Math.round(center.x - 140),
-      y: Math.round(center.y - 105),
+      x,
+      y,
       width: 280,
       height: 210,
       zIndex: nextZIndex(nodesRef.current),
@@ -933,6 +902,10 @@ export default function CanvasView({ workflows }: CanvasViewProps) {
 
   // Keyboard shortcuts
   useEffect(() => {
+    if (!isActive) {
+      setSpaceHeld(false);
+      return;
+    }
     const onKeyDown = (e: KeyboardEvent) => {
       if (isEditableTarget(e.target)) return;
       const mod = e.metaKey || e.ctrlKey;
@@ -1033,10 +1006,11 @@ export default function CanvasView({ workflows }: CanvasViewProps) {
       window.removeEventListener('keydown', onKeyDown);
       window.removeEventListener('keyup', onKeyUp);
     };
-  }, [addGeneratorNode, addTextNode, contextMenu, deleteSelected, duplicateSelected, getViewportCenterWorld, handleFitView, handleResetZoom, quickAdd, redo, undo]);
+  }, [isActive, addGeneratorNode, addTextNode, contextMenu, deleteSelected, duplicateSelected, getViewportCenterWorld, handleFitView, handleResetZoom, quickAdd, redo, undo]);
 
   // Clipboard image paste
   useEffect(() => {
+    if (!isActive) return;
     const onPaste = (e: ClipboardEvent) => {
       if (isEditableTarget(e.target)) return;
       const files = Array.from(e.clipboardData?.files ?? []);
@@ -1047,13 +1021,13 @@ export default function CanvasView({ workflows }: CanvasViewProps) {
     };
     window.addEventListener('paste', onPaste);
     return () => window.removeEventListener('paste', onPaste);
-  }, [importLocalFiles]);
+  }, [isActive, importLocalFiles]);
 
   const handleViewportPointerDownCapture = (e: React.PointerEvent<HTMLDivElement>) => {
     const el = viewportRef.current;
     if (!el) return;
     const target = e.target as HTMLElement;
-    if (target.closest('.canvas-toolbar, .canvas-selection-bar, .canvas-minimap-wrap, .canvas-assets-drawer, .canvas-context-menu, .canvas-quick-add, .canvas-switcher')) {
+    if (target.closest('.canvas-toolbar, .canvas-selection-bar, .canvas-minimap-wrap, .canvas-assets-drawer, .canvas-context-menu, .canvas-quick-add')) {
       return;
     }
     setContextMenu(null);
@@ -1076,7 +1050,7 @@ export default function CanvasView({ workflows }: CanvasViewProps) {
     const el = viewportRef.current;
     if (!el) return;
     const target = e.target as HTMLElement;
-    if (target.closest('.canvas-node, .canvas-toolbar, .canvas-selection-bar, .canvas-minimap-wrap, .canvas-assets-drawer, .canvas-context-menu, .canvas-quick-add, .canvas-switcher')) {
+    if (target.closest('.canvas-node, .canvas-toolbar, .canvas-selection-bar, .canvas-minimap-wrap, .canvas-assets-drawer, .canvas-context-menu, .canvas-quick-add')) {
       return;
     }
 
@@ -1188,7 +1162,7 @@ export default function CanvasView({ workflows }: CanvasViewProps) {
       initial: { x: node.x, y: node.y, width: node.width, height: node.height },
       lockRatio: isMedia,
       aspectRatio,
-      minW: node.kind === 'generator' ? 300 : node.kind === 'text' ? 200 : 140,
+      minW: node.kind === 'generator' ? 340 : node.kind === 'text' ? 200 : 140,
       minH: node.kind === 'generator' ? 260 : node.kind === 'text' ? 120 : 100,
       beforeSnapshot: cloneSnapshot(nodesRef.current, edgesRef.current),
       resized: false,
@@ -1291,7 +1265,7 @@ export default function CanvasView({ workflows }: CanvasViewProps) {
     const schema = extractWorkflowSchema(spec);
     const nextWorkflowId = spec?.id ?? fallbackWorkflowId;
     const nextParams = defaultParamValues(schema.params);
-    const nextMode: 'image' | 'video' = schema.primaryOutput?.kind === 'video' ? 'video' : 'image';
+    const nextMode: 'image' | 'video' = isVideoWorkflow(spec) ? 'video' : 'image';
     const nextPrimaryTextId = schema.textInputs[0]?.id ?? 'prompt';
 
     setNodes(prev =>
@@ -2417,50 +2391,6 @@ export default function CanvasView({ workflows }: CanvasViewProps) {
             <span>{t('canvas.dropHint')}</span>
           </div>
         )}
-
-        <div
-          className="canvas-switcher"
-          onPointerDown={e => e.stopPropagation()}
-          onDoubleClick={e => e.stopPropagation()}
-          onWheel={e => e.stopPropagation()}
-        >
-          <select
-            className="canvas-switcher-select"
-            value={activeCanvasId}
-            aria-label={t('canvas.switcher.selectAria')}
-            onChange={e => setActiveCanvasId(e.target.value)}
-          >
-            {!canvasList.some(c => c.id === activeCanvasId) && (
-              <option value={activeCanvasId}>{activeCanvasTitle || activeCanvasId}</option>
-            )}
-            {canvasList.map(c => (
-              <option key={c.id} value={c.id}>{c.title}</option>
-            ))}
-          </select>
-          <button
-            type="button"
-            className="canvas-switcher-btn"
-            title={t('canvas.switcher.newCanvas')}
-            aria-label={t('canvas.switcher.newCanvas')}
-            onClick={handleCreateCanvas}
-          >+</button>
-          <button
-            type="button"
-            className="canvas-switcher-btn"
-            title={t('canvas.switcher.rename')}
-            aria-label={t('canvas.switcher.rename')}
-            onClick={handleRenameCanvas}
-          >✎</button>
-          {(canvasList.length > 1 || activeCanvasId !== DEFAULT_CANVAS_ID) && (
-            <button
-              type="button"
-              className="canvas-switcher-btn is-danger"
-              title={t('canvas.switcher.delete')}
-              aria-label={t('canvas.switcher.delete')}
-              onClick={handleDeleteCanvas}
-            >×</button>
-          )}
-        </div>
 
         <div className="canvas-demo-banner">
           <span className={`canvas-demo-dot is-${syncState}`} />

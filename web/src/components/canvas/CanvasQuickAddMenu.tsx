@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import type { ProviderRecord, WorkflowSpec } from '../../api';
+import { isVideoWorkflow } from './canvasWorkflowSchema';
 
 interface QuickAddItem {
   id: string;
@@ -56,11 +57,10 @@ export default function CanvasQuickAddMenu({
     for (const [providerId, specs] of Object.entries(workflowsByProvider)) {
       const providerLabel = providerNameMap.get(providerId) ?? providerId;
       for (const spec of specs) {
-        const hasVideoOut = spec.outputs.some(o => !o.hidden && o.kind === 'video');
         list.push({
           id: `wf:${providerId}:${spec.id}`,
           group: 'workflow',
-          badge: hasVideoOut ? t('canvas.gen.videoPrefix') : t('canvas.gen.imagePrefix'),
+          badge: isVideoWorkflow(spec) ? t('canvas.gen.videoPrefix') : t('canvas.gen.imagePrefix'),
           title: spec.name,
           subtitle: providerLabel,
           searchText: `${spec.name} ${spec.id} ${spec.description ?? ''} ${providerLabel}`.toLowerCase(),

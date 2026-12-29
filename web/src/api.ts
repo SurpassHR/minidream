@@ -1418,6 +1418,17 @@ export async function saveCanvas(
   });
 }
 
+export async function renameCanvas(
+  id: string,
+  title: string,
+): Promise<{ ok: boolean; canvas: CanvasDocument }> {
+  return http(`/api/canvases/${encodeURIComponent(id)}`, {
+    method: 'PATCH',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ title }),
+  });
+}
+
 export async function deleteCanvas(id: string): Promise<{ ok: boolean }> {
   return http(`/api/canvases/${encodeURIComponent(id)}`, {
     method: 'DELETE',
@@ -1426,7 +1437,28 @@ export async function deleteCanvas(id: string): Promise<{ ok: boolean }> {
 
 export type CanvasStreamEvent =
   | { type: 'canvas:updated'; canvas: CanvasDocument }
+  | { type: 'canvas:renamed'; id: string; title: string; updatedAt: number }
   | { type: 'canvas:deleted'; id: string };
+
+/** 订阅全局画布列表变更事件（新建/更新/重命名/删除） */
+export function openAllCanvasEvents(
+  onEvent: (event: CanvasStreamEvent) => void,
+  onError?: () => void,
+): () => void {
+  const es = new EventSource('/api/canvases/events');
+  es.addEventListener('canvas', event => {
+    try {
+      const data = JSON.parse((event as MessageEvent).data) as CanvasStreamEvent;
+      onEvent(data);
+    } catch {
+      /* ignore malformed payload */
+    }
+  });
+  es.onerror = () => {
+    onError?.();
+  };
+  return () => es.close();
+}
 
 /** 订阅指定画布的实时 SSE 事件流（Agent 修改或后台任务完成后实时同步） */
 export function openCanvasEvents(

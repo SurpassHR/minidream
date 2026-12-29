@@ -62,6 +62,27 @@ describe('CanvasStore', () => {
     expect(store.get('board-2')).toBeNull();
   });
 
+  it('renames existing canvas while preserving contents and returns null when missing', () => {
+    expect(store.rename('missing', '新名字')).toBeNull();
+
+    const initial = store.save('board-r', {
+      title: '原名称',
+      nodes: [{ id: 'n1', kind: 'text', content: 'hi' }],
+      edges: [{ id: 'e1', sourceId: 'n1', targetId: 'n2' }],
+      viewport: { x: 12, y: 34, scale: 1.25 },
+    });
+
+    const renamed = store.rename('board-r', '  新画布名称  ');
+    expect(renamed).not.toBeNull();
+    expect(renamed!.title).toBe('新画布名称');
+    expect(renamed!.nodes).toEqual(initial.nodes);
+    expect(renamed!.edges).toEqual(initial.edges);
+    expect(renamed!.viewport).toEqual(initial.viewport);
+    expect(renamed!.createdAt).toBe(initial.createdAt);
+    expect(renamed!.updatedAt).toBeGreaterThan(initial.updatedAt);
+    expect(store.get('board-r')?.title).toBe('新画布名称');
+  });
+
   it('rejects invalid canvas ids to prevent path traversal', () => {
     expect(() => store.get('../secret')).toThrow('Invalid canvas id');
     expect(() =>

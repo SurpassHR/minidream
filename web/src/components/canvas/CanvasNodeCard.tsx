@@ -9,7 +9,7 @@ import type {
   ResizeCorner,
   TextNoteTone,
 } from './canvasTypes';
-import { extractWorkflowSchema } from './canvasWorkflowSchema';
+import { extractWorkflowSchema, isVideoWorkflow } from './canvasWorkflowSchema';
 
 const FALLBACK_MODELS = [
   { id: 'demo-flux', name: 'Flux Demo (Mock)' },
@@ -429,8 +429,7 @@ function GeneratorNodeBody({
 
   const workflowOptions = providerWorkflows.length > 0
     ? providerWorkflows.map(wf => {
-        const hasVideoOut = wf.outputs.some(o => !o.hidden && o.kind === 'video');
-        const prefix = hasVideoOut ? t('canvas.gen.videoPrefix') : t('canvas.gen.imagePrefix');
+        const prefix = isVideoWorkflow(wf) ? t('canvas.gen.videoPrefix') : t('canvas.gen.imagePrefix');
         return { id: wf.id, name: `${prefix} ${wf.name}` };
       })
     : FALLBACK_MODELS;

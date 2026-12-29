@@ -302,19 +302,25 @@ export const activityRegistry = new ActivityRegistry(taskQueue);
 
 type CanvasStreamEvent =
   | { type: 'canvas:updated'; canvas: CanvasDocument }
+  | { type: 'canvas:renamed'; id: string; title: string; updatedAt: number }
   | { type: 'canvas:deleted'; id: string };
 
 const canvasSubscribers = new Map<string, Set<(event: CanvasStreamEvent) => void>>();
 
 function broadcastCanvas(canvasId: string, event: CanvasStreamEvent): void {
-  const subs = canvasSubscribers.get(canvasId);
-  if (!subs) return;
-  for (const send of subs) {
-    try {
-      send(event);
-    } catch {
-      /* ignore closed stream */
+  const sendAll = (subs?: Set<(event: CanvasStreamEvent) => void>) => {
+    if (!subs) return;
+    for (const send of subs) {
+      try {
+        send(event);
+      } catch {
+        /* ignore closed stream */
+      }
     }
+  };
+  sendAll(canvasSubscribers.get(canvasId));
+  if (canvasId !== '*') {
+    sendAll(canvasSubscribers.get('*'));
   }
 }
 
@@ -1657,6 +1663,31 @@ app.get('/api/canvases', (_req, res) => {
   res.json({ canvases: canvasStore.list() });
 });
 
+app.get('/api/canvases/events', (req, res) => {
+  res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
+  res.setHeader('Cache-Control', 'no-cache, no-transform');
+  res.setHeader('Connection', 'keep-alive');
+  res.flushHeaders?.();
+
+  const send = (event: CanvasStreamEvent) => {
+    res.write(`event: canvas\ndata: ${JSON.stringify(event)}\n\n`);
+  };
+
+  let set = canvasSubscribers.get('*');
+  if (!set) {
+    set = new Set();
+    canvasSubscribers.set('*', set);
+  }
+  set.add(send);
+
+  req.on('close', () => {
+    const current = canvasSubscribers.get('*');
+    if (!current) return;
+    current.delete(send);
+    if (current.size === 0) canvasSubscribers.delete('*');
+  });
+});
+
 app.get('/api/canvases/:id', (req, res) => {
   try {
     const canvas = canvasStore.get(req.params.id);
@@ -1727,6 +1758,32 @@ app.put('/api/canvases/:id', (req, res) => {
       viewport: { x: viewport.x, y: viewport.y, scale: viewport.scale },
     });
     broadcastCanvas(canvas.id, { type: 'canvas:updated', canvas });
+    res.json({ ok: true, canvas });
+  } catch (error) {
+    res.status(400).json({ error: (error as Error).message });
+  }
+});
+
+app.patch('/api/canvases/:id', (req, res) => {
+  const title = typeof (req.body as { title?: unknown } | undefined)?.title === 'string'
+    ? (req.body as { title: string }).title.trim()
+    : '';
+  if (!title) {
+    res.status(400).json({ error: 'title is required' });
+    return;
+  }
+  try {
+    const canvas = canvasStore.rename(req.params.id, title);
+    if (!canvas) {
+      res.status(404).json({ error: 'Canvas not found' });
+      return;
+    }
+    broadcastCanvas(canvas.id, {
+      type: 'canvas:renamed',
+      id: canvas.id,
+      title: canvas.title,
+      updatedAt: canvas.updatedAt,
+    });
     res.json({ ok: true, canvas });
   } catch (error) {
     res.status(400).json({ error: (error as Error).message });

@@ -89,6 +89,9 @@ export default function AppSidebar({
   tasks,
   onCancelTask,
   showHistory,
+  createLabel,
+  historyTitle,
+  historyEmptyText,
   conversations,
   activeConv,
   onNewChat,
@@ -108,6 +111,9 @@ export default function AppSidebar({
   tasks: TaskItem[];
   onCancelTask?: (taskId: string) => void;
   showHistory: boolean;
+  createLabel?: string;
+  historyTitle?: string;
+  historyEmptyText?: string;
   conversations: Conversation[];
   activeConv: string | null;
   onNewChat: () => void;
@@ -121,6 +127,11 @@ export default function AppSidebar({
   const toggleLang = () => void i18n.changeLanguage(lang === 'zh' ? 'en' : 'zh');
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
   const [anchorIndex, setAnchorIndex] = useState<number | null>(null);
+
+  useEffect(() => {
+    setSelectedIds(new Set());
+    setAnchorIndex(null);
+  }, [activeNav]);
 
   useEffect(() => {
     const known = new Set(conversations.map(conversation => conversation.id));
@@ -203,7 +214,7 @@ export default function AppSidebar({
         <svg width="15" height="15" viewBox="0 0 18 18" fill="none" aria-hidden="true">
           <path d="M9 3.5v11M3.5 9h11" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" />
         </svg>
-        <span>{t('sidebar.create')}</span>
+        <span>{createLabel ?? t('sidebar.create')}</span>
       </Button>
 
       <nav className="sidebar-nav" aria-label={t('nav.aria')}>
@@ -228,9 +239,9 @@ export default function AppSidebar({
       </nav>
 
       {showHistory ? (
-        <section className="sidebar-history" aria-label={t('sidebar.history')}>
+        <section className="sidebar-history" aria-label={historyTitle ?? t('sidebar.history')}>
           <div className="sidebar-history-head">
-            <span>{t('sidebar.history')}</span>
+            <span>{historyTitle ?? t('sidebar.history')}</span>
             <span className="sidebar-history-count">{conversations.length}</span>
           </div>
           {selectedConversationIds.length > 0 && (
@@ -254,7 +265,7 @@ export default function AppSidebar({
           )}
           <ul className="conv-list">
             {conversations.length === 0 && (
-              <li className="conv-empty">{t('sidebar.empty')}</li>
+              <li className="conv-empty">{historyEmptyText ?? t('sidebar.empty')}</li>
             )}
             {conversations.map((conv, index) => (
               <li key={conv.id}>

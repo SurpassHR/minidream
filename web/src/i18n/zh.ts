@@ -589,6 +589,17 @@ ariaLabel: '图片大图预览',
       delete: '删除画布',
       deleteConfirm: '确定删除画布「{{title}}」吗？',
     },
+    sidebar: {
+      title: '全部画布',
+      empty: '暂无画布，点击上方新建一个',
+      confirmDeleteSelected: '删除所选的 {{count}} 个画布？此操作不可恢复。',
+    },
+    tabs: {
+      aria: '画布标签页',
+      close: '关闭标签',
+      renameHint: '双击重命名画布',
+      untitled: '未命名画布',
+    },
     dropHint: '释放以添加到画布',
     resizeAria: '调整卡片尺寸',
     kind: {

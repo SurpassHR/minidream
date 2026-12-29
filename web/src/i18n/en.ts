@@ -596,6 +596,17 @@ ariaLabel: 'Image preview',
       delete: 'Delete canvas',
       deleteConfirm: 'Delete canvas "{{title}}"?',
     },
+    sidebar: {
+      title: 'All canvases',
+      empty: 'No canvases yet — create one above',
+      confirmDeleteSelected: 'Delete {{count}} selected canvases? This cannot be undone.',
+    },
+    tabs: {
+      aria: 'Canvas tabs',
+      close: 'Close tab',
+      renameHint: 'Double-click to rename canvas',
+      untitled: 'Untitled Canvas',
+    },
     dropHint: 'Drop to add onto canvas',
     resizeAria: 'Resize card',
     kind: {
