@@ -1,3 +1,4 @@
+import Button from './Button';
 import { useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import i18n from '../i18n';
@@ -80,7 +81,9 @@ export default function SessionTaskIndicator({
 
   return (
     <div className="session-task-rail" ref={rootRef}>
-      <button
+      <Button
+        variant="ghost"
+        size="icon"
         className={`session-task-rail-trigger${active.length > 0 ? ' active' : ''}`}
         onClick={() => setOpen(value => !value)}
         aria-expanded={open}
@@ -110,7 +113,7 @@ export default function SessionTaskIndicator({
             </svg>
           )}
         </span>
-      </button>
+      </Button>
 
       {open && (
         <div
@@ -125,14 +128,16 @@ export default function SessionTaskIndicator({
                 : t('sessionTasks.finishedOnly', { count: finished.length })}
             </span>
             {finished.length > 0 && (
-              <button
+              <Button
+                variant="raised"
+                size="xs"
                 className="session-task-toggle"
                 onClick={() => setExpanded(value => !value)}
               >
                 {expanded
                   ? t('sessionTasks.hideFinished')
                   : t('sessionTasks.showFinished', { count: finished.length })}
-              </button>
+              </Button>
             )}
           </div>
           {shown.length === 0 ? (
@@ -151,12 +156,12 @@ export default function SessionTaskIndicator({
                       <span className="session-task-workflow">{task.workflowId}</span>
                       <span className="session-task-status">{taskStatusLabel(task)}</span>
                       {isActive && onCancelTask && (
-                        <button
+                        <Button
                           className="session-task-cancel"
                           onClick={() => onCancelTask(task.id)}
                         >
                           {t('chat.cancelTask')}
-                        </button>
+                        </Button>
                       )}
                     </div>
                     <div className="session-task-progress-track">

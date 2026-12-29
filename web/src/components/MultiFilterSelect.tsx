@@ -1,3 +1,4 @@
+import Button from './Button';
 import { useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import FloatingMenu from './FloatingMenu';
@@ -128,8 +129,11 @@ export default function MultiFilterSelect({
 
   return (
     <div className={`filter-select multi-filter-select${className ? ` ${className}` : ''}`} ref={rootRef}>
-      <button
+      <Button
         type="button"
+        variant="raised"
+        size="md"
+        selected={open}
         className="filter-select-trigger"
         onClick={() => !disabled && setOpen(prev => !prev)}
         disabled={disabled}
@@ -143,7 +147,7 @@ export default function MultiFilterSelect({
         <svg width="12" height="12" viewBox="0 0 12 12" fill="none" aria-hidden="true">
           <path d="M2.5 4.5 6 8l3.5-3.5" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" />
         </svg>
-      </button>
+      </Button>
       {open && (
         <FloatingMenu triggerRef={rootRef} open={open} onClose={() => setOpen(false)} className="filter-select-menu" role="listbox" ariaMultiselectable>
           <input
@@ -160,7 +164,7 @@ export default function MultiFilterSelect({
               <div className="filter-select-empty">{t('common.noMatch')}</div>
             ) : (
               filtered.map(o => (
-                <button
+                <Button
                   key={o}
                   type="button"
                   className={`filter-select-option${selectedNames.has(o) ? ' active' : ''}`}
@@ -175,7 +179,7 @@ export default function MultiFilterSelect({
                       <path d="m3 7.5 2.8 2.8L11 4.5" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" />
                     </svg>
                   )}
-                </button>
+                </Button>
               ))
             )}
           </div>
@@ -197,14 +201,16 @@ export default function MultiFilterSelect({
                   ariaLabel={t('common.strengthAria', { name: item.name })}
                 />
               </label>
-              <button
+              <Button
                 type="button"
+                variant="danger"
+                size="xs"
                 className="multi-filter-chip-x"
                 onClick={() => remove(item.name)}
                 aria-label={t('common.removeAria', { name: item.name })}
               >
                 ×
-              </button>
+              </Button>
             </span>
           ))}
         </div>

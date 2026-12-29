@@ -1,3 +1,4 @@
+import Button from './Button';
 import { useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import i18n from '../i18n';
@@ -47,7 +48,7 @@ export default function DraftsView() {
           <h1>{t('drafts.title')}</h1>
           <p>{t('drafts.desc')}</p>
         </div>
-        <button className="drafts-refresh" onClick={refresh} title={t('drafts.refresh')} aria-label={t('drafts.refresh')}>↻</button>
+        <Button variant="raised" size="icon" className="drafts-refresh" onClick={refresh} title={t('drafts.refresh')} aria-label={t('drafts.refresh')}>↻</Button>
       </header>
 
       {loading ? (
@@ -75,7 +76,7 @@ export default function DraftsView() {
                     onClick={() => setLightbox({ url: `/api/drafts/${draft.id}/file`, alt: draft.filename })}
                   />
                 )}
-                <button className="draft-delete" onClick={() => void remove(draft.id)} title={t('drafts.delete')} aria-label={t('drafts.delete')}>×</button>
+                <Button className="draft-delete" onClick={() => void remove(draft.id)} title={t('drafts.delete')} aria-label={t('drafts.delete')}>×</Button>
               </div>
               <div className="draft-meta">
                 <span className="draft-kind">{kind === 'video' ? t('common.kindVideo') : t('common.kindImage')}</span>

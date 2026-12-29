@@ -1,3 +1,4 @@
+import Button from './Button';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import {
@@ -585,14 +586,14 @@ export default function WorkflowMappingModal({ manifest, saving, error, onSave, 
             <input className="settings-input" value={draft.description ?? ''} onChange={event => update({ description: event.target.value })} placeholder={t('mapping.descPlaceholder')} />
           </div>
           <div className="workflow-mapping-head-actions">
-            <button className="settings-close" onClick={onClose} aria-label={t('common.close')}>×</button>
+            <Button className="settings-close" onClick={onClose} aria-label={t('common.close')}>×</Button>
           </div>
         </header>
         <div className="workflow-mapping-tabs" role="tablist" aria-label={t('mapping.tabsAria')}>
-          <button className={view === 'node' ? 'active' : ''} role="tab" aria-selected={view === 'node'} onClick={() => setView('node')}>{t('mapping.tabNode')}</button>
-          <button className={view === 'form' ? 'active' : ''} role="tab" aria-selected={view === 'form'} onClick={() => setView('form')}>{t('mapping.tabForm')}</button>
-          <button className={view === 'skill' ? 'active' : ''} role="tab" aria-selected={view === 'skill'} onClick={() => selectView('skill')}>Skill</button>
-          <button className={view === 'response' ? 'active' : ''} role="tab" aria-selected={view === 'response'} onClick={() => selectView('response')}>{t('mapping.tabResponse')}</button>
+          <Button className={view === 'node' ? 'active' : ''} role="tab" aria-selected={view === 'node'} onClick={() => setView('node')}>{t('mapping.tabNode')}</Button>
+          <Button className={view === 'form' ? 'active' : ''} role="tab" aria-selected={view === 'form'} onClick={() => setView('form')}>{t('mapping.tabForm')}</Button>
+          <Button className={view === 'skill' ? 'active' : ''} role="tab" aria-selected={view === 'skill'} onClick={() => selectView('skill')}>Skill</Button>
+          <Button className={view === 'response' ? 'active' : ''} role="tab" aria-selected={view === 'response'} onClick={() => selectView('response')}>{t('mapping.tabResponse')}</Button>
         </div>
         <div className="workflow-mapping-body">
           {view === 'node' ? (
@@ -605,8 +606,8 @@ export default function WorkflowMappingModal({ manifest, saving, error, onSave, 
                   <p>{t('mapping.skill.desc')}</p>
                 </div>
                 <div className="workflow-skill-actions">
-                  {skillError && <button className="settings-btn" onClick={() => void loadSkill(draft.id)}>{t('common.retry')}</button>}
-                  <button className="settings-btn" disabled={skillLoading || skillGenerating} onClick={() => void generateSkill(draft.id)}>{skillGenerating ? t('mapping.skill.generating') : t('mapping.skill.generate')}</button>
+                  {skillError && <Button variant="raised" size="md" className="settings-btn" onClick={() => void loadSkill(draft.id)}>{t('common.retry')}</Button>}
+                  <Button variant="raised" size="md" className="settings-btn" disabled={skillLoading || skillGenerating} onClick={() => void generateSkill(draft.id)}>{skillGenerating ? t('mapping.skill.generating') : t('mapping.skill.generate')}</Button>
                 </div>
               </div>
               {skillLoading && <p className="workflow-skill-hint">{t('common.loading')}</p>}
@@ -626,7 +627,7 @@ export default function WorkflowMappingModal({ manifest, saving, error, onSave, 
                         <strong>{t('mapping.skill.chatTitle')}</strong>
                         <span>{t('mapping.skill.chatDesc')}</span>
                       </div>
-                      {skillChatMessages.length > 0 && <button className="settings-btn" onClick={() => setSkillChatMessages([])}>{t('mapping.skill.clearChat')}</button>}
+                      {skillChatMessages.length > 0 && <Button variant="raised" size="md" className="settings-btn" onClick={() => setSkillChatMessages([])}>{t('mapping.skill.clearChat')}</Button>}
                     </div>
                     {skillChatMessages.length > 0 && (
                       <div className="workflow-skill-chat-messages">
@@ -647,7 +648,7 @@ export default function WorkflowMappingModal({ manifest, saving, error, onSave, 
                         rows={2}
                         disabled={skillChatSending}
                       />
-                      <button className="settings-btn primary" type="submit" disabled={skillChatSending || !skillChatInput.trim()}>{skillChatSending ? t('mapping.skill.adjusting') : t('common.send')}</button>
+                      <Button variant="primary" size="md" className="settings-btn" type="submit" disabled={skillChatSending || !skillChatInput.trim()}>{skillChatSending ? t('mapping.skill.adjusting') : t('common.send')}</Button>
                     </form>
                   </div>
                 </>
@@ -661,7 +662,7 @@ export default function WorkflowMappingModal({ manifest, saving, error, onSave, 
                   <p>{t('mapping.response.desc')}</p>
                 </div>
                 <div className="workflow-skill-actions">
-                  <button className="settings-btn" disabled={responseLoading} onClick={() => void regenerateResponse(draft.id)}>{t('mapping.response.restore')}</button>
+                  <Button variant="raised" size="md" className="settings-btn" disabled={responseLoading} onClick={() => void regenerateResponse(draft.id)}>{t('mapping.response.restore')}</Button>
                 </div>
               </div>
               {responseLoading && <p className="workflow-skill-hint">{t('common.loading')}</p>}
@@ -686,9 +687,9 @@ export default function WorkflowMappingModal({ manifest, saving, error, onSave, 
                   <div className="workflow-response-toolbar">
                     <strong>{t('mapping.response.blocks')}</strong>
                     <div>
-                      <button className="settings-btn" onClick={() => addResponseBlock('field')}>{t('mapping.response.addField')}</button>
-                      <button className="settings-btn" onClick={() => addResponseBlock('template')}>{t('mapping.response.addTemplate')}</button>
-                      <button className="settings-btn" onClick={() => addResponseBlock('assistant-reply')}>{t('mapping.response.addAssistant')}</button>
+                      <Button variant="raised" size="md" className="settings-btn" onClick={() => addResponseBlock('field')}>{t('mapping.response.addField')}</Button>
+                      <Button variant="raised" size="md" className="settings-btn" onClick={() => addResponseBlock('template')}>{t('mapping.response.addTemplate')}</Button>
+                      <Button variant="raised" size="md" className="settings-btn" onClick={() => addResponseBlock('assistant-reply')}>{t('mapping.response.addAssistant')}</Button>
                     </div>
                   </div>
                   {responseProtocol.blocks.map((block, index) => {
@@ -698,9 +699,9 @@ export default function WorkflowMappingModal({ manifest, saving, error, onSave, 
                         <div className="workflow-response-block-head">
                           <input className="workflow-response-block-id" value={block.label ?? ''} onChange={event => updateResponseBlock(index, { label: event.target.value })} placeholder={t('mapping.response.labelPlaceholder')} />
                           <span>#{index + 1}</span>
-                          <button className="settings-btn" disabled={index === 0} onClick={() => moveResponseBlock(index, -1)}>{t('mapping.response.moveUp')}</button>
-                          <button className="settings-btn" disabled={index === responseProtocol.blocks.length - 1} onClick={() => moveResponseBlock(index, 1)}>{t('mapping.response.moveDown')}</button>
-                          <button className="settings-btn" onClick={() => removeResponseBlock(index)}>{t('common.delete')}</button>
+                          <Button variant="raised" size="md" className="settings-btn" disabled={index === 0} onClick={() => moveResponseBlock(index, -1)}>{t('mapping.response.moveUp')}</Button>
+                          <Button variant="raised" size="md" className="settings-btn" disabled={index === responseProtocol.blocks.length - 1} onClick={() => moveResponseBlock(index, 1)}>{t('mapping.response.moveDown')}</Button>
+                          <Button variant="raised" size="md" className="settings-btn" onClick={() => removeResponseBlock(index)}>{t('common.delete')}</Button>
                         </div>
                         {block.type === 'template' ? (
                           <textarea className="workflow-response-template" value={block.template ?? ''} onChange={event => updateResponseBlock(index, { template: event.target.value })} placeholder={t('mapping.response.templatePlaceholder')} rows={3} />
@@ -756,8 +757,8 @@ export default function WorkflowMappingModal({ manifest, saving, error, onSave, 
             <div className="workflow-mapping-suggest-head">
               <strong>{t('mapping.suggest.title')}</strong>
               <div className="workflow-skill-actions">
-                <button className="settings-btn" disabled={analysisLoading} onClick={() => void runAnalysis()}>{analysisLoading ? t('mapping.suggest.loading') : t('mapping.suggest.refresh')}</button>
-                {analysis && <button className="settings-btn primary" onClick={applySuggestions}>{t('mapping.suggest.apply')}</button>
+                <Button variant="raised" size="md" className="settings-btn" disabled={analysisLoading} onClick={() => void runAnalysis()}>{analysisLoading ? t('mapping.suggest.loading') : t('mapping.suggest.refresh')}</Button>
+                {analysis && <Button variant="primary" size="md" className="settings-btn" onClick={applySuggestions}>{t('mapping.suggest.apply')}</Button>
                 }
               </div>
             </div>
@@ -834,19 +835,19 @@ export default function WorkflowMappingModal({ manifest, saving, error, onSave, 
             </span>
             {toast !== 'saving' && toast !== 'saved' && (
               <>
-                <button className="settings-btn primary" disabled={saving || skillSaving || responseSaving} onClick={() => void save()}>
+                <Button variant="primary" size="md" className="settings-btn" disabled={saving || skillSaving || responseSaving} onClick={() => void save()}>
                   {t('common.save')}
-                </button>
-                <button className="settings-btn" onClick={discardChanges}>
+                </Button>
+                <Button variant="raised" size="md" className="settings-btn" onClick={discardChanges}>
                   {t('common.cancel')}
-                </button>
+                </Button>
               </>
             )}
           </div>
         )}
         <footer className="workflow-mapping-foot">
-          <button className="settings-btn" onClick={() => { setRedetectNotice(true); onRedetect(); }}>{t('mapping.redetect')}</button>
-          <button className="settings-btn" disabled={analysisLoading} onClick={() => void runAnalysis()}>{analysisLoading ? t('mapping.suggest.loading') : t('mapping.suggest.generate')}</button>
+          <Button variant="raised" size="md" className="settings-btn" onClick={() => { setRedetectNotice(true); onRedetect(); }}>{t('mapping.redetect')}</Button>
+          <Button variant="raised" size="md" className="settings-btn" disabled={analysisLoading} onClick={() => void runAnalysis()}>{analysisLoading ? t('mapping.suggest.loading') : t('mapping.suggest.generate')}</Button>
           <span />
         </footer>
       </div>
@@ -854,7 +855,7 @@ export default function WorkflowMappingModal({ manifest, saving, error, onSave, 
     {graphFullscreen && (
       <div className="workflow-graph-fullscreen-overlay" onClick={() => setGraphFullscreen(false)}>
         <div className="workflow-graph-fullscreen" role="dialog" aria-modal="true" aria-label={t('mapping.ariaLabel')} onClick={event => event.stopPropagation()}>
-          <button className="workflow-graph-fullscreen-close" onClick={() => setGraphFullscreen(false)} aria-label={t('common.close')}>×</button>
+          <Button className="workflow-graph-fullscreen-close" onClick={() => setGraphFullscreen(false)} aria-label={t('common.close')}>×</Button>
           <WorkflowNodeGraph
             graph={displayGraph}
             loading={graphLoading}
@@ -973,7 +974,7 @@ function WorkflowInterfaceView({ manifest, params, candidates, onAddInput, onAdd
                         <input type="checkbox" checked={!item.hidden} onChange={() => onToggleInput(item.id)} aria-label={`${t('mapping.interface.toggleExposure')}: ${item.label}`} />
                         {item.hidden ? t('mapping.interface.hidden') : t('mapping.interface.exposed')}
                       </label>
-                      <button type="button" className="workflow-interface-remove" onClick={() => onRemoveInput(item.id)} aria-label={`${t('mapping.interface.remove')}: ${item.label}`} title={t('mapping.interface.remove')}>×</button>
+                      <Button type="button" className="workflow-interface-remove" onClick={() => onRemoveInput(item.id)} aria-label={`${t('mapping.interface.remove')}: ${item.label}`} title={t('mapping.interface.remove')}>×</Button>
                     </div>
                   </div>
                   <input className="workflow-interface-description-input" value={item.description ?? ''} onChange={event => onUpdateInput(item.id, { description: event.target.value })} placeholder={t('mapping.interface.descriptionPlaceholder')} aria-label={`${t('mapping.interface.description')}: ${item.label}`} />
@@ -989,13 +990,13 @@ function WorkflowInterfaceView({ manifest, params, candidates, onAddInput, onAdd
                 <div className="workflow-interface-card" key={item.id}>
                   <div className="workflow-interface-card-main">
                     <div><strong>{item.label}</strong><span>{item.type}</span></div>
-                    <button
+                    <Button
                       type="button"
                       className="workflow-interface-settings"
                       title={t('mapping.interface.openSettings')}
                       aria-label={`${t('mapping.interface.openSettings')}: ${item.label}`}
                       onClick={() => onOpenParamSettings(item.id)}
-                    >⚙</button>
+                    >⚙</Button>
                   </div>
                   <small>{item.description || t('mapping.interface.noDescription')}</small>
                   <em>{compactValue(item.default)}</em>
@@ -1018,7 +1019,7 @@ function WorkflowInterfaceView({ manifest, params, candidates, onAddInput, onAdd
                         <input type="checkbox" checked={!item.hidden} onChange={() => onToggleOutput(item.id)} aria-label={`${t('mapping.interface.toggleExposure')}: ${item.label}`} />
                         {item.hidden ? t('mapping.interface.hidden') : t('mapping.interface.exposed')}
                       </label>
-                      <button type="button" className="workflow-interface-remove" onClick={() => onRemoveOutput(item.id)} aria-label={`${t('mapping.interface.remove')}: ${item.label}`} title={t('mapping.interface.remove')}>×</button>
+                      <Button type="button" className="workflow-interface-remove" onClick={() => onRemoveOutput(item.id)} aria-label={`${t('mapping.interface.remove')}: ${item.label}`} title={t('mapping.interface.remove')}>×</Button>
                     </div>
                   </div>
                   <input className="workflow-interface-description-input" value={item.description ?? ''} onChange={event => onUpdateOutput(item.id, { description: event.target.value })} placeholder={t('mapping.interface.descriptionPlaceholder')} aria-label={`${t('mapping.interface.description')}: ${item.label}`} />
@@ -1053,13 +1054,13 @@ function ParamSettingsModal({ item, onChange, onClose }: {
             <span className="settings-section-kicker">{t('mapping.param.title')}</span>
             <h3>{item.label}</h3>
           </div>
-          <button className="settings-close" onClick={onClose} aria-label={t('common.close')}>×</button>
+          <Button className="settings-close" onClick={onClose} aria-label={t('common.close')}>×</Button>
         </header>
         <div className="workflow-param-settings-body">
           <ParamRow item={item} onChange={onChange} />
         </div>
         <footer className="workflow-param-settings-foot">
-          <button className="settings-btn" onClick={onClose}>{t('common.close')}</button>
+          <Button variant="raised" size="md" className="settings-btn" onClick={onClose}>{t('common.close')}</Button>
         </footer>
       </div>
     </div>

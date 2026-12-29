@@ -1,3 +1,4 @@
+import Button from './Button';
 import { useEffect, useState } from 'react';
 import { captureVideoFrame } from '../videoPreview';
 
@@ -61,7 +62,7 @@ export function VideoThumbnail({ src, alt, className, onClick }: VideoMediaProps
   };
 
   return (
-    <button
+    <Button
       type="button"
       className={`video-thumbnail${className ? ` ${className}` : ''}`}
       onClick={onClick}
@@ -81,6 +82,6 @@ export function VideoThumbnail({ src, alt, className, onClick }: VideoMediaProps
         />
       )}
       <span className="video-thumbnail-play" aria-hidden="true">▶</span>
-    </button>
+    </Button>
   );
 }

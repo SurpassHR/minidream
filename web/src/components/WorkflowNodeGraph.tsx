@@ -1,3 +1,4 @@
+import Button from './Button';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import type { WorkflowGraph, WorkflowGraphField, WorkflowGraphNode, WorkflowNodePosition } from '../api';
@@ -153,7 +154,7 @@ export default function WorkflowNodeGraph({ graph, loading, error, onToggleParam
       <div className="workflow-graph-state workflow-graph-state-error">
         <strong>{t('nodeGraph.loadError')}</strong>
         <span>{error}</span>
-        {onRetry && <button className="settings-btn" onClick={onRetry}>{t('common.retry')}</button>}
+        {onRetry && <Button variant="raised" size="md" className="settings-btn" onClick={onRetry}>{t('common.retry')}</Button>}
       </div>
     );
   }
@@ -178,7 +179,7 @@ export default function WorkflowNodeGraph({ graph, loading, error, onToggleParam
         <span>{t('nodeGraph.toolbarHint')}</span>
         <div className="workflow-graph-toolbar-actions">
           <span className="workflow-graph-zoom">{Math.round(scale * 100)}%</span>
-          {onFullscreen && <button className="workflow-graph-action" onClick={onFullscreen}>{fullscreen ? t('common.exitFullscreen') : t('common.fullscreen')}</button>}
+          {onFullscreen && <Button variant="raised" size="sm" className="workflow-graph-action" onClick={onFullscreen}>{fullscreen ? t('common.exitFullscreen') : t('common.fullscreen')}</Button>}
         </div>
       </div>
       <div
@@ -222,7 +223,7 @@ export default function WorkflowNodeGraph({ graph, loading, error, onToggleParam
                   <header className="workflow-graph-node-head" onContextMenu={event => event.preventDefault()} title={t('nodeGraph.dragHint')}>
                     <strong>{node.title || node.classType}</strong>
                     <span>#{node.nodeId}</span>
-                    <button
+                    <Button
                       type="button"
                       className="workflow-graph-node-bypass"
                       aria-pressed={node.bypassed}
@@ -230,7 +231,7 @@ export default function WorkflowNodeGraph({ graph, loading, error, onToggleParam
                       title={node.bypassed ? t('nodeGraph.bypassOff') : t('nodeGraph.bypassOn')}
                       onPointerDown={event => event.stopPropagation()}
                       onClick={() => onToggleNodeBypass?.(node)}
-                    >{node.bypassed ? '▶' : '⏭'}</button>
+                    >{node.bypassed ? '▶' : '⏭'}</Button>
                     <small>{node.classType}</small>
                   </header>
                   <div className="workflow-graph-node-fields">
@@ -254,14 +255,14 @@ export default function WorkflowNodeGraph({ graph, loading, error, onToggleParam
                           <span className="workflow-graph-field-type">{field.type}</span>
                           <span className="workflow-graph-field-value" title={linkedTo || displayValue(field.value)}>{linkedTo || displayValue(field.value)}</span>
                           {field.selected && field.paramId && (
-                            <button
+                            <Button
                               type="button"
                               className="workflow-graph-field-settings"
                               title={t('nodeGraph.settings')}
                               aria-label={t('nodeGraph.settingsAria', { node: node.nodeId, field: field.field })}
                               onPointerDown={event => event.stopPropagation()}
                               onClick={() => onOpenParamSettings?.(field.paramId!)}
-                            >⚙</button>
+                            >⚙</Button>
                           )}
                           {field.selectable && field.type === 'COMBO' && field.options?.length && (
                             <div className="workflow-graph-combo-control" onPointerDown={event => event.stopPropagation()}>
@@ -289,13 +290,13 @@ export default function WorkflowNodeGraph({ graph, loading, error, onToggleParam
                                 />
                               )}
                               {field.paramId && !field.selected && (
-                                <button
+                                <Button
                                   type="button"
                                   className="workflow-graph-combo-reset"
                                   title={t('nodeGraph.resetTitle')}
                                   aria-label={t('nodeGraph.resetAria', { node: node.nodeId, field: field.field })}
                                   onClick={() => onRemoveParam?.(field)}
-                                >×</button>
+                                >×</Button>
                               )}
                             </div>
                           )}

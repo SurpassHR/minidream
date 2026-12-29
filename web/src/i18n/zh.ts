@@ -48,6 +48,9 @@ const zh = {
   sidebar: {
     create: '开启创作',
     newChat: '新对话',
+    history: '最近会话',
+    collapse: '收起侧栏',
+    open: '展开侧栏',
     empty: '暂无对话，开启你的第一部作品',
     rename: '重命名',
     selectedCount: '已选 {{count}} 个',
@@ -58,8 +61,17 @@ const zh = {
   hero: {
     title: '你好，想创作什么？',
   },
+  workspace: {
+    connected: 'ComfyUI 已连接',
+    disconnected: 'ComfyUI 未连接',
+    unknown: 'ComfyUI 状态未知',
+    runningTasks: '{{count}} 项运行中',
+  },
   composer: {
-    placeholder: '输入想法、剧本或上传参考，和Agent一起创作',
+    placeholder: '输入想法、剧本或参考图，@ 引用素材，和 Agent 一起创作',
+    addContext: '添加图片素材',
+    autoRoute: 'Agent 自动调度',
+    autoRouteHint: '由 Agent 根据输入自动选择工作流与参数',
     ratioSizeTitle: '生成比例 / 生成尺寸',
     ratio: '生成比例',
     size: '生成尺寸',
@@ -185,6 +197,8 @@ const zh = {
     title: '会话素材',
     collapse: '收起会话素材',
     expand: '展开会话素材',
+    resize: '调整素材栏宽度',
+    resizeHint: '拖动调整宽度，双击恢复默认',
     empty: '生成的图像和视频会显示在这里',
     viewAria: '查看{{name}}',
     videoPreviewAria: '视频预览：{{name}}',

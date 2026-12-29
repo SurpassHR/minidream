@@ -1,3 +1,4 @@
+import Button from './Button';
 import { useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import i18n from '../i18n';
@@ -73,7 +74,7 @@ export default function VideoLightbox({
       </div>
       {generation && (
         <>
-          <button
+          <Button
             type="button"
             className={`lightbox-info-toggle video-lightbox-info-toggle${infoOpen ? ' active' : ''}`}
             aria-label={t('lightbox.infoToggle')}
@@ -84,27 +85,27 @@ export default function VideoLightbox({
             }}
           >
             i
-          </button>
+          </Button>
           {infoOpen && (
             <aside className="lightbox-info video-lightbox-info" onClick={event => event.stopPropagation()}>
               <div className="lightbox-info-head">
                 <strong>{t('lightbox.infoTitle')}</strong>
-                <button
+                <Button
                   className="lightbox-info-close"
                   aria-label={t('lightbox.infoClose')}
                   title={t('lightbox.infoClose')}
                   onClick={() => setInfoOpen(false)}
                 >
                   ×
-                </button>
+                </Button>
               </div>
               <div className="lightbox-info-section">
                 <div className="lightbox-info-label">{t('lightbox.prompt')}</div>
                 <pre className="lightbox-prompt"><code>{generation.prompt || t('lightbox.notRecorded')}</code></pre>
                 {generation.prompt && (
-                  <button className="lightbox-copy" onClick={() => void copyPrompt()}>
+                  <Button className="lightbox-copy" onClick={() => void copyPrompt()}>
                     {copied ? t('lightbox.copied') : t('lightbox.copyPrompt')}
-                  </button>
+                  </Button>
                 )}
               </div>
               <dl className="lightbox-info-list">
@@ -140,7 +141,7 @@ export default function VideoLightbox({
           )}
         </>
       )}
-      <button
+      <Button
         type="button"
         className="video-lightbox-close"
         aria-label={t('assets.closeVideoPreview')}
@@ -151,7 +152,7 @@ export default function VideoLightbox({
         }}
       >
         ×
-      </button>
+      </Button>
     </div>
   );
 }

@@ -1,3 +1,4 @@
+import Button from './Button';
 import { useEffect, useState, useRef, useCallback, type CSSProperties } from 'react';
 import { createPortal } from 'react-dom';
 import ReactMarkdown from 'react-markdown';
@@ -7,6 +8,7 @@ import { useTranslation } from 'react-i18next';
 import i18n from '../i18n';
 import { openDraftLocation, type ChatMessage, type ChatStage, type GenerationOutput, type TaskItem, type ActionCardData, type WorkflowRoute, type ResponseBlock } from '../api';
 import { resolveMediaKind } from '../mediaKind';
+import BrandMark from './BrandMark';
 import ImageLightbox, { type LightboxImage } from './ImageLightbox';
 import { VideoPreview } from './VideoPreview';
 import { getTaskMediaAspectRatio, getTaskMediaLayoutClass } from '../taskMediaRatio';
@@ -19,16 +21,8 @@ import VideoLightbox from './VideoLightbox';
 
 /* ==================== 子组件 ==================== */
 
-function AgentAvatar({ size = 32 }: { size?: number }) {
-  return (
-    <svg width={size} height={size} viewBox="0 0 40 40" fill="none">
-      <rect width="40" height="40" rx="12" fill="#00cae0" />
-      <rect x="8" y="10" width="24" height="17" rx="3.5" fill="white" />
-      <path d="M8 15.5h24M13 10v5.5M27 10v5.5" stroke="#00a1c2" strokeWidth="1.6" />
-      <path d="m24.5 21.5 3 3-3 3" stroke="#00a1c2" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" />
-      <circle cx="17.5" cy="24.5" r="3" fill="#00a1c2" />
-    </svg>
-  );
+function AgentAvatar({ size = 28 }: { size?: number }) {
+  return <BrandMark size={size} />;
 }
 
 /* ==================== Markdown 渲染 ==================== */
@@ -79,7 +73,7 @@ function ThinkingChain({
 
   return (
     <div className={`thinking-chain${expanded ? ' expanded' : ''}`}>
-      <button className="thinking-toggle" onClick={() => setExpanded(e => !e)}>
+      <Button className="thinking-toggle" onClick={() => setExpanded(e => !e)}>
         <svg className="thinking-icon" width="14" height="14" viewBox="0 0 14 14" fill="none">
           <path
             d="M3 5.5 7 9.5l4-4"
@@ -101,7 +95,7 @@ function ThinkingChain({
             <i /><i /><i />
           </span>
         )}
-      </button>
+      </Button>
       {expanded && (          <div className="thinking-logs">
           <div className="thinking-body">
             <ReactMarkdown remarkPlugins={[remarkGfm, remarkBreaks]}>{thinking}</ReactMarkdown>
@@ -261,9 +255,9 @@ function TaskLoadingMedia({
         {queued ? i18n.t('chat.queuing') : i18n.t('chat.generatingPercent', { percent: Math.round(percent) })}
       </span>
       {onCancel && (
-        <button className="task-cancel task-cancel-overlay" onClick={onCancel}>
+        <Button className="task-cancel task-cancel-overlay" onClick={onCancel}>
           {cancelLabel ?? i18n.t('chat.cancelTask')}
-        </button>
+        </Button>
       )}
     </div>
   );
@@ -379,12 +373,12 @@ function ActionCardItem({
         </div>
       )}
       <div className="action-card-foot">
-        <button className="action-card-submit-btn" onClick={() => onAction?.(card)}>
+        <Button variant="primary" size="sm" className="action-card-submit-btn" onClick={() => onAction?.(card)}>
           <svg width="14" height="14" viewBox="0 0 14 14" fill="none">
             <path d="M3 2.5l8 4.5-8 4.5v-9z" fill="currentColor" />
           </svg>
           {i18n.t('chat.oneClickGenerate')}
-        </button>
+        </Button>
       </div>
     </div>
   );
@@ -439,7 +433,7 @@ function GenerationOutputsView({
                     }}
                   />
                   {draftId && (
-                    <button
+                    <Button
                       className="result-open-location"
                       title={i18n.t('chat.openLocation')}
                       aria-label={i18n.t('chat.openLocation')}
@@ -452,7 +446,7 @@ function GenerationOutputsView({
                         <path d="M2.5 5.5A1.5 1.5 0 0 1 4 4h3l1.5 1.5H14A1.5 1.5 0 0 1 15.5 7v6A1.5 1.5 0 0 1 14 14.5H4A1.5 1.5 0 0 1 2.5 13v-7.5Z" stroke="currentColor" strokeWidth="1.2" strokeLinejoin="round" />
                         <path d="M5.5 9.5h7" stroke="currentColor" strokeWidth="1.2" strokeLinecap="round" />
                       </svg>
-                    </button>
+                    </Button>
                   )}
                 </div>
                 {img.label && <figcaption>{img.label}</figcaption>}
@@ -591,12 +585,12 @@ function AssistantMessageBody({
       {/* 底部操作区（重新生成） */}
       {!live && (
         <div className="chat-done-actions">
-          <button className="chat-regenerate" onClick={() => onRegenerate?.(index)}>
+          <Button variant="ghost" size="sm" className="chat-regenerate" onClick={() => onRegenerate?.(index)}>
             <svg width="14" height="14" viewBox="0 0 14 14" fill="none">
               <path d="M12 7a5 5 0 1 1-1.46-3.54M12 2.5V6H8.5" stroke="currentColor" strokeWidth="1.3" strokeLinecap="round" strokeLinejoin="round" />
             </svg>
             {i18n.t('chat.regenerate')}
-          </button>
+          </Button>
         </div>
       )}
     </div>
@@ -634,7 +628,7 @@ function extractOutputs(message: ChatMessage): GenerationOutput[] {
 
 function MessageDeleteButton({ onDelete, disabled }: { onDelete: () => void; disabled?: boolean }) {
   return (
-    <button
+    <Button
       type="button"
       className="chat-message-delete"
       title={i18n.t('chat.deleteMessage')}
@@ -648,13 +642,13 @@ function MessageDeleteButton({ onDelete, disabled }: { onDelete: () => void; dis
       <svg width="14" height="14" viewBox="0 0 14 14" fill="none" aria-hidden="true">
         <path d="M3 4.5h8M6 2.5h2M4.5 4.5l.5 7h4l.5-7M6 6.5v3M8 6.5v3" stroke="currentColor" strokeWidth="1.2" strokeLinecap="round" />
       </svg>
-    </button>
+    </Button>
   );
 }
 
 function MessageEditButton({ onEdit, disabled }: { onEdit: () => void; disabled?: boolean }) {
   return (
-    <button
+    <Button
       type="button"
       className="chat-message-edit"
       title={i18n.t('chat.editMessage')}
@@ -668,7 +662,7 @@ function MessageEditButton({ onEdit, disabled }: { onEdit: () => void; disabled?
       <svg width="14" height="14" viewBox="0 0 14 14" fill="none" aria-hidden="true">
         <path d="m8.8 2.3 2.9 2.9M9.6 1.5a1.4 1.4 0 0 1 2 2L4 11.1 1.5 12l.9-2.5 7.2-8Z" stroke="currentColor" strokeWidth="1.2" strokeLinejoin="round" />
       </svg>
-    </button>
+    </Button>
   );
 }
 
@@ -720,12 +714,12 @@ function UserMessageBubble({
             }}
           />
           <div className="chat-message-editor-actions">
-            <button type="button" className="chat-message-editor-cancel" onClick={() => setEditing(false)}>
+            <Button type="button" className="chat-message-editor-cancel" onClick={() => setEditing(false)}>
               {i18n.t('chat.cancelEdit')}
-            </button>
-            <button type="button" className="chat-message-editor-save" disabled={!draft.trim()} onClick={save}>
+            </Button>
+            <Button type="button" className="chat-message-editor-save" disabled={!draft.trim()} onClick={save}>
               {i18n.t('chat.saveMessage')}
-            </button>
+            </Button>
           </div>
         </div>
       ) : (

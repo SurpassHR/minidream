@@ -1,3 +1,4 @@
+import Button from './components/Button';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import i18n from './i18n';
@@ -36,8 +37,8 @@ import {
   type StreamChatEvent,
   type ResponseBlock,
 } from './api';
-import Rail from './components/Rail';
-import Sidebar, { type Conversation } from './components/Sidebar';
+import AppSidebar, { type Conversation } from './components/AppSidebar';
+import BrandMark from './components/BrandMark';
 import SettingsModal from './components/SettingsModal';
 import Composer, { type ComposerSubmitOpts } from './components/Composer';
 import ChatView from './components/ChatView';
@@ -45,6 +46,28 @@ import DraftsView from './components/DraftsView';
 import SessionAssetsPanel from './components/SessionAssetsPanel';
 import { extractSessionAssets, findMentionedSessionAssets, type SessionAsset } from './sessionAssets';
 import './App.css';
+
+const ASSETS_RATIO_KEY = 'minidream.assetsRatio';
+const DEFAULT_ASSETS_RATIO = 0.5;
+const MIN_ASSETS_RATIO = 0.28;
+const MAX_ASSETS_RATIO = 0.72;
+
+function readAssetsRatio(): number {
+  try {
+    const saved = Number(localStorage.getItem(ASSETS_RATIO_KEY));
+    if (Number.isFinite(saved) && saved >= MIN_ASSETS_RATIO && saved <= MAX_ASSETS_RATIO) return saved;
+  } catch {
+    /* ignore unavailable storage */
+  }
+  return DEFAULT_ASSETS_RATIO;
+}
+
+function clampAssetsRatio(ratio: number, areaWidth: number): number {
+  if (!areaWidth) return Math.min(MAX_ASSETS_RATIO, Math.max(MIN_ASSETS_RATIO, ratio));
+  const min = Math.max(MIN_ASSETS_RATIO, 280 / areaWidth);
+  const max = Math.min(MAX_ASSETS_RATIO, Math.max(min, 1 - 360 / areaWidth));
+  return Math.min(max, Math.max(min, ratio));
+}
 
 function mergeActivityEvent(snapshot: ActivitySnapshot, event: ActivityStreamEvent): ActivitySnapshot {
   if (event.type === 'snapshot') return event.snapshot;
@@ -276,6 +299,10 @@ export default function App() {
   const [workflows, setWorkflows] = useState<WorkflowSpec[]>([]);
   const [comfyStatus, setComfyStatus] = useState<ComfyStatus | null>(null);
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [sidebarOpen, setSidebarOpen] = useState(() => window.innerWidth > 900);
+  const [assetsOpen, setAssetsOpen] = useState(false);
+  const [assetsRatio, setAssetsRatio] = useState(readAssetsRatio);
+  const [assetsResizing, setAssetsResizing] = useState(false);
   const [pendingAssets, setPendingAssets] = useState<SessionAsset[]>([]);
   const sessionAssets = useMemo(() => [...extractSessionAssets(messages), ...pendingAssets], [messages, pendingAssets]);
   const [theme, setTheme] = useState<'light' | 'dark'>(() => {
@@ -296,11 +323,88 @@ export default function App() {
   const activeConvRef = useRef<string | null>(null);
   /** 当前进行中的流所属会话；用户切换会话后用于丢弃不属于当前视图的事件 */
   const streamSessionRef = useRef<string | null>(null);
+  const assetsCountRef = useRef(0);
+  const sheetAreaRef = useRef<HTMLDivElement>(null);
+  const assetsRatioRef = useRef(assetsRatio);
+  const assetsResizeRef = useRef<{ left: number; width: number; pointerId: number } | null>(null);
 
   useEffect(() => {
     document.documentElement.dataset.theme = theme;
     localStorage.setItem('theme', theme);
   }, [theme]);
+
+  useEffect(() => {
+    const media = window.matchMedia('(max-width: 900px)');
+    const onChange = (event: MediaQueryListEvent) => setSidebarOpen(!event.matches);
+    media.addEventListener('change', onChange);
+    return () => media.removeEventListener('change', onChange);
+  }, []);
+
+  useEffect(() => {
+    const count = sessionAssets.length;
+    if (count === 0) setAssetsOpen(false);
+    else if (assetsCountRef.current === 0 && window.innerWidth > 900) setAssetsOpen(true);
+    assetsCountRef.current = count;
+  }, [sessionAssets.length]);
+
+  const applyAssetsRatio = (next: number) => {
+    assetsRatioRef.current = next;
+    setAssetsRatio(next);
+  };
+
+  const persistAssetsRatio = () => {
+    try {
+      localStorage.setItem(ASSETS_RATIO_KEY, String(Number(assetsRatioRef.current.toFixed(4))));
+    } catch {
+      /* ignore unavailable storage */
+    }
+  };
+
+  const handleAssetsResizeStart = (event: React.PointerEvent<HTMLDivElement>) => {
+    if (event.button !== 0) return;
+    const area = sheetAreaRef.current;
+    if (!area) return;
+    const rect = area.getBoundingClientRect();
+    event.preventDefault();
+    event.currentTarget.setPointerCapture(event.pointerId);
+    assetsResizeRef.current = { left: rect.left, width: rect.width, pointerId: event.pointerId };
+    setAssetsResizing(true);
+  };
+
+  const handleAssetsResizeMove = (event: React.PointerEvent<HTMLDivElement>) => {
+    const state = assetsResizeRef.current;
+    if (!state || state.pointerId !== event.pointerId) return;
+    const raw = 1 - (event.clientX - state.left) / state.width;
+    applyAssetsRatio(clampAssetsRatio(raw, state.width));
+  };
+
+  const handleAssetsResizeEnd = (event: React.PointerEvent<HTMLDivElement>) => {
+    const state = assetsResizeRef.current;
+    if (!state) return;
+    if (event.currentTarget.hasPointerCapture(event.pointerId)) {
+      event.currentTarget.releasePointerCapture(event.pointerId);
+    }
+    assetsResizeRef.current = null;
+    setAssetsResizing(false);
+    persistAssetsRatio();
+  };
+
+  const handleAssetsResizeKey = (event: React.KeyboardEvent<HTMLDivElement>) => {
+    if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight' && event.key !== 'Home') return;
+    event.preventDefault();
+    const width = sheetAreaRef.current?.getBoundingClientRect().width ?? 0;
+    const next = event.key === 'Home'
+      ? DEFAULT_ASSETS_RATIO
+      : assetsRatioRef.current + (event.key === 'ArrowLeft' ? 0.02 : -0.02);
+    applyAssetsRatio(clampAssetsRatio(next, width));
+    persistAssetsRatio();
+  };
+
+  const resetAssetsRatio = () => {
+    const width = sheetAreaRef.current?.getBoundingClientRect().width ?? 0;
+    applyAssetsRatio(clampAssetsRatio(DEFAULT_ASSETS_RATIO, width));
+    persistAssetsRatio();
+  };
 
   const refreshComfyStatus = useCallback(() => {
     fetchComfyStatus()
@@ -899,37 +1003,125 @@ export default function App() {
   const isChatView = activeNav === 'generate';
   // 导航文案按 id 走 i18n（服务端仅提供 id/icon）；未知 id 回退为原始值
   const devLabel = t(`nav.${activeNav}` as 'nav.unknown', { defaultValue: activeNav });
+  const activeTitle = isChatView
+    ? conversations.find(conversation => conversation.id === activeConv)?.title ?? t('app.newChatTitle')
+    : activeNav === 'drafts'
+      ? t('drafts.title')
+      : devLabel;
+  const runningTaskCount = activity.tasks.filter(task => task.status === 'running' || task.status === 'queued').length;
+  const comfyState = comfyStatus === null ? 'unknown' : comfyStatus.connected ? 'online' : 'offline';
+  const comfyLabel = comfyState === 'online'
+    ? t('workspace.connected')
+    : comfyState === 'offline'
+      ? t('workspace.disconnected')
+      : t('workspace.unknown');
 
   return (
-    <div className="app">
-      <Rail
+    <div className={`app${sidebarOpen ? '' : ' sidebar-collapsed'}`}>
+      <AppSidebar
+        open={sidebarOpen}
+        onClose={() => setSidebarOpen(false)}
         items={data.rail.items}
-        activeId={activeNav}
-        onSelect={setActiveNav}
+        activeNav={activeNav}
+        onNavigate={setActiveNav}
         theme={theme}
-        onToggleTheme={() => setTheme(t => (t === 'dark' ? 'light' : 'dark'))}
+        onToggleTheme={() => setTheme(current => (current === 'dark' ? 'light' : 'dark'))}
         onOpenSettings={() => setSettingsOpen(true)}
         tasks={activity.tasks.filter(task => task.sessionId === activeConv)}
         onCancelTask={handleCancelTask}
+        showHistory={isChatView}
+        conversations={conversations}
+        activeConv={activeConv}
+        onNewChat={() => void handleNewChat()}
+        onSelectConversation={handleSelectConversation}
+        onRename={id => void handleRenameConversation(id)}
+        onDelete={id => void handleDeleteConversation(id)}
+        onDeleteMany={ids => void handleDeleteConversations(ids)}
       />
+      {sidebarOpen && (
+        <Button
+          type="button"
+          className="sidebar-backdrop"
+          onClick={() => setSidebarOpen(false)}
+          aria-label={t('sidebar.collapse')}
+        />
+      )}
       <div className="workbench">
-        {isChatView && (
-          <Sidebar
-            conversations={conversations}
-            activeId={activeConv}
-            onNewChat={() => void handleNewChat()}
-            onSelect={handleSelectConversation}
-            onRename={id => void handleRenameConversation(id)}
-            onDelete={id => void handleDeleteConversation(id)}
-            onDeleteMany={ids => void handleDeleteConversations(ids)}
-          />
-        )}
-        <main className="main">
+        <header className="main-topbar">
+          <Button
+            type="button"
+            variant="ghost"
+            size="icon"
+            className="topbar-icon-btn"
+            onClick={() => setSidebarOpen(open => !open)}
+            title={sidebarOpen ? t('sidebar.collapse') : t('sidebar.open')}
+            aria-label={sidebarOpen ? t('sidebar.collapse') : t('sidebar.open')}
+            aria-expanded={sidebarOpen}
+          >
+            <svg width="16" height="16" viewBox="0 0 18 18" fill="none" aria-hidden="true">
+              <rect x="2.2" y="2.8" width="13.6" height="12.4" rx="2.4" stroke="currentColor" strokeWidth="1.25" />
+              <path d="M6.8 3v12" stroke="currentColor" strokeWidth="1.25" />
+            </svg>
+          </Button>
+          {!(isChatView && isEmpty) && (
+            <div className="topbar-crumb">
+              <svg className="topbar-crumb-icon" width="14" height="14" viewBox="0 0 18 18" fill="none" aria-hidden="true">
+                <rect x="2.4" y="3" width="13.2" height="12" rx="3" stroke="currentColor" strokeWidth="1.25" />
+                <path d="M2.6 6.8h12.8M6.8 6.8V15" stroke="currentColor" strokeWidth="1.25" />
+              </svg>
+              <span className="topbar-crumb-root">Minidream</span>
+              <span className="topbar-crumb-sep">/</span>
+              <span className="topbar-title" title={activeTitle}>{activeTitle}</span>
+            </div>
+          )}
+          <div className="topbar-spacer" />
+          {runningTaskCount > 0 && (
+            <Button
+              type="button"
+              variant="raised"
+              size="sm"
+              className="topbar-running"
+              onClick={() => setSidebarOpen(true)}
+              title={t('statusbar.viewActivity')}
+            >
+              <span className="topbar-running-dot" />
+              {t('workspace.runningTasks', { count: runningTaskCount })}
+            </Button>
+          )}
+          <div className={`topbar-status is-${comfyState}`} title={comfyLabel}>
+            <span className="topbar-status-dot" />
+            <span className="topbar-status-text">{comfyLabel}</span>
+          </div>
+          {isChatView && (
+            <Button
+              type="button"
+              variant="ghost"
+              size="icon"
+              className={`topbar-icon-btn topbar-panel-toggle${assetsOpen ? ' active' : ''}`}
+              onClick={() => setAssetsOpen(open => !open)}
+              title={assetsOpen ? t('assets.collapse') : t('assets.expand')}
+              aria-label={assetsOpen ? t('assets.collapse') : t('assets.expand')}
+              aria-expanded={assetsOpen}
+            >
+              <svg width="18" height="18" viewBox="0 0 18 18" fill="none" aria-hidden="true">
+                <rect x="2.75" y="3.25" width="12.5" height="11.5" rx="2.25" stroke="currentColor" strokeWidth="1.25" />
+                <path d="M9 3.75h4A1.75 1.75 0 0 1 14.75 5.5v7A1.75 1.75 0 0 1 13 14.25H9V3.75Z" fill="currentColor" />
+              </svg>
+            </Button>
+          )}
+        </header>
+        <div
+          ref={sheetAreaRef}
+          className={`sheet-area${activeNav === 'generate' && assetsOpen ? ' has-assets' : ''}${assetsResizing ? ' is-resizing' : ''}`}
+          style={{ '--assets-ratio': assetsRatio } as React.CSSProperties}
+        >
+          <main className="main">
           {activeNav === 'drafts' ? (
             <DraftsView />
           ) : activeNav === 'generate' ? (
             isEmpty ? (
               <div className="generate-empty">
+                <BrandMark size={68} plain className="empty-mark" />
                 <h1 className="generate-title">{t('hero.title')}</h1>
               </div>
             ) : (
@@ -952,32 +1144,54 @@ export default function App() {
           ) : (
             <div className="dev-view">
               <div className="dev-view-icon">
-                <svg width="44" height="44" viewBox="0 0 44 44" fill="none">
-                  <rect x="6" y="6" width="32" height="32" rx="9" stroke="currentColor" strokeWidth="1.6" />
-                  <path d="M22 15v14M15 22h14" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" />
+                <svg width="36" height="36" viewBox="0 0 44 44" fill="none" aria-hidden="true">
+                  <rect x="6" y="6" width="32" height="32" rx="9" stroke="currentColor" strokeWidth="1.4" />
+                  <path d="M22 15v14M15 22h14" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" />
                 </svg>
               </div>
               <h1 className="dev-view-title">{t('app.devTitle', { label: devLabel })}</h1>
               <p className="dev-view-desc">{t('app.devDesc')}</p>
             </div>
           )}
-          {activeNav === 'generate' && <div className="composer-wrap">
-            <Composer
-              composer={data.composer}
-              sessionId={activeConv}
-              sessionAssets={sessionAssets}
-              value={input}
-              onChange={setInput}
-              onAssetUploaded={asset => setPendingAssets(prev => [...prev, asset])}
-              onSubmit={opts => handleSend(undefined, opts)}
-              onStop={handleStopConversation}
-              disabled={sending}
-            />
-          </div>}
           {activeNav === 'generate' && (
-            <SessionAssetsPanel assets={sessionAssets} />
+            <div className="composer-wrap">
+              <Composer
+                composer={data.composer}
+                sessionId={activeConv}
+                sessionAssets={sessionAssets}
+                value={input}
+                onChange={setInput}
+                onAssetUploaded={asset => setPendingAssets(prev => [...prev, asset])}
+                onSubmit={opts => handleSend(undefined, opts)}
+                onStop={handleStopConversation}
+                disabled={sending}
+              />
+            </div>
           )}
-        </main>
+          </main>
+          {activeNav === 'generate' && assetsOpen && (
+            <>
+              <SessionAssetsPanel assets={sessionAssets} />
+              <div
+                className="sheet-resizer"
+                role="separator"
+                aria-orientation="vertical"
+                aria-label={t('assets.resize')}
+                aria-valuemin={Math.round(MIN_ASSETS_RATIO * 100)}
+                aria-valuemax={Math.round(MAX_ASSETS_RATIO * 100)}
+                aria-valuenow={Math.round(assetsRatio * 100)}
+                tabIndex={0}
+                title={t('assets.resizeHint')}
+                onPointerDown={handleAssetsResizeStart}
+                onPointerMove={handleAssetsResizeMove}
+                onPointerUp={handleAssetsResizeEnd}
+                onPointerCancel={handleAssetsResizeEnd}
+                onDoubleClick={resetAssetsRatio}
+                onKeyDown={handleAssetsResizeKey}
+              />
+            </>
+          )}
+        </div>
       </div>
       <SettingsModal
         open={settingsOpen}

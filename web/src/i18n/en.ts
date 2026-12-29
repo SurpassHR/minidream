@@ -55,6 +55,9 @@ const en: DeepStringify<typeof zh> = {
   sidebar: {
     create: 'Start creating',
     newChat: 'New chat',
+    history: 'Recent chats',
+    collapse: 'Collapse sidebar',
+    open: 'Expand sidebar',
     empty: 'No conversations yet — start your first piece',
     rename: 'Rename',
     selectedCount: '{{count}} selected',
@@ -65,8 +68,17 @@ const en: DeepStringify<typeof zh> = {
   hero: {
     title: 'Hello, what would you like to create?',
   },
+  workspace: {
+    connected: 'ComfyUI online',
+    disconnected: 'ComfyUI offline',
+    unknown: 'ComfyUI status unknown',
+    runningTasks: '{{count}} running',
+  },
   composer: {
-    placeholder: 'Type an idea, a script, or upload a reference to create with the Agent',
+    placeholder: 'Type an idea, @ reference assets, or upload an image to create with the Agent',
+    addContext: 'Add image',
+    autoRoute: 'Agent auto-routes',
+    autoRouteHint: 'The Agent picks the workflow and parameters from your request',
     ratioSizeTitle: 'Aspect ratio / Size',
     ratio: 'Aspect ratio',
     size: 'Size',
@@ -192,6 +204,8 @@ const en: DeepStringify<typeof zh> = {
     title: 'Session assets',
     collapse: 'Collapse session assets',
     expand: 'Expand session assets',
+    resize: 'Resize assets panel',
+    resizeHint: 'Drag to resize, double-click to reset',
     empty: 'Generated images and videos will show up here',
     viewAria: 'View {{name}}',
     videoPreviewAria: 'Video preview: {{name}}',

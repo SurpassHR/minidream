@@ -1,3 +1,4 @@
+import Button from './Button';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import i18n from '../i18n';
@@ -213,7 +214,7 @@ export default function ImageLightbox({
         }}
       />
       <div className="lightbox-tools">
-        <button
+        <Button
           aria-label={t('lightbox.zoomOut')}
           title={t('lightbox.zoomOut')}
           onClick={e => {
@@ -222,8 +223,8 @@ export default function ImageLightbox({
           }}
         >
           −
-        </button>
-        <button
+        </Button>
+        <Button
           aria-label={t('lightbox.zoomIn')}
           title={t('lightbox.zoomIn')}
           onClick={e => {
@@ -232,8 +233,8 @@ export default function ImageLightbox({
           }}
         >
           +
-        </button>
-        <button
+        </Button>
+        <Button
           aria-label={t('lightbox.fit')}
           title={t('lightbox.fit')}
           onClick={e => {
@@ -242,13 +243,13 @@ export default function ImageLightbox({
           }}
         >
           ⤢
-        </button>
+        </Button>
         <span className="lightbox-zoom">{Math.round(zoom * 100)}%</span>
         {naturalSize && (
           <span className="lightbox-size">{naturalSize.w} × {naturalSize.h} px</span>
         )}
         {image.generation && (
-          <button
+          <Button
             aria-label={t('lightbox.infoToggle')}
             title={t('lightbox.infoToggle')}
             className={`lightbox-info-toggle${infoOpen ? ' active' : ''}`}
@@ -258,29 +259,29 @@ export default function ImageLightbox({
             }}
           >
             i
-          </button>
+          </Button>
         )}
       </div>
       {infoOpen && image.generation && (
         <aside className="lightbox-info" onClick={e => e.stopPropagation()}>
           <div className="lightbox-info-head">
             <strong>{t('lightbox.infoTitle')}</strong>
-            <button
+            <Button
               className="lightbox-info-close"
               aria-label={t('lightbox.infoClose')}
               title={t('lightbox.infoClose')}
               onClick={() => setInfoOpen(false)}
             >
               ×
-            </button>
+            </Button>
           </div>
           <div className="lightbox-info-section">
             <div className="lightbox-info-label">{t('lightbox.prompt')}</div>
             <pre className="lightbox-prompt"><code>{image.generation.prompt || t('lightbox.notRecorded')}</code></pre>
             {image.generation.prompt && (
-              <button className="lightbox-copy" onClick={() => void copyPrompt()}>
+              <Button className="lightbox-copy" onClick={() => void copyPrompt()}>
                 {copied ? t('lightbox.copied') : t('lightbox.copyPrompt')}
-              </button>
+              </Button>
             )}
           </div>
           <dl className="lightbox-info-list">
@@ -314,7 +315,7 @@ export default function ImageLightbox({
           )}
         </aside>
       )}
-      <button
+      <Button
         className="lightbox-close"
         aria-label={t('lightbox.closeAria')}
         onClick={e => {
@@ -323,7 +324,7 @@ export default function ImageLightbox({
         }}
       >
         ×
-      </button>
+      </Button>
       <div className="lightbox-hint">{t('lightbox.hint')}</div>
     </div>
   );

@@ -1,3 +1,4 @@
+import Button from './Button';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import {
@@ -585,7 +586,7 @@ export default function SettingsModal({
       </p>
       <input ref={fileInputRef} type="file" accept=".json,application/json" hidden onChange={event => { const file = event.target.files?.[0]; event.target.value = ''; if (file) void handlePluginFile(file); }} />
       <div className="workflow-plugin-toolbar">
-        <button className="settings-btn primary" disabled={pluginImporting} onClick={() => fileInputRef.current?.click()}>{pluginImporting ? t('settings.plugins.importing') : t('settings.plugins.importBtn')}</button>
+        <Button variant="primary" size="md" className="settings-btn" disabled={pluginImporting} onClick={() => fileInputRef.current?.click()}>{pluginImporting ? t('settings.plugins.importing') : t('settings.plugins.importBtn')}</Button>
         <span className="settings-field-hint">{t('settings.plugins.importHint')}</span>
       </div>
       {pluginList.length === 0 ? (
@@ -610,11 +611,11 @@ export default function SettingsModal({
                         <div className="plugin-card-head">
                           <span className="plugin-card-name">{w.name}</span>
                           <div className="plugin-card-acts">
-                            <button className="plugin-mapping-btn" onClick={() => record && void openMappingEditor(record)} title={t('settings.plugins.mappingTitle')}>{t('settings.plugins.mappingBtn')}</button>
-                            {record && <button className="plugin-delete-btn" onClick={() => void handleDeletePlugin(record)} title={t('settings.plugins.deleteTitle')}>{t('common.delete')}</button>}
-                            <button className={`plugin-toggle${disabled ? '' : ' on'}`} onClick={() => togglePlugin(w.id)} role="switch" aria-checked={!disabled} aria-label={t('settings.plugins.toggleAria', { action: disabled ? t('settings.plugins.enable') : t('settings.plugins.disable'), name: w.name })}>
+                            <Button variant="ghost" size="xs" className="plugin-mapping-btn" onClick={() => record && void openMappingEditor(record)} title={t('settings.plugins.mappingTitle')}>{t('settings.plugins.mappingBtn')}</Button>
+                            {record && <Button variant="danger" size="xs" className="plugin-delete-btn" onClick={() => void handleDeletePlugin(record)} title={t('settings.plugins.deleteTitle')}>{t('common.delete')}</Button>}
+                            <Button className={`plugin-toggle${disabled ? '' : ' on'}`} onClick={() => togglePlugin(w.id)} role="switch" aria-checked={!disabled} aria-label={t('settings.plugins.toggleAria', { action: disabled ? t('settings.plugins.enable') : t('settings.plugins.disable'), name: w.name })}>
                               <span className="plugin-toggle-knob" />
-                            </button>
+                            </Button>
                           </div>
                         </div>
                         {w.description && <div className="plugin-card-desc">{w.description}</div>}
@@ -644,21 +645,21 @@ export default function SettingsModal({
       <div className="settings-modal" role="dialog" aria-modal="true" aria-label={t('common.settings')} onClick={e => e.stopPropagation()}>
         <header className="settings-header">
           <h2 className="settings-title">{t('common.settings')}</h2>
-          <button className="settings-close" onClick={onClose} aria-label={t('common.close')}>
+          <Button variant="ghost" size="icon" className="settings-close" onClick={onClose} aria-label={t('common.close')}>
             ×
-          </button>
+          </Button>
         </header>
         <div className="settings-body">
           <nav className="settings-cats" aria-label={t('settings.catsAria')}>
             {CATEGORIES.map(c => (
-              <button
+              <Button
                 key={c.id}
                 className={`settings-cat${active === c.id ? ' active' : ''}`}
                 onClick={() => setActive(c.id)}
               >
                 {c.icon}
                 <span>{t(CATEGORY_KEY[c.id] as 'settings.catComfyui')}</span>
-              </button>
+              </Button>
             ))}
           </nav>
           <div className="settings-pane">
@@ -687,9 +688,9 @@ export default function SettingsModal({
                 {tip && <div className="settings-tip">{tip}</div>}
                 {reconnecting && (
                   <div className="settings-actions">
-                    <button className="settings-btn" onClick={stopReconnect}>
+                    <Button variant="raised" size="md" className="settings-btn" onClick={stopReconnect}>
                       {t('settings.comfyui.stopRetry')}
-                    </button>
+                    </Button>
                   </div>
                 )}
               </section>
@@ -742,7 +743,7 @@ export default function SettingsModal({
                 <label className="settings-field">
                   <span className="settings-switch-head">
                     <span className="settings-label">{t('settings.agent.pollLabel')}</span>
-                    <button
+                    <Button
                       className={`plugin-toggle${agentPoll ? ' on' : ''}`}
                       onClick={() => setAgentPoll(v => !v)}
                       role="switch"
@@ -750,7 +751,7 @@ export default function SettingsModal({
                       aria-label={t('settings.agent.pollAria')}
                     >
                       <span className="plugin-toggle-knob" />
-                    </button>
+                    </Button>
                   </span>
                   <span className="settings-field-hint">
                     {t('settings.agent.pollHint')}
@@ -759,7 +760,7 @@ export default function SettingsModal({
                 <div className="settings-field">
                   <span className="settings-switch-head">
                     <span className="settings-label">{t('settings.agent.fabricatedLabel')}</span>
-                    <button
+                    <Button
                       className={`plugin-toggle${agentFabricatedEnabled ? ' on' : ''}`}
                       onClick={() => setAgentFabricatedEnabled(v => !v)}
                       role="switch"
@@ -767,7 +768,7 @@ export default function SettingsModal({
                       aria-label={t('settings.agent.fabricatedAria')}
                     >
                       <span className="plugin-toggle-knob" />
-                    </button>
+                    </Button>
                   </span>
                   <span className="settings-field-hint">
                     {t('settings.agent.fabricatedHint')}
@@ -796,19 +797,21 @@ export default function SettingsModal({
                           onChange={e => updateFabricated(i, { content: e.target.value })}
                           placeholder={t('settings.agent.messageContent')}
                         />
-                        <button
+                        <Button
+                          variant="danger"
+                          size="icon-sm"
                           className="fabricated-del"
                           onClick={() => removeFabricated(i)}
                           aria-label={t('settings.agent.fabricatedDeleteAria', { n: i + 1 })}
                         >
                           ×
-                        </button>
+                        </Button>
                       </div>
                     ))}
                   </div>
-                  <button className="settings-btn fabricated-add" onClick={addFabricated}>
+                  <Button variant="raised" size="md" className="settings-btn fabricated-add" onClick={addFabricated}>
                     {t('settings.agent.addMessage')}
-                  </button>
+                  </Button>
                 </div>
                 {agentError && <div className="settings-error">{agentError}</div>}
                 {agentTip && <div className="settings-tip">{agentTip}</div>}

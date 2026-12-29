@@ -1,4 +1,5 @@
-import { forwardRef, useEffect, useRef, useState } from 'react';
+import Button from './Button';
+import { forwardRef, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { useTranslation } from 'react-i18next';
 import { uploadImageAsset, type GenerateData } from '../api';
@@ -59,17 +60,26 @@ const Composer = forwardRef<ComposerHandle, {
   const uploadedAssetsRef = useRef<SessionAsset[]>([]);
   const taRef = useRef<HTMLTextAreaElement>(null);
   const highlightRef = useRef<HTMLDivElement>(null);
+  const fileInputRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
     uploadedAssetsRef.current = [];
     setUploadError(null);
   }, [sessionId]);
 
+  useLayoutEffect(() => {
+    const textarea = taRef.current;
+    if (!textarea) return;
+    textarea.style.height = 'auto';
+    textarea.style.height = `${Math.min(220, Math.max(40, textarea.scrollHeight))}px`;
+  }, [value]);
+
   const canSend = value.trim().length > 0 && !disabled;
 
   const clampSize = (v: number) => Math.min(sizeCfg.max, Math.max(sizeCfg.min, v));
   // 当前比例+尺寸对应的像素预览（智能比例 → null）
   const preview = computeResolution(ratio, size);
+  const sizeProgress = Math.max(0, Math.min(100, ((size - sizeCfg.min) / Math.max(0.0001, sizeCfg.max - sizeCfg.min)) * 100));
   // 「智能」是传给服务端的原始值，仅展示时翻译；计算仍用原始值
   const ratioLabel = (r: string) => (r === '智能' ? t('composer.ratioSmart') : r);
 
@@ -127,6 +137,12 @@ const Composer = forwardRef<ComposerHandle, {
         setUploadError(t('composer.uploadFailed'));
       }
     }
+  };
+
+  const handleFilePick = (event: React.ChangeEvent<HTMLInputElement>) => {
+    const files = Array.from(event.target.files ?? []);
+    event.target.value = '';
+    if (files.length > 0) void uploadImages(files);
   };
 
   const handlePaste = (event: React.ClipboardEvent<HTMLTextAreaElement>) => {
@@ -222,11 +238,126 @@ const Composer = forwardRef<ComposerHandle, {
     <div className="composer">
       {openPanel && <div className="composer-mask" onClick={() => setOpenPanel(null)} />}
 
-      <div className="composer-input-wrap">
+      <div className="composer-toolbar">
+        <div className="composer-mode-wrap">
+          <Button
+            variant="ghost"
+            size="sm"
+            className={`composer-mode${openPanel === 'preference' ? ' open' : ''}`}
+            onClick={() => toggle('preference')}
+            title={t('composer.ratioSizeTitle')}
+          >
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+              <path d="M4 9V5.5A1.5 1.5 0 0 1 5.5 4H9M15 4h3.5A1.5 1.5 0 0 1 20 5.5V9M20 15v3.5a1.5 1.5 0 0 1-1.5 1.5H15M9 20H5.5A1.5 1.5 0 0 1 4 18.5V15" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" />
+              <rect x="8.5" y="8.5" width="7" height="7" rx="1.2" stroke="currentColor" strokeWidth="1.2" opacity=".55" />
+            </svg>
+            {ratioLabel(ratio)} · {formatSize(size)}MP
+            <svg width="12" height="12" viewBox="0 0 12 12" fill="none" aria-hidden="true">
+              <path d="M2.5 4.5 6 8l3.5-3.5" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" />
+            </svg>
+          </Button>
+          <div className="composer-toolbar-spacer" />
+          {openPanel === 'preference' && (
+            <div className="composer-panel pref-panel">
+              <div className="panel-title">{t('composer.ratio')}</div>
+              <div className="pref-ratios">
+                {composer.preferences.ratios.map(r => (
+                  <Button
+                    key={r}
+                    variant="raised"
+                    size="sm"
+                    selected={ratio === r}
+                    className="pref-ratio"
+                    onClick={() => setRatio(r)}
+                  >
+                    {ratioLabel(r)}
+                  </Button>
+                ))}
+              </div>
+
+              <div className="panel-title">{t('composer.size')}</div>
+              <div className="pref-size">
+                <div className="pref-size-row">
+                  <Button
+                    variant="raised"
+                    size="icon"
+                    className="pref-size-btn"
+                    onClick={() => setSize(prev => clampSize(Math.round((prev - sizeCfg.step) / sizeCfg.step) * sizeCfg.step))}
+                    aria-label={t('composer.decreaseSize')}
+                  >
+                    −
+                  </Button>
+                  <div className="pref-size-input-wrap">
+                    <input
+                      className="pref-size-input"
+                      type="number"
+                      min={sizeCfg.min}
+                      max={sizeCfg.max}
+                      step={sizeCfg.step}
+                      value={size}
+                      onChange={e => {
+                        const v = parseFloat(e.target.value);
+                        setSize(Number.isFinite(v) ? clampSize(v) : sizeCfg.default);
+                      }}
+                    />
+                    <span className="pref-size-unit">MP</span>
+                  </div>
+                  <Button
+                    variant="raised"
+                    size="icon"
+                    className="pref-size-btn"
+                    onClick={() => setSize(prev => clampSize(Math.round((prev + sizeCfg.step) / sizeCfg.step) * sizeCfg.step))}
+                    aria-label={t('composer.increaseSize')}
+                  >
+                    +
+                  </Button>
+                </div>
+                <div className="pref-size-slider">
+                  <input
+                    className="pref-size-range"
+                    type="range"
+                    min={sizeCfg.min}
+                    max={sizeCfg.max}
+                    step={sizeCfg.step}
+                    value={size}
+                    style={{ '--range-progress': `${sizeProgress}%` } as React.CSSProperties}
+                    onChange={e => setSize(clampSize(parseFloat(e.target.value)))}
+                  />
+                  <div className="pref-size-ticks" aria-hidden="true">
+                    {Array.from({ length: 11 }, (_, index) => (
+                      <span key={index} className={index === 0 || index === 5 || index === 10 ? 'major' : ''} />
+                    ))}
+                  </div>
+                </div>
+                <div className="pref-size-scale">
+                  <span>{formatSize(sizeCfg.min)}MP</span>
+                  <span>{formatSize(sizeCfg.max)}MP</span>
+                </div>
+                <div className="pref-size-preview">
+                  {preview ? (
+                    <>
+                      <span className="pref-size-preview-px">{preview.width} × {preview.height} px</span>
+                      {preview.capped && (
+                        <span className="pref-size-preview-hint">{t('composer.cappedHint')}</span>
+                      )}
+                    </>
+                  ) : (
+                    <span className="pref-size-preview-hint">{t('composer.smartRatioHint')}</span>
+                  )}
+                </div>
+              </div>
+            </div>
+          )}
+        </div>
+        <div className="composer-toolbar-spacer" />
+      </div>
+
+      <div className="composer-card">
+        <div className="composer-input-wrap">
         {mention && filteredAssets.length > 0 && (
           <div className="mention-popup">
             {filteredAssets.map((asset, i) => (
-              <button
+              <Button
                 key={`${asset.kind}:${asset.url}`}
                 type="button"
                 className={`mention-item${i === mention.index ? ' active' : ''}`}
@@ -240,7 +371,7 @@ const Composer = forwardRef<ComposerHandle, {
                 )}
                 <span className="mention-name">{asset.name}</span>
                 <span className="mention-tag">{asset.kind === 'image' ? t('composer.mentionImage') : t('composer.mentionVideo')}</span>
-              </button>
+              </Button>
             ))}
           </div>
         )}
@@ -279,7 +410,7 @@ const Composer = forwardRef<ComposerHandle, {
           <textarea
             ref={taRef}
             className="composer-input composer-input-editor"
-          rows={2}
+          rows={1}
           placeholder={t('composer.placeholder')}
           value={value}
           onChange={onInputChange}
@@ -368,102 +499,46 @@ const Composer = forwardRef<ComposerHandle, {
       </div>
 
       <div className="composer-bottom">
-        <div className="composer-modes">
-          {/* 生成比例 + 生成尺寸 */}
-          <div className="composer-mode-wrap">
-            <button
-              className={`composer-mode${openPanel === 'preference' ? ' open' : ''}`}
-              onClick={() => toggle('preference')}
-              title={t('composer.ratioSizeTitle')}
-            >
-              {ratioLabel(ratio)} · {formatSize(size)}MP
-              <svg width="12" height="12" viewBox="0 0 12 12" fill="none">
-                <path d="M2.5 4.5 6 8l3.5-3.5" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" />
-              </svg>
-            </button>
-            {openPanel === 'preference' && (
-              <div className="composer-panel pref-panel">
-                <div className="panel-title">{t('composer.ratio')}</div>
-                <div className="pref-ratios">
-                  {composer.preferences.ratios.map(r => (
-                    <button
-                      key={r}
-                      className={`pref-ratio${ratio === r ? ' active' : ''}`}
-                      onClick={() => setRatio(r)}
-                    >
-                      {ratioLabel(r)}
-                    </button>
-                  ))}
-                </div>
-
-                <div className="panel-title">{t('composer.size')}</div>
-                <div className="pref-size">
-                  <div className="pref-size-row">
-                    <button
-                      className="pref-size-btn"
-                      onClick={() => setSize(prev => clampSize(Math.round((prev - sizeCfg.step) / sizeCfg.step) * sizeCfg.step))}
-                      aria-label={t('composer.decreaseSize')}
-                    >
-                      −
-                    </button>
-                    <div className="pref-size-input-wrap">
-                      <input
-                        className="pref-size-input"
-                        type="number"
-                        min={sizeCfg.min}
-                        max={sizeCfg.max}
-                        step={sizeCfg.step}
-                        value={size}
-                        onChange={e => {
-                          const v = parseFloat(e.target.value);
-                          setSize(Number.isFinite(v) ? clampSize(v) : sizeCfg.default);
-                        }}
-                      />
-                      <span className="pref-size-unit">MP</span>
-                    </div>
-                    <button
-                      className="pref-size-btn"
-                      onClick={() => setSize(prev => clampSize(Math.round((prev + sizeCfg.step) / sizeCfg.step) * sizeCfg.step))}
-                      aria-label={t('composer.increaseSize')}
-                    >
-                      +
-                    </button>
-                  </div>
-                  <input
-                    className="pref-size-range"
-                    type="range"
-                    min={sizeCfg.min}
-                    max={sizeCfg.max}
-                    step={sizeCfg.step}
-                    value={size}
-                    onChange={e => setSize(clampSize(parseFloat(e.target.value)))}
-                  />
-                  <div className="pref-size-scale">
-                    <span>{formatSize(sizeCfg.min)}MP</span>
-                    <span>{formatSize(sizeCfg.max)}MP</span>
-                  </div>
-                  <div className="pref-size-preview">
-                    {preview ? (
-                      <>
-                        <span className="pref-size-preview-px">{preview.width} × {preview.height} px</span>
-                        {preview.capped && (
-                          <span className="pref-size-preview-hint">{t('composer.cappedHint')}</span>
-                        )}
-                      </>
-                    ) : (
-                      <span className="pref-size-preview-hint">{t('composer.smartRatioHint')}</span>
-                    )}
-                  </div>
-                </div>
-              </div>
-            )}
+        <div className="composer-actions-left">
+          <input
+            ref={fileInputRef}
+            className="composer-file-input"
+            type="file"
+            accept="image/*"
+            multiple
+            onChange={handleFilePick}
+          />
+          <Button
+            type="button"
+            variant="ghost"
+            size="icon"
+            className="composer-plus-btn"
+            onClick={() => fileInputRef.current?.click()}
+            title={t('composer.addContext')}
+            aria-label={t('composer.addContext')}
+          >
+            <svg width="16" height="16" viewBox="0 0 18 18" fill="none" aria-hidden="true">
+              <path d="M9 3.5v11M3.5 9h11" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" />
+            </svg>
+          </Button>
+          <div className="composer-model" title={t('composer.autoRouteHint')}>
+            <svg className="composer-model-icon" width="16" height="16" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+              <defs>
+                <linearGradient id="composer-spark-gradient" x1="4" y1="3" x2="20" y2="21" gradientUnits="userSpaceOnUse">
+                  <stop stopColor="#8fc0ff" />
+                  <stop offset="1" stopColor="#3a7cf0" />
+                </linearGradient>
+              </defs>
+              <path d="M12 2.2c1.1 5.5 2.7 7.1 8.2 8.2v1.2c-5.5 1.1-7.1 2.7-8.2 8.2h-1.2c-1.1-5.5-2.7-7.1-8.2-8.2v-1.2c5.5-1.1 7.1-2.7 8.2-8.2h1.2Z" fill="url(#composer-spark-gradient)" />
+              <path d="M18.6 3.4c.4 2 1 2.6 3 3v.5c-2 .4-2.6 1-3 3h-.5c-.4-2-1-2.6-3-3v-.5c2-.4 2.6-1 3-3h.5Z" fill="#6aa4ff" />
+            </svg>
+            <span>{t('composer.autoRoute')}</span>
           </div>
-
         </div>
 
         <div className="composer-actions">
           {disabled ? (
-            <button
+            <Button
               className="composer-stop"
               onClick={onStop}
               title={t('composer.stopTitle')}
@@ -471,21 +546,24 @@ const Composer = forwardRef<ComposerHandle, {
             >
               <span className="composer-stop-icon" />
               {t('composer.stop')}
-            </button>
+            </Button>
           ) : (
-            <button
+            <Button
+              variant="primary"
+              size="icon"
               className={`composer-send${canSend ? ' enabled' : ''}`}
               disabled={!canSend}
               onClick={submit}
               title={t('common.send')}
               aria-label={t('common.send')}
             >
-              <svg width="20" height="20" viewBox="0 0 20 20" fill="none">
-                <path d="M10 2.5v11m0 0 4.5-4.5M10 13.5 5.5 9" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" />
+              <svg width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+                <path d="M4.5 11.5 11.5 4.5M6 4.5h5.5V10" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" />
               </svg>
-            </button>
+            </Button>
           )}
         </div>
+      </div>
       </div>
       {previewAsset && createPortal(
         previewAsset.kind === 'image' ? (
