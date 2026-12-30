@@ -47,7 +47,14 @@ import {
   type AnyCanvasEdge,
   type AnyCanvasNode,
 } from './canvas-ops.js';
-import { assembleVideoClips } from './video-assembly.js';
+import {
+  auditCanvasGates,
+  validateCanvasConnectLinks,
+  validateRunCanvasNode,
+  validateStageTransition,
+  type CanvasGateWarning,
+} from './canvas-gates.js';
+import { assembleVideoClips, extractVideoFrame, probeVideoClip } from './video-assembly.js';
 import { TaskQueue } from './tasks/queue.js';
 import type { TaskItem } from './tasks/types.js';
 import { createDirectorMCPServer, type McpServerInstance, type WorkflowRoute } from './mcp/server.js';
@@ -258,6 +265,108 @@ function resolveCanvasMediaFilePath(node: AnyCanvasNode): string | undefined {
     if (existsSync(candidate)) return candidate;
   }
   return undefined;
+}
+
+function resolveCanvasVideoNode(canvasId: string, nodeId: string): {
+  doc: CanvasDocument;
+  node: AnyCanvasNode;
+  filePath: string;
+} {
+  const doc = canvasStore.get(canvasId);
+  if (!doc) throw new Error(`画布不存在: ${canvasId}`);
+  const node = (doc.nodes as AnyCanvasNode[]).find(item => item.id === nodeId);
+  if (!node) throw new Error(`找不到节点: ${nodeId}`);
+  if (node.kind !== 'video') throw new Error(`节点「${node.title || node.id}」不是视频节点（当前类型: ${node.kind}）`);
+  const filePath = resolveCanvasMediaFilePath(node);
+  if (!filePath) throw new Error(`找不到视频节点「${node.title || node.id}」对应的本地视频文件`);
+  return { doc, node, filePath };
+}
+
+async function getCanvasImageView(canvasId: string, nodeId: string) {
+  const doc = canvasStore.get(canvasId);
+  if (!doc) throw new Error(`画布不存在: ${canvasId}`);
+  const node = (doc.nodes as AnyCanvasNode[]).find(n => n.id === nodeId);
+  if (!node) throw new Error(`找不到节点: ${nodeId}`);
+  if (node.kind !== 'image') throw new Error(`节点「${node.title || node.id}」不是图片节点（当前类型: ${node.kind}）`);
+
+  const url = typeof node.url === 'string' ? node.url : '';
+  let data: Buffer;
+  let mimeType = 'image/png';
+  if (url.startsWith('data:')) {
+    const match = /^data:([^;,]+);base64,(.+)$/.exec(url);
+    if (!match?.[1] || !match[2]) throw new Error(`图片节点「${node.title || node.id}」的 data URL 无法解析`);
+    mimeType = match[1];
+    data = Buffer.from(match[2], 'base64');
+  } else {
+    const filePath = resolveCanvasMediaFilePath(node);
+    if (!filePath) throw new Error(`找不到图片节点「${node.title || node.id}」对应的本地图片文件`);
+    const ext = path.extname(filePath).toLowerCase();
+    mimeType = ext === '.jpg' || ext === '.jpeg'
+      ? 'image/jpeg'
+      : ext === '.webp'
+        ? 'image/webp'
+        : ext === '.gif'
+          ? 'image/gif'
+          : 'image/png';
+    data = readFileSync(filePath);
+  }
+
+  return {
+    info: {
+      canvasId: doc.id,
+      nodeId: node.id,
+      title: node.title,
+      selected: node.selected === true,
+      ...(node.stage ? { stage: node.stage } : {}),
+      ...(node.generation?.workflowId ? { workflowId: node.generation.workflowId } : {}),
+      ...(node.naturalWidth && node.naturalHeight ? { width: node.naturalWidth, height: node.naturalHeight } : {}),
+      ...(url && !url.startsWith('data:') ? { url } : {}),
+      mimeType,
+    },
+    image: {
+      dataBase64: data.toString('base64'),
+      mimeType,
+    },
+  };
+}
+
+async function getCanvasVideoInfo(canvasId: string, nodeId: string) {
+  const { doc, node, filePath } = resolveCanvasVideoNode(canvasId, nodeId);
+  const info = await probeVideoClip(filePath);
+  return {
+    canvasId: doc.id,
+    nodeId: node.id,
+    title: node.title,
+    ...(typeof node.url === 'string' && !node.url.startsWith('data:') ? { url: node.url } : {}),
+    ...info,
+  };
+}
+
+async function getCanvasVideoFrame(
+  canvasId: string,
+  nodeId: string,
+  options: { frame?: number; time?: number; format?: 'jpeg' | 'png'; maxDimension?: number } = {},
+) {
+  const { doc, node, filePath } = resolveCanvasVideoNode(canvasId, nodeId);
+  const extracted = await extractVideoFrame(filePath, options);
+  return {
+    info: {
+      canvasId: doc.id,
+      nodeId: node.id,
+      title: node.title,
+      ...(typeof node.url === 'string' && !node.url.startsWith('data:') ? { url: node.url } : {}),
+      ...extracted.info,
+    },
+    frame: {
+      data: extracted.data,
+      dataBase64: extracted.data.toString('base64'),
+      mimeType: extracted.mimeType,
+      width: extracted.width,
+      height: extracted.height,
+      frame: extracted.frame,
+      time: extracted.time,
+    },
+  };
 }
 
 export function validateWorkflowMediaRequirements(
@@ -474,7 +583,7 @@ async function runCanvasNodeTask(
   canvasId: string,
   nodeId: string,
   sessionId?: string,
-): Promise<{ taskId: string; status: string }> {
+): Promise<{ taskId: string; status: string; warnings?: CanvasGateWarning[] }> {
   const doc = canvasStore.get(canvasId);
   if (!doc) throw new Error(`画布不存在: ${canvasId}`);
   const nodes = doc.nodes as AnyCanvasNode[];
@@ -483,6 +592,8 @@ async function runCanvasNodeTask(
   if (!genNode || genNode.kind !== 'generator') {
     throw new Error(`找不到 generator 节点: ${nodeId}`);
   }
+  const specs = await getWorkflows().catch(() => [] as WorkflowSpec[]);
+  const { warnings } = validateRunCanvasNode(doc, nodeId, specs);
   const workflowId = String(genNode.workflowId || genNode.model || '').trim();
   const nodeMap = new Map(nodes.map(n => [n.id, n]));
   const mediaInputs: Record<string, CanvasMediaInputArg | CanvasMediaInputArg[]> = {};
@@ -581,7 +692,11 @@ async function runCanvasNodeTask(
     finishTask('updated', currentTask);
   }
 
-  return { taskId: task.id, status: task.status };
+  return {
+    taskId: task.id,
+    status: task.status,
+    ...(warnings.length ? { warnings } : {}),
+  };
 }
 
 app.post('/api/canvases/:id/nodes/:nodeId/run', async (req, res) => {
@@ -641,25 +756,31 @@ export const mcpServer: McpServerInstance = createDirectorMCPServer(
       },
       setStage: async (id, stage, sessionId) => {
         const existing = ensureCanvasDoc(id);
+        const specs = await getWorkflows().catch(() => [] as WorkflowSpec[]);
+        const { warnings } = validateStageTransition(existing, stage, specs);
         const updated = canvasStore.updateWorkflow(existing.id, { kind: 'short-video', stage });
         if (!updated) throw new Error(`画布不存在: ${id}`);
         broadcastCanvas(updated.id, { type: 'canvas:updated', canvas: updated });
         attachCanvasToSession(sessionId, updated);
-        return { canvas: updated };
+        return { canvas: updated, ...(warnings.length ? { warnings } : {}) };
       },
       addNodes: async (id, inputs, sessionId) => {
         const doc = ensureCanvasDoc(id);
         const res = addCanvasNodes(doc.nodes as AnyCanvasNode[], inputs);
         const canvas = saveAndBroadcastCanvas(doc, res.nodes, doc.edges);
+        const specs = await getWorkflows().catch(() => [] as WorkflowSpec[]);
+        const warnings = auditCanvasGates(canvas, specs);
         attachCanvasToSession(sessionId, canvas);
-        return { canvas, created: res.created };
+        return { canvas, created: res.created, ...(warnings.length ? { warnings } : {}) };
       },
       updateNodes: async (id, updates, sessionId) => {
         const doc = ensureCanvasDoc(id);
         const res = updateCanvasNodes(doc.nodes as AnyCanvasNode[], updates);
         const canvas = saveAndBroadcastCanvas(doc, res.nodes, doc.edges);
+        const specs = await getWorkflows().catch(() => [] as WorkflowSpec[]);
+        const warnings = auditCanvasGates(canvas, specs);
         attachCanvasToSession(sessionId, canvas);
-        return { canvas, updated: res.updated };
+        return { canvas, updated: res.updated, ...(warnings.length ? { warnings } : {}) };
       },
       deleteNodes: async (id, nodeIds, sessionId) => {
         const doc = ensureCanvasDoc(id);
@@ -672,35 +793,11 @@ export const mcpServer: McpServerInstance = createDirectorMCPServer(
         const doc = ensureCanvasDoc(id);
         const nodes = doc.nodes as AnyCanvasNode[];
         const specs = await getWorkflows().catch(() => [] as WorkflowSpec[]);
-        const normalizedLinks = links.map(link => {
-          const target = nodes.find(n => n.id === link.targetId);
-          if (!target || target.kind !== 'generator') return link;
-          const workflowId = String(target.workflowId || target.model || '').trim();
-          const spec = specs.find(item => item.id === workflowId);
-          const mediaInputs = (spec?.inputs ?? [])
-            .filter(input => !input.hidden && (input.kind === 'image' || input.kind === 'video'))
-            .map(input => ({ id: input.id, type: input.type }));
-          if (mediaInputs.length === 0) return link;
-          const rawSlotId = link.targetInputId?.trim();
-          if (!rawSlotId) return link;
-          const exact = mediaInputs.find(input => input.id === rawSlotId);
-          if (exact) {
-            return { ...link, targetInputId: exact.id, append: link.append || exact.type === 'file_list' };
-          }
-          const matched = [...mediaInputs]
-            .sort((a, b) => b.id.length - a.id.length)
-            .find(input => matchesMediaSlotId(rawSlotId, input.id, input.type));
-          if (matched) {
-            return { ...link, targetInputId: matched.id, append: link.append || matched.type === 'file_list' };
-          }
-          throw new Error(
-            `目标节点「${target.title || target.id}」不存在输入槽位 "${rawSlotId}"；可用槽位：${mediaInputs.map(input => input.id).join('、')}（多图 file_list 槽位统一使用槽位 id，不要加 _1/_2 后缀）`,
-          );
-        });
-        const res = connectCanvasNodes(doc.nodes as AnyCanvasNode[], doc.edges as AnyCanvasEdge[], normalizedLinks);
+        const validated = validateCanvasConnectLinks(nodes, doc.edges as AnyCanvasEdge[], links, specs);
+        const res = connectCanvasNodes(doc.nodes as AnyCanvasNode[], doc.edges as AnyCanvasEdge[], validated.links);
         const canvas = saveAndBroadcastCanvas(doc, doc.nodes, res.edges);
         attachCanvasToSession(sessionId, canvas);
-        return { canvas, connected: res.connected };
+        return { canvas, connected: res.connected, ...(validated.warnings.length ? { warnings: validated.warnings } : {}) };
       },
       disconnect: async (id, edgeIds, sessionId) => {
         const doc = ensureCanvasDoc(id);
@@ -710,6 +807,9 @@ export const mcpServer: McpServerInstance = createDirectorMCPServer(
         return { canvas, removed: res.removed };
       },
       runNode: async (id, nodeId, sessionId) => runCanvasNodeTask(id, nodeId, sessionId),
+      imageView: async (id, nodeId) => getCanvasImageView(id, nodeId),
+      videoInfo: async (id, nodeId) => getCanvasVideoInfo(id, nodeId),
+      videoFrame: async (id, nodeId, options) => getCanvasVideoFrame(id, nodeId, options),
     },
     gateway: {
       status: async () => {
@@ -1655,6 +1755,58 @@ app.get('/api/canvases/:id', (req, res) => {
     res.json({ canvas });
   } catch (error) {
     res.status(400).json({ error: (error as Error).message });
+  }
+});
+
+/** 获取画布视频节点元信息（帧数 / 帧率 / 时长 / 分辨率等） */
+app.get('/api/canvases/:id/nodes/:nodeId/video-info', async (req, res) => {
+  try {
+    const info = await getCanvasVideoInfo(req.params.id, req.params.nodeId);
+    res.json({ ok: true, ...info });
+  } catch (error) {
+    const message = (error as Error).message;
+    const status = /不存在|找不到/.test(message) ? 404 : 400;
+    res.status(status).json({ error: message });
+  }
+});
+
+/** 抽取画布视频节点任意一帧（?frame=N 或 ?time=秒；默认第 0 帧），返回图片二进制 */
+app.get('/api/canvases/:id/nodes/:nodeId/frame', async (req, res) => {
+  try {
+    const frameRaw = typeof req.query.frame === 'string' && req.query.frame.trim() ? Number(req.query.frame) : undefined;
+    const timeRaw = typeof req.query.time === 'string' && req.query.time.trim() ? Number(req.query.time) : undefined;
+    if (frameRaw !== undefined && (!Number.isFinite(frameRaw) || !Number.isInteger(frameRaw))) {
+      res.status(400).json({ error: 'frame 必须是非负整数' });
+      return;
+    }
+    if (timeRaw !== undefined && (!Number.isFinite(timeRaw) || timeRaw < 0)) {
+      res.status(400).json({ error: 'time 必须是非负秒数' });
+      return;
+    }
+    const format = req.query.format === 'png' ? 'png' : 'jpeg';
+    const maxDimensionRaw = typeof req.query.maxDimension === 'string' && req.query.maxDimension.trim()
+      ? Number(req.query.maxDimension)
+      : undefined;
+    const result = await getCanvasVideoFrame(req.params.id, req.params.nodeId, {
+      ...(frameRaw !== undefined ? { frame: frameRaw } : {}),
+      ...(frameRaw === undefined && timeRaw !== undefined ? { time: timeRaw } : {}),
+      format,
+      ...(maxDimensionRaw !== undefined && Number.isFinite(maxDimensionRaw) && maxDimensionRaw > 0
+        ? { maxDimension: maxDimensionRaw }
+        : {}),
+    });
+    res.setHeader('Content-Type', result.frame.mimeType);
+    res.setHeader('Cache-Control', 'no-store');
+    res.setHeader('X-Video-Frame', String(result.frame.frame));
+    res.setHeader('X-Video-Time', result.frame.time.toFixed(3));
+    res.setHeader('X-Video-Fps', String(result.info.fps));
+    res.setHeader('X-Video-Frame-Count', String(result.info.frameCount));
+    res.setHeader('X-Video-Duration', String(result.info.duration));
+    res.send(result.frame.data);
+  } catch (error) {
+    const message = (error as Error).message;
+    const status = /不存在|找不到/.test(message) ? 404 : 400;
+    res.status(status).json({ error: message });
   }
 });
 

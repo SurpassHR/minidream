@@ -10,10 +10,47 @@ import {
   validateWorkflowForm,
 } from '../workflow-form.js';
 import type { ErrorLogStore } from '../error-log.js';
+import type { VideoClipInfo } from '../video-assembly.js';
 import { summarizeCanvasForLlm, type AddCanvasNodeInput, type ConnectCanvasInput, type UpdateCanvasNodeInput } from '../canvas-ops.js';
 import type { CanvasDocument, CanvasSummary, ShortVideoStage } from '../canvas-store.js';
 import { SHORT_VIDEO_STAGES } from '../canvas-store.js';
+import { auditCanvasGates, type CanvasGateWarning } from '../canvas-gates.js';
 import type { JsonRpcResponse, McpCallToolResult, McpToolDescriptor } from './types.js';
+
+export interface CanvasVideoInfo extends VideoClipInfo {
+  canvasId: string;
+  nodeId: string;
+  title: string;
+  url?: string;
+}
+
+export interface CanvasVideoFrameOptions {
+  frame?: number;
+  time?: number;
+  format?: 'jpeg' | 'png';
+  maxDimension?: number;
+}
+
+export interface CanvasVideoFrameResult {
+  info: CanvasVideoInfo;
+  frame: {
+    data?: Buffer;
+    dataBase64: string;
+    mimeType: string;
+    width: number;
+    height: number;
+    frame: number;
+    time: number;
+  };
+}
+
+export interface CanvasImageViewResult {
+  info: Record<string, unknown>;
+  image: {
+    dataBase64: string;
+    mimeType: string;
+  };
+}
 
 export interface CanvasMcpBridge {
   list(): CanvasSummary[];
@@ -23,17 +60,17 @@ export interface CanvasMcpBridge {
     sessionId?: string,
   ): Promise<{ canvas: CanvasDocument }>;
   get(id: string): CanvasDocument | null;
-  setStage(id: string, stage: ShortVideoStage, sessionId?: string): Promise<{ canvas: CanvasDocument }>;
+  setStage(id: string, stage: ShortVideoStage, sessionId?: string): Promise<{ canvas: CanvasDocument; warnings?: CanvasGateWarning[] }>;
   addNodes(
     id: string,
     nodes: AddCanvasNodeInput[],
     sessionId?: string,
-  ): Promise<{ canvas: CanvasDocument; created: Array<Record<string, any>> }>;
+  ): Promise<{ canvas: CanvasDocument; created: Array<Record<string, any>>; warnings?: CanvasGateWarning[] }>;
   updateNodes(
     id: string,
     updates: UpdateCanvasNodeInput[],
     sessionId?: string,
-  ): Promise<{ canvas: CanvasDocument; updated: string[] }>;
+  ): Promise<{ canvas: CanvasDocument; updated: string[]; warnings?: CanvasGateWarning[] }>;
   deleteNodes(
     id: string,
     nodeIds: string[],
@@ -43,13 +80,16 @@ export interface CanvasMcpBridge {
     id: string,
     links: ConnectCanvasInput[],
     sessionId?: string,
-  ): Promise<{ canvas: CanvasDocument; connected: Array<Record<string, any>> }>;
+  ): Promise<{ canvas: CanvasDocument; connected: Array<Record<string, any>>; warnings?: CanvasGateWarning[] }>;
   disconnect(
     id: string,
     edgeIds: string[],
     sessionId?: string,
   ): Promise<{ canvas: CanvasDocument; removed: string[] }>;
-  runNode(id: string, nodeId: string, sessionId?: string): Promise<{ taskId: string; status: string }>;
+  runNode(id: string, nodeId: string, sessionId?: string): Promise<{ taskId: string; status: string; warnings?: CanvasGateWarning[] }>;
+  imageView?(id: string, nodeId: string): Promise<CanvasImageViewResult>;
+  videoInfo?(id: string, nodeId: string): Promise<CanvasVideoInfo>;
+  videoFrame?(id: string, nodeId: string, options?: CanvasVideoFrameOptions): Promise<CanvasVideoFrameResult>;
 }
 
 export interface GatewayMcpBridge {
@@ -337,12 +377,16 @@ const MCP_TOOLS: McpToolDescriptor[] = [
   },
   {
     name: 'canvas.update_nodes',
-    description: '修改画布上已有节点的标题、位置、内容、提示词、参数、LoRA 覆盖或工作流。更新 generator 的 LoRA 时把 lora_overrides 写入 paramValues.lora_overrides，也可在更新项顶层直接传 lora_overrides（服务端会归一化落库）',
+    description: '修改画布上已有节点的标题、位置、内容、提示词、参数、LoRA 覆盖、工作流或 image/video 节点的 selected 采用标记（同一 ASSET-x 仅应保留唯一 selected: true）。更新 generator 的 LoRA 时把 lora_overrides 写入 paramValues.lora_overrides，也可在更新项顶层直接传 lora_overrides（服务端会归一化落库）',
     inputSchema: {
       type: 'object',
       properties: {
         canvasId: { type: 'string', description: '画布 ID，缺省为 default' },
-        updates: { type: 'array', description: '更新项数组，每项必须包含 id', items: { type: 'object' } },
+        updates: {
+          type: 'array',
+          description: '更新项数组，每项必须包含 id；image/video 节点支持 selected(boolean) 设置采用版本',
+          items: { type: 'object' },
+        },
       },
       required: ['updates'],
     },
@@ -395,6 +439,46 @@ const MCP_TOOLS: McpToolDescriptor[] = [
       properties: {
         canvasId: { type: 'string', description: '画布 ID，缺省为 default' },
         nodeId: { type: 'string', description: '要执行的 generator 节点 ID' },
+      },
+      required: ['nodeId'],
+    },
+  },
+  {
+    name: 'canvas.image_view',
+    description: '查看画布中某个已生成 image 节点的实际画面（返回元信息与图片内容，用于资产→视频前的视觉复核与 A/B 选片）。nodeId 来自 canvas.get 中 kind=image 的节点',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        canvasId: { type: 'string', description: '画布 ID，缺省为当前会话绑定画布' },
+        nodeId: { type: 'string', description: '图片节点 ID（来自 canvas.get 中 kind=image 的节点）' },
+      },
+      required: ['nodeId'],
+    },
+  },
+  {
+    name: 'canvas.video_info',
+    description: '获取画布中视频节点的元信息：帧数（frameCount）、帧率（fps）、时长（duration 秒）、分辨率（width/height）、是否有音轨（hasAudio）与节点标题。nodeId 来自 canvas.get 中 kind=video 的节点',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        canvasId: { type: 'string', description: '画布 ID，缺省为当前会话绑定画布' },
+        nodeId: { type: 'string', description: '视频节点 ID（来自 canvas.get 中 kind=video 的节点）' },
+      },
+      required: ['nodeId'],
+    },
+  },
+  {
+    name: 'canvas.video_frame',
+    description: '从画布视频节点的任意一帧抽帧并作为图片返回（可直接用于视觉检查画面/动作/连续性）。支持按帧索引 frame（0 起）或时间 time（秒）指定，不传默认第 0 帧。结果同时包含视频元信息与抽帧元信息',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        canvasId: { type: 'string', description: '画布 ID，缺省为当前会话绑定画布' },
+        nodeId: { type: 'string', description: '视频节点 ID' },
+        frame: { type: 'integer', description: '目标帧索引，从 0 开始；与 time 二选一，frame 优先' },
+        time: { type: 'number', description: '目标时间点（秒）；与 frame 二选一' },
+        format: { type: 'string', enum: ['jpeg', 'png'], description: '输出图片格式，默认 jpeg' },
+        maxDimension: { type: 'integer', description: '输出图片最大边长，默认 960' },
       },
       required: ['nodeId'],
     },
@@ -759,10 +843,18 @@ export function createMcpServer(options: McpServerOptions): McpServerInstance {
               text: JSON.stringify({
                 canvasId: result.canvas.id,
                 workflow: result.canvas.workflow,
+                ...(result.warnings?.length ? { warnings: result.warnings } : {}),
               }, null, 2),
             }],
           };
         } catch (err) {
+          options.errorLog?.record({
+            source: 'mcp_tool',
+            code: 'CANVAS_GATE_BLOCKED',
+            sessionId: context?.sessionId,
+            message: `canvas.set_stage 被拦截: ${(err as Error).message}`,
+            details: { canvasId, stage },
+          });
           return { content: [{ type: 'text', text: `错误: ${(err as Error).message}` }], isError: true };
         }
       }
@@ -772,7 +864,18 @@ export function createMcpServer(options: McpServerOptions): McpServerInstance {
         const canvasId = resolveCanvasId(args.canvasId, context?.sessionId);
         const doc = options.canvas.get(canvasId);
         if (!doc) return { content: [{ type: 'text', text: `画布不存在: ${canvasId}` }], isError: true };
-        return { content: [{ type: 'text', text: JSON.stringify(summarizeCanvasForLlm(doc), null, 2) }] };
+        const specs = await getWorkflows().catch(() => [] as WorkflowSpec[]);
+        const warnings = auditCanvasGates(doc, specs);
+        const summary = summarizeCanvasForLlm(doc);
+        return {
+          content: [{
+            type: 'text',
+            text: JSON.stringify({
+              ...summary,
+              ...(warnings.length ? { warnings } : {}),
+            }, null, 2),
+          }],
+        };
       }
 
       case 'canvas.add_nodes': {
@@ -788,6 +891,7 @@ export function createMcpServer(options: McpServerOptions): McpServerInstance {
               text: JSON.stringify({
                 canvasId: result.canvas.id,
                 created: result.created.map(n => ({ id: n.id, kind: n.kind, title: n.title, stage: n.stage, x: n.x, y: n.y })),
+                ...(result.warnings?.length ? { warnings: result.warnings } : {}),
               }, null, 2),
             }],
           };
@@ -803,7 +907,16 @@ export function createMcpServer(options: McpServerOptions): McpServerInstance {
         if (updates.length === 0) return { content: [{ type: 'text', text: '错误: updates 必须为非空数组' }], isError: true };
         try {
           const result = await options.canvas.updateNodes(canvasId, updates, context?.sessionId);
-          return { content: [{ type: 'text', text: JSON.stringify({ canvasId: result.canvas.id, updated: result.updated }, null, 2) }] };
+          return {
+            content: [{
+              type: 'text',
+              text: JSON.stringify({
+                canvasId: result.canvas.id,
+                updated: result.updated,
+                ...(result.warnings?.length ? { warnings: result.warnings } : {}),
+              }, null, 2),
+            }],
+          };
         } catch (err) {
           return { content: [{ type: 'text', text: `错误: ${(err as Error).message}` }], isError: true };
         }
@@ -828,8 +941,24 @@ export function createMcpServer(options: McpServerOptions): McpServerInstance {
         if (links.length === 0) return { content: [{ type: 'text', text: '错误: links 必须为非空数组' }], isError: true };
         try {
           const result = await options.canvas.connect(canvasId, links, context?.sessionId);
-          return { content: [{ type: 'text', text: JSON.stringify({ canvasId: result.canvas.id, connected: result.connected }, null, 2) }] };
+          return {
+            content: [{
+              type: 'text',
+              text: JSON.stringify({
+                canvasId: result.canvas.id,
+                connected: result.connected,
+                ...(result.warnings?.length ? { warnings: result.warnings } : {}),
+              }, null, 2),
+            }],
+          };
         } catch (err) {
+          options.errorLog?.record({
+            source: 'mcp_tool',
+            code: 'CANVAS_GATE_BLOCKED',
+            sessionId: context?.sessionId,
+            message: `canvas.connect 被拦截: ${(err as Error).message}`,
+            details: { canvasId, links },
+          });
           return { content: [{ type: 'text', text: `错误: ${(err as Error).message}` }], isError: true };
         }
       }
@@ -854,6 +983,97 @@ export function createMcpServer(options: McpServerOptions): McpServerInstance {
         try {
           const result = await options.canvas.runNode(canvasId, nodeId, context?.sessionId);
           return { content: [{ type: 'text', text: JSON.stringify({ canvasId, nodeId, ...result }, null, 2) }] };
+        } catch (err) {
+          options.errorLog?.record({
+            source: 'mcp_tool',
+            code: 'CANVAS_GATE_BLOCKED',
+            sessionId: context?.sessionId,
+            message: `canvas.run_node 被拦截: ${(err as Error).message}`,
+            details: { canvasId, nodeId },
+          });
+          return { content: [{ type: 'text', text: `错误: ${(err as Error).message}` }], isError: true };
+        }
+      }
+
+      case 'canvas.image_view': {
+        if (!options.canvas?.imageView) return { content: [{ type: 'text', text: '画布图片查看能力未启用' }], isError: true };
+        const canvasId = resolveCanvasId(args.canvasId, context?.sessionId);
+        const nodeId = typeof args.nodeId === 'string' ? args.nodeId.trim() : '';
+        if (!nodeId) return { content: [{ type: 'text', text: '错误: nodeId 为必填参数' }], isError: true };
+        try {
+          const result = await options.canvas.imageView(canvasId, nodeId);
+          return {
+            content: [
+              { type: 'text', text: JSON.stringify({ ok: true, ...result.info }, null, 2) },
+              { type: 'image', data: result.image.dataBase64, mimeType: result.image.mimeType },
+            ],
+          };
+        } catch (err) {
+          return { content: [{ type: 'text', text: `错误: ${(err as Error).message}` }], isError: true };
+        }
+      }
+
+      case 'canvas.video_info': {
+        if (!options.canvas?.videoInfo) return { content: [{ type: 'text', text: '画布视频信息能力未启用' }], isError: true };
+        const canvasId = resolveCanvasId(args.canvasId, context?.sessionId);
+        const nodeId = typeof args.nodeId === 'string' ? args.nodeId.trim() : '';
+        if (!nodeId) return { content: [{ type: 'text', text: '错误: nodeId 为必填参数' }], isError: true };
+        try {
+          const info = await options.canvas.videoInfo(canvasId, nodeId);
+          return { content: [{ type: 'text', text: JSON.stringify(info, null, 2) }] };
+        } catch (err) {
+          return { content: [{ type: 'text', text: `错误: ${(err as Error).message}` }], isError: true };
+        }
+      }
+
+      case 'canvas.video_frame': {
+        if (!options.canvas?.videoFrame) return { content: [{ type: 'text', text: '画布视频抽帧能力未启用' }], isError: true };
+        const canvasId = resolveCanvasId(args.canvasId, context?.sessionId);
+        const nodeId = typeof args.nodeId === 'string' ? args.nodeId.trim() : '';
+        if (!nodeId) return { content: [{ type: 'text', text: '错误: nodeId 为必填参数' }], isError: true };
+        if (args.frame !== undefined && (typeof args.frame !== 'number' || !Number.isInteger(args.frame))) {
+          return { content: [{ type: 'text', text: '错误: frame 必须是非负整数' }], isError: true };
+        }
+        if (args.frame !== undefined && args.frame < 0) {
+          return { content: [{ type: 'text', text: '错误: frame 必须是非负整数' }], isError: true };
+        }
+        if (args.time !== undefined && (typeof args.time !== 'number' || !Number.isFinite(args.time) || args.time < 0)) {
+          return { content: [{ type: 'text', text: '错误: time 必须是非负秒数' }], isError: true };
+        }
+        const format = args.format === 'png' ? 'png' : 'jpeg';
+        const maxDimension = typeof args.maxDimension === 'number' && Number.isFinite(args.maxDimension) && args.maxDimension > 0
+          ? Math.round(args.maxDimension)
+          : undefined;
+        try {
+          const result = await options.canvas.videoFrame(canvasId, nodeId, {
+            ...(args.frame !== undefined ? { frame: args.frame as number } : {}),
+            ...(args.frame === undefined && args.time !== undefined ? { time: args.time as number } : {}),
+            format,
+            ...(maxDimension !== undefined ? { maxDimension } : {}),
+          });
+          return {
+            content: [
+              {
+                type: 'text',
+                text: JSON.stringify({
+                  ok: true,
+                  ...result.info,
+                  extractedFrame: {
+                    frame: result.frame.frame,
+                    time: result.frame.time,
+                    width: result.frame.width,
+                    height: result.frame.height,
+                    mimeType: result.frame.mimeType,
+                  },
+                }, null, 2),
+              },
+              {
+                type: 'image',
+                data: result.frame.dataBase64,
+                mimeType: result.frame.mimeType,
+              },
+            ],
+          };
         } catch (err) {
           return { content: [{ type: 'text', text: `错误: ${(err as Error).message}` }], isError: true };
         }

@@ -330,6 +330,7 @@ export interface UpdateCanvasNodeInput {
   lora_overrides?: unknown;
   loraOverrides?: unknown;
   ratio?: string;
+  selected?: boolean;
 }
 
 export function updateCanvasNodes(
@@ -352,6 +353,8 @@ export function updateCanvasNodes(
     if (node.kind === 'text') {
       if (patch.content !== undefined) next.content = patch.content;
       if (patch.tone !== undefined) next.tone = patch.tone;
+    } else if (node.kind === 'image' || node.kind === 'video') {
+      if (typeof patch.selected === 'boolean') next.selected = patch.selected;
     } else if (node.kind === 'generator') {
       if (patch.providerId !== undefined) next.providerId = patch.providerId;
       if (patch.workflowId !== undefined) {

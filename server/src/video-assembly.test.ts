@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { promisify } from 'node:util';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { assembleVideoClips, checkFfmpegAvailable, probeVideoClip } from './video-assembly.js';
+import { assembleVideoClips, checkFfmpegAvailable, extractVideoFrame, probeVideoClip } from './video-assembly.js';
 
 const execFileAsync = promisify(execFile);
 
@@ -58,6 +58,31 @@ describe('video-assembly', () => {
     expect(probed.height).toBe(180);
     expect(probed.hasAudio).toBe(true);
     expect(probed.duration).toBeGreaterThan(0.8);
+    expect(probed.fps).toBeGreaterThan(0);
+    expect(probed.frameCount).toBeGreaterThan(0);
+  });
+
+  it('probes frame rate/count and extracts arbitrary frames by index or time', async () => {
+    if (!hasFfmpeg) return;
+    const info = await probeVideoClip(clipSilentLandscape);
+    expect(info.fps).toBeGreaterThan(23);
+    expect(info.fps).toBeLessThan(25);
+    expect(info.frameCount).toBeGreaterThanOrEqual(12);
+
+    const byFrame = await extractVideoFrame(clipSilentLandscape, { frame: 5, maxDimension: 160 });
+    expect(byFrame.mimeType).toBe('image/jpeg');
+    expect(byFrame.data.length).toBeGreaterThan(0);
+    expect(byFrame.frame).toBe(5);
+    expect(byFrame.width).toBe(160);
+    expect(byFrame.height).toBe(90);
+    expect(byFrame.info.frameCount).toBe(info.frameCount);
+
+    const byTime = await extractVideoFrame(clipSilentLandscape, { time: 0.25, format: 'png' });
+    expect(byTime.mimeType).toBe('image/png');
+    expect(byTime.data.length).toBeGreaterThan(0);
+    expect(byTime.frame).toBeGreaterThanOrEqual(5);
+
+    await expect(extractVideoFrame(clipSilentLandscape, { frame: 9999 })).rejects.toThrow('帧索引超出范围');
   });
 
   it('rejects empty clip list', async () => {

@@ -389,12 +389,34 @@ export function describeTraceTool(name: string, args?: Record<string, unknown>):
         runningKey: 'chat.trace.runningGeneric',
         target: stringArg(args, ['nodeId']) ?? canvasId,
       };
+    case 'canvas.set_stage':
     case 'canvas.update_workflow':
       return {
         category: 'canvas',
         verbKey: 'chat.trace.toolCanvasUpdateWorkflow',
         runningKey: 'chat.trace.runningGeneric',
         target: stringArg(args, ['stage']) ?? canvasId,
+      };
+    case 'canvas.image_view':
+      return {
+        category: 'file-read',
+        verbKey: 'chat.trace.toolCanvasImageView',
+        runningKey: 'chat.trace.runningRead',
+        target: stringArg(args, ['nodeId']) ?? canvasId,
+      };
+    case 'canvas.video_info':
+      return {
+        category: 'canvas',
+        verbKey: 'chat.trace.toolCanvasVideoInfo',
+        runningKey: 'chat.trace.runningGeneric',
+        target: stringArg(args, ['nodeId']) ?? canvasId,
+      };
+    case 'canvas.video_frame':
+      return {
+        category: 'file-read',
+        verbKey: 'chat.trace.toolCanvasVideoFrame',
+        runningKey: 'chat.trace.runningRead',
+        target: stringArg(args, ['nodeId']) ?? canvasId,
       };
     case 'gateway.status':
     case 'gateway_status':

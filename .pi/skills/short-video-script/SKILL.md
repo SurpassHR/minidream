@@ -46,9 +46,20 @@ description: AI 短视频剧本与分镜拆解 Skill：将用户的简单构思�
 - **引用资产代号**（场景/人物/动物/物品；视频阶段会把对应真实资产图连接到 ref2v 节点）
 - **场景与参考图安排**（本镜以哪个/哪些资产图作为 ref2v 参考输入，按模型输入槽位顺序说明）
 - **动作与运镜**（连续自然的时间线，描述参考图中的主体在场景里的动作、表情、镜头运动，避免无意义切镜与瞬移）
-- **视频模型参数建议**（按目标模型 workflow.skill 的必填参数，如 `megapixels`、`option` 等给出本镜取值）
+- **视频模型参数建议**（必须按目标模型 `workflow.form` 的字段名与实际数值填写，例如 `megapixels: 1.0`、`option: "9:16"`；**禁止写“中高档”“高清”等模糊描述**，建点后核对节点 `paramValues` 并向用户汇报与脚本表的差异）
 - **Ref2V 提示词要点**（六段式：subject_definitions / summary / retention_analysis / detailed_description / overall_soundscape / non_diegetic_music；参考图用 <Picture N>、主体用 <Subject N> 标注）
 - **声音设计**（环境音 / 物理音效 / 逐字对白原话 / 配乐情绪）
+
+## 阶段闸门清单（进入 video 阶段与运行前必查）
+
+平台已对部分硬性条件做了自动拦截/警告，仍须按以下清单逐项核对：
+
+1. **资产完整生成**：所有被引用的资产（场景空镜 / 人物 / 动物 / 物品）生成器都必须已产出真实 `image` 节点；禁止带着 `idle` 资产进入 `video` 阶段（`canvas.set_stage({ stage: "video" })` 会硬性拦截）。
+2. **视觉复核（不可跳过）**：从 `asset` 进入 `video` 前，必须调用 `canvas.image_view`（或基于上下文附带的真实图片）逐张检查画质、一致性、是否符合空镜/白底要求，严禁不看图直接盲连。
+3. **`selected` 唯一性与 A/B 同源约定**：同一 `ASSET-x` 下有且只有 1 张 `selected: true` 的 `image` 节点。若存在多模型 A/B 对照（如 KREA2 与 Moss 两版），必须用 `canvas.update_nodes({ updates: [{ id, selected: false }] })` 取消未采用版本的 `selected`；同一镜头应整套采用同一模型系列，禁止“场景用 A、人物用 B”的跨模型混采（否则会触发 `CROSS_MODEL_MIXING` / `DUPLICATE_ASSET_SELECTED` 警告）。
+4. **槽位 ID 逐字对齐**：`canvas.connect` 的 `targetInputId` 必须逐字复制自 `workflow.form`；多图 `file_list` 槽位（如 `images`）统一使用原槽位 id 并设 `append: true`，严禁自造 `images_1`/`images_2` 后缀（平台会硬性拒绝）。
+5. **`<Picture N>` 与连线一一对应**：提示词中出现的 `<Picture 1>`、`<Picture 2>`… 数量和最大编号必须与该节点实际连接的参考图数量严格一致（`canvas.run_node` 会硬性拦截）。
+6. **参数可追溯**：脚本表的参数建议必须落成节点 `paramValues` 的实际值（留意平台 `IMPLICIT_DEFAULT_PARAM` 警告）；在运行视频节点前向用户简明回报任何与脚本建议不一致的参数。
 
 ## 衔接规则
 

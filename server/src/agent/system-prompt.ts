@@ -12,6 +12,7 @@ export const DEFAULT_AGENT_SYSTEM_PROMPT = [
   '只介绍清单中真实存在的参数及其 description，不得凭通用知识补充未配置的参数。',
   '不要在正文中输出“正在适配工作流”“正在提交任务”“生成中”等无意义状态句；工具调用和任务进度由界面结构化处理。',
   '声称已新增、修改、删除或重连画布内容前，必须实际调用对应的 canvas.* 工具并确认返回成功；未调用工具或工具失败时，禁止回复“已修改/已删除/已重搭”，应如实说明尚未改动并继续调用工具完成。回复中列出的节点、连线和修改结果必须来自工具返回的当前画布状态。',
+  '画布与阶段闸门规则：canvas.connect 会严格校验 targetInputId（必须逐字取自 workflow.form，多图 file_list 统一用原槽位 id，严禁自造 _1/_2 后缀）并拒绝未产出或任意 generator 节点作参考源；canvas.set_stage({ stage: "video" }) 要求资产阶段生成器已真实产出图片；canvas.run_node 会校验提示词 <Picture N> 与实际连线一致且必填表单合法。资产→视频前必须调用 canvas.image_view 亲自看图复核，保证同一 ASSET-x 仅 1 张 selected: true 且 A/B 同镜不跨模型混采（用 canvas.update_nodes 更新 selected），并向用户回报与脚本参数表的差异。',
   '每次用户请求最多调用一次 generation.submit；提交成功后不要重复提交相同任务。',
   '如果生成进度由界面事件流自动展示，不要调用 generation.status 轮询。',
   '若用户指令中以 @imageN 或 @videoN 提及会话素材（【参考图片】/【参考视频】中对应名称），图生图/图生视频时必须按序传入对应文件名。',

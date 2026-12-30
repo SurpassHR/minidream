@@ -116,7 +116,7 @@ describe('Director MCP Server', () => {
     expect(names).toEqual(expect.arrayContaining([
       'skill.list', 'skill.read',
       'workflow.list', 'workflow.form', 'workflow.skill', 'generation.submit', 'generation.status', 'generation.cancel',
-      'canvas.list', 'canvas.run_node', 'gateway.status', 'gateway.models.refresh',
+      'canvas.list', 'canvas.image_view', 'canvas.run_node', 'canvas.video_info', 'canvas.video_frame', 'gateway.status', 'gateway.models.refresh',
     ]));
     expect(names.some(n => n.startsWith('provider.') || n.startsWith('model.'))).toBe(false);
   });
@@ -283,6 +283,38 @@ describe('Director MCP Server', () => {
         connect: async id => ({ canvas: docs.get(id), connected: [] }),
         disconnect: async id => ({ canvas: docs.get(id), removed: [] }),
         runNode: async () => ({ taskId: 't1', status: 'queued' }),
+        videoInfo: async id => ({
+          canvasId: id,
+          nodeId: 'vid-1',
+          title: 'Shot 1',
+          width: 608,
+          height: 1056,
+          duration: 5.166,
+          fps: 24,
+          frameCount: 124,
+          hasAudio: true,
+        }),
+        videoFrame: async id => ({
+          info: {
+            canvasId: id,
+            nodeId: 'vid-1',
+            title: 'Shot 1',
+            width: 608,
+            height: 1056,
+            duration: 5.166,
+            fps: 24,
+            frameCount: 124,
+            hasAudio: true,
+          },
+          frame: {
+            dataBase64: 'aGVsbG8=',
+            mimeType: 'image/jpeg',
+            width: 304,
+            height: 528,
+            frame: 12,
+            time: 0.5,
+          },
+        }),
       },
     });
 
@@ -312,6 +344,26 @@ describe('Director MCP Server', () => {
     const stagePayload = JSON.parse((stageRes.result as { content: Array<{ text: string }> }).content[0]!.text);
     expect(stagePayload.canvasId).toBe('canvas-s1');
     expect(stagePayload.workflow.stage).toBe('asset');
+
+    const infoRes = await canvasMcp.handleRpcMessage({
+      jsonrpc: '2.0',
+      id: 4,
+      method: 'tools/call',
+      params: { name: 'canvas.video_info', arguments: { nodeId: 'vid-1' } },
+    }, { sessionId: 'sess-a' });
+    const infoPayload = JSON.parse((infoRes.result as { content: Array<{ text: string }> }).content[0]!.text);
+    expect(infoPayload).toMatchObject({ canvasId: 'canvas-s1', nodeId: 'vid-1', frameCount: 124, fps: 24, duration: 5.166 });
+
+    const frameRes = await canvasMcp.handleRpcMessage({
+      jsonrpc: '2.0',
+      id: 5,
+      method: 'tools/call',
+      params: { name: 'canvas.video_frame', arguments: { nodeId: 'vid-1', frame: 12 } },
+    }, { sessionId: 'sess-a' });
+    const frameContent = (frameRes.result as { content: Array<{ type: string; text?: string; data?: string; mimeType?: string }> }).content;
+    expect(frameContent[0]!.type).toBe('text');
+    expect(JSON.parse(frameContent[0]!.text!)).toMatchObject({ ok: true, canvasId: 'canvas-s1', nodeId: 'vid-1', extractedFrame: { frame: 12, time: 0.5 } });
+    expect(frameContent[1]).toMatchObject({ type: 'image', data: 'aGVsbG8=', mimeType: 'image/jpeg' });
   });
 
   it('skill.list 与 skill.read 可读取全局 Skill 正文与参考文档，并拒绝非法路径', async () => {

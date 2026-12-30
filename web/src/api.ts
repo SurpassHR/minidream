@@ -1548,6 +1548,41 @@ export async function updateCanvasWorkflow(
   });
 }
 
+export interface CanvasVideoInfo {
+  ok: boolean;
+  canvasId: string;
+  nodeId: string;
+  title: string;
+  url?: string;
+  width: number;
+  height: number;
+  duration: number;
+  fps: number;
+  frameCount: number;
+  hasAudio: boolean;
+}
+
+export async function fetchCanvasVideoInfo(
+  canvasId: string,
+  nodeId: string,
+): Promise<CanvasVideoInfo> {
+  return http(`/api/canvases/${encodeURIComponent(canvasId)}/nodes/${encodeURIComponent(nodeId)}/video-info`);
+}
+
+export function canvasVideoFrameUrl(
+  canvasId: string,
+  nodeId: string,
+  options: { frame?: number; time?: number; format?: 'jpeg' | 'png'; maxDimension?: number } = {},
+): string {
+  const params = new URLSearchParams();
+  if (options.frame !== undefined) params.set('frame', String(options.frame));
+  else if (options.time !== undefined) params.set('time', String(options.time));
+  if (options.format) params.set('format', options.format);
+  if (options.maxDimension !== undefined) params.set('maxDimension', String(options.maxDimension));
+  const query = params.toString();
+  return `/api/canvases/${encodeURIComponent(canvasId)}/nodes/${encodeURIComponent(nodeId)}/frame${query ? `?${query}` : ''}`;
+}
+
 export async function exportCanvasVideo(
   id: string,
   clipNodeIds: string[],

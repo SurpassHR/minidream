@@ -65,8 +65,9 @@ describe('canvas-ops', () => {
       { id: 'e1', sourceId: 'img-1', targetId: 'gen-1', kind: 'reference' },
     ];
 
-    const updated = updateCanvasNodes(nodes, [{ id: 'gen-1', prompt: 'new prompt', title: '新标题' }]);
-    expect(updated.updated).toEqual(['gen-1']);
+    const updated = updateCanvasNodes(nodes, [{ id: 'gen-1', prompt: 'new prompt', title: '新标题' }, { id: 'img-1', selected: false }]);
+    expect(updated.updated).toEqual(['img-1', 'gen-1']);
+    expect(updated.nodes[0]!.selected).toBe(false);
     expect(updated.nodes[1]!.prompt).toBe('new prompt');
     expect(updated.nodes[1]!.title).toBe('新标题');
 

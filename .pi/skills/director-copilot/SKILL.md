@@ -72,15 +72,18 @@ description: 导演工作台项目 Skill：解析创作意图、从模型网关�
    - **场景资产**：每个独立地点/时段/光照至少建 1 张**纯环境空镜**；如镜头需要不同机位或局部区域，可拆成多张空镜（如定场全景 + 区域/细节空镜），但画面中一律不得出现人物、动物、物品资产。可从文生图模型生成首张空镜；需要同一场景的多机位一致性时，改用有参考图槽位的图生图模型，并把真实已生成的空镜节点连接到参考槽位。
    - **人物 / 动物 / 物品资产**：纯白背景的独立资产图，单一主体、完整清晰、无文字。独立首版可用文生图；需要继承已生成场景/角色/物品外观时必须使用带参考图输入的图生图模型，并通过 `canvas.connect` 把**真实已生成且已采用的 `image` 节点**连到参考槽位（如单图参考或双图参考模型），不得只用纯文生图节点后口头宣称“已锁定一致性”。
    - 若网关当前没有可用的图生图模型，必须明确告知用户该限制，不要伪造参考连线或一致性；严禁把尚未生成内容的 `generator` 节点直接连到另一个 `generator` 节点。
-   - **默认先建好节点供用户审阅与微调，不要擅自直接调用 `canvas.run_node`**；停下请用户在右侧分屏检查/调整参数，由用户点击画布运行或确认后你再执行。完成后画布会自动产出真实 `image` 资产节点（同源多版以 `selected: true` 为采用版本）。
+   - **默认先建好节点供用户审阅与微调，不要擅自直接调用 `canvas.run_node`**；停下请用户在右侧分屏检查/调整参数，由用户点击画布运行或确认后你再执行。完成后画布会自动产出真实 `image` 资产节点。
+   - **资产定稿闸门（进入 `video` 阶段前必做）**：
+     - 必须先调用 `canvas.image_view` 逐张查看真实产出的资产图（空镜是否纯净、白底主体是否完整清晰），禁止不看图只按状态盲连；
+     - 同一 `ASSET-x` 有且只能保留 **1 张 `selected: true`**；A/B 多模型对照时同一镜头应整套采用同一模型系列，禁止跨模型混采；用 `canvas.update_nodes` 显式把未采用版本的 `selected` 设为 `false`。
    - **不要为每个分镜场景生成合成图**；场景合成画面由后续 ref2v 根据“场景空镜 + 人物/动物/物品资产图”直接生成视频。
 
 3. **分镜视频（`video`，ref2v）**
-   - **前提：本镜头需要的场景/人物/动物/物品资产图节点已真实生成。**
+   - **前提：本镜头需要的全部场景/人物/动物/物品资产图节点已真实生成且完成视觉复核**（未产出时 `canvas.set_stage({ stage: "video" })` 会硬性拦截）。
    - 确认资产定稿后，先调用 `canvas.set_stage({ stage: "video" })`。
-   - 调用 `workflow.list` 选择 ref2v 视频模型（如 `mmh3-ref2v`，以实际模型列表为准）并调用 `workflow.skill` 读清输入槽位与必填参数。
-   - 为每个镜头在 `stage: "video"` 创建视频 `generator` 节点，用 `canvas.connect` 把**真实且优先 `selected: true` 的资产 `image` 节点**连接到目标参考槽位。
-   - 按 `moody-h3-prompt-writing` 与镜头脚本编写该镜视频提示词（编写前先调用 `skill.read({ id: "moody-h3-prompt-writing" })`，需要细则时再读 `refFile: "full-reference-guide.md"`；六段式英文 Ref2V 格式，参考图 `<Picture 1>/<Picture 2>…`、主体 `<Subject 1>/<Subject 2>…` 与真实连线一一对应；**禁止只写普通中文场景描述**），显式填写所有必填参数。
+   - 调用 `workflow.list` 选择 ref2v 视频模型（如 `mmh3-ref2v`，以实际模型列表为准），先调用 `workflow.form` 获取真实槽位 id 与必填参数，再调用 `workflow.skill` 读清规则。
+   - 为每个镜头在 `stage: "video"` 创建视频 `generator` 节点，用 `canvas.connect` 把**真实且唯一 `selected: true` 的资产 `image` 节点**连接到目标参考槽位：**`targetInputId` 必须逐字取自 `workflow.form`（多图 `file_list` 槽位统一传原槽位 id，禁止拼 `_1/_2` 后缀）**。
+   - 按 `moody-h3-prompt-writing` 与镜头脚本编写该镜视频提示词（编写前先调用 `skill.read({ id: "moody-h3-prompt-writing" })`，需要细则时再读 `refFile: "full-reference-guide.md"`；六段式英文 Ref2V 格式，参考图 `<Picture 1>/<Picture 2>…`、主体 `<Subject 1>/<Subject 2>…` **必须与实际连线数量和顺序严格一一对应**；**禁止只写普通中文场景描述**），显式填写全部必填与关键参数（勿留空回落隐式默认值），并向用户回报与脚本表的参数差异。
    - **默认先建好节点并连线供用户审阅，不要擅自直接调用 `canvas.run_node`**；待用户在分屏检查提示词/连线并确认后再逐镜/分批执行。
 
 4. **成片组装（`assembly`）**
@@ -106,8 +109,11 @@ description: 导演工作台项目 Skill：解析创作意图、从模型网关�
 - `canvas.create`：新建独立工作流画布（传 `title`、可选 `kind: "short-video"`、`stage: "script"`），自动绑定会话并在生成页右侧展开分屏。
 - `canvas.set_stage`：显式切换画布当前所处创作阶段（`concept` / `script` / `asset` / `video` / `assembly`），实时同步右侧分屏阶段栏。
 - `canvas.list` / `canvas.get`：列出画布或读取指定画布的精简结构（含 `workflow` 阶段、节点 `stage`、`selected` 采用标记、提示词、状态、连线）。
-- `canvas.add_nodes` / `canvas.update_nodes` / `canvas.delete_nodes`：在画布上增删改 `text`（剧本/笔记）与 `generator`（文生图/场景/视频）节点；支持 `stage: "script" | "asset" | "scene" | "video"` 自动分列排布；generator 节点的 LoRA 覆盖写入 `paramValues.lora_overrides`（节点顶层 `lora_overrides` 也会归一化落库）。
-- `canvas.connect` / `canvas.disconnect`：将**真实已生成的 `image`/`video` 节点**连接到下游 `generator` 参考槽位（或断开连线）。`targetInputId` 必须使用 `workflow.form` 返回的真实槽位 id；`file_list` 多图槽位（如 `images`）每条连线都传同一个槽位 id，顺序即连接顺序，**不要自造 `images_1`/`images_2` 等后缀**。
-- `canvas.run_node`：触发指定 `generator` 节点执行（自动合并节点 `paramValues.lora_overrides` 与网关预设），完成后自动在画布产出真实 `image`/`video` 结果节点并推送实时 SSE 更新。
+- `canvas.add_nodes` / `canvas.update_nodes` / `canvas.delete_nodes`：在画布上增删改 `text`（剧本/笔记）与 `generator`（文生图/场景/视频）节点，并支持在 `canvas.update_nodes` 中修改 `image`/`video` 节点的 `selected` 采用标记（同一 `ASSET-x` 保持唯一）。支持 `stage: "script" | "asset" | "scene" | "video"` 自动分列排布；generator 节点的 LoRA 覆盖写入 `paramValues.lora_overrides`（节点顶层 `lora_overrides` 也会归一化落库）。
+- `canvas.connect` / `canvas.disconnect`：将**真实已生成的 `image`/`video` 节点**连接到下游 `generator` 参考槽位（或断开连线）。`targetInputId` 必须逐字使用 `workflow.form` 返回的真实槽位 id；`file_list` 多图槽位（如 `images`）每条连线都传同一个槽位 id，顺序即连接顺序，**严禁自造 `images_1`/`images_2` 等后缀**，也禁止把任何 `generator` 节点连为参考源（平台会硬性拒绝并列出合法槽位/产出节点）。
+- `canvas.run_node`：触发指定 `generator` 节点执行（自动校验 `<Picture N>` 与连线一致、槽位必填与 `workflow.form` 合法性，并合并 `paramValues.lora_overrides` 与网关预设），完成后自动在画布产出真实 `image`/`video` 结果节点并推送实时 SSE 更新。
+- `canvas.image_view`：查看画布 `image` 节点的实际画面（返回元信息与图片本体；资产→视频前的视觉复核与 A/B 选片必用）。
+- `canvas.video_info`：获取画布视频节点的元信息（帧数 `frameCount`、帧率 `fps`、时长 `duration`、分辨率、是否有音轨）；检查视频质量或剪辑节奏前可先调用。
+- `canvas.video_frame`：从画布视频节点抽取任意帧（`frame` 帧索引从 0 开始，或 `time` 秒；默认第 0 帧），返回抽帧元信息与图片本体；可用于直接目视检查视频画面/动作/连续性。
 - `gateway.status` / `gateway.models.refresh`：查看网关连接状态或刷新模型目录。
 - 状态和产物会由工作台事件流推送，不要反复轮询，除非工具列表明确提供状态查询且确有必要。
