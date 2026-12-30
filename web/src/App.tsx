@@ -752,6 +752,10 @@ export default function App() {
           if (event.type === 'agent:reply_done' || event.type === 'agent:end') {
             setAgentReplyDone(true);
           }
+          if (event.type === 'agent:error' || event.type === 'agent:end') {
+            setSending(false);
+            setAgentReplyDone(true);
+          }
           if (event.type === 'session:renamed') {
             setConversations(prev =>
               prev.map(c => (c.id === event.sessionId ? { ...c, title: event.title } : c)),
@@ -818,6 +822,7 @@ export default function App() {
 
     let sid = activeConv;
     let receivedStreamContent = false;
+    let sawAgentEnd = false;
 
     try {
       await sendChatStream(
@@ -831,6 +836,15 @@ export default function App() {
         },
         event => {
           if (event.type === 'agent:reply_done') {
+            setAgentReplyDone(true);
+          }
+          if (event.type === 'agent:error') {
+            setSending(false);
+            setAgentReplyDone(true);
+          }
+          if (event.type === 'agent:end') {
+            sawAgentEnd = true;
+            setSending(false);
             setAgentReplyDone(true);
           }
           if (
@@ -1032,6 +1046,19 @@ export default function App() {
         },
         streamAbort.signal,
       );
+
+      // 流结束但没有收到 agent:end 时，兜底标记错误并结束执行状态
+      if (!sawAgentEnd && !streamAbort.signal.aborted) {
+        setMessages(latest => latest.map((m, i) => {
+          if (i !== latest.length - 1 || m.role !== 'assistant') return m;
+          if ((m.stages ?? []).some(stage => stage.type === 'error')) return m;
+          return {
+            ...m,
+            status: undefined,
+            stages: [...(m.stages ?? []), { type: 'error', logs: [t('app.streamEndNoOutput')] }],
+          };
+        }));
+      }
 
       // 流结束，将最后完整的助手消息持久化落盘（仅当仍停留在该流所属会话时，
       // 避免把当前展示会话的最后一条消息写进 sid 的会话文件）

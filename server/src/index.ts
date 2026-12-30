@@ -2520,6 +2520,7 @@ app.post('/api/chat', async (req, res) => {
     const taskUnsubscribes: Array<() => void> = [];
     const agentController = new AbortController();
     let agentDone = false;
+    let agentError: string | undefined;
     let activeTaskCount = 0;
     let responseEnded = false;
     let responseConnected = true;
@@ -2690,7 +2691,9 @@ app.post('/api/chat', async (req, res) => {
       runFinalized = true;
       const canceled = agentController.signal.aborted;
       sessionTrace = applyTraceEvent(sessionTrace, { type: 'agent:end', canceled });
-      const stages = canceled ? [{ type: 'error', logs: ['对话已终止'] }] : undefined;
+      const stages = agentError
+        ? [{ type: 'error' as const, logs: [agentError] }]
+        : canceled ? [{ type: 'error', logs: ['对话已终止'] }] : undefined;
       const finalAssistant: StoredMessage = {
         role: 'assistant',
         content: fullText || (canceled ? '对话已终止。' : ''),
@@ -3005,13 +3008,30 @@ app.post('/api/chat', async (req, res) => {
             }
 
           } else if (evt.type === 'error') {
-            sendEvent('agent:error', { error: evt.error });
+            const message = evt.error || 'Agent 流错误';
+            agentError = message;
+            sendEvent('agent:error', { error: message });
+            errorLogStore.record({
+              source: 'agent',
+              code: 'AGENT_STREAM_ERROR',
+              sessionId: sid,
+              message,
+              details: { phase: 'runAgentStream' },
+            });
           }
         },
       });
     } catch (err: any) {
       if (!agentController.signal.aborted) {
-        sendEvent('agent:error', { error: err.message || String(err) });
+        const message = err?.message || String(err);
+        agentError = message;
+        sendEvent('agent:error', { error: message });
+        errorLogStore.record({
+          source: 'agent',
+          code: 'AGENT_STREAM_EXCEPTION',
+          sessionId: sid,
+          message,
+        });
       }
     } finally {
       const pending = pendingGeneration as { tool: NonNullable<AgentStreamEvent['tool']> } | null;

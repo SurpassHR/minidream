@@ -551,7 +551,7 @@ export async function runAgentStream(
     onEvent = options.onEvent ?? (() => {});
   }
 
-  const idleTimeoutMs = options.idleTimeoutMs ?? 60_000;
+  const idleTimeoutMs = options.idleTimeoutMs ?? 180_000;
   // 严格禁用宿主开发工具（bash/read/edit/write/fffind/context_tree_query等），仅允许 mcp 工具与 director 专属 skill
   const args: string[] = [
     '--mode', 'json',
@@ -681,9 +681,15 @@ export async function runAgentStream(
 
     let idleTimer: NodeJS.Timeout | null = null;
     let settled = false;
+    let idleTimedOut = false;
+    let abortedBySignal = false;
+    let timeoutError = '';
     const resetIdleTimer = () => {
       if (idleTimer) clearTimeout(idleTimer);
       idleTimer = setTimeout(() => {
+        idleTimedOut = true;
+        timeoutError = `Agent 响应超时（${Math.max(1, Math.round(idleTimeoutMs / 1000))} 秒内未收到任何输出）`;
+        emitTracked({ type: 'error', error: timeoutError });
         child.kill('SIGTERM');
         setTimeout(() => {
           if (child.exitCode === null) child.kill('SIGKILL');
@@ -695,6 +701,7 @@ export async function runAgentStream(
 
     if (options.signal) {
       options.signal.addEventListener('abort', () => {
+        abortedBySignal = true;
         child.kill('SIGTERM');
       });
     }
@@ -743,17 +750,23 @@ export async function runAgentStream(
       if (idleTimer) clearTimeout(idleTimer);
       cleanupMcpConfig();
       const stderrText = stderrBuffer.trim();
-      if (!emittedError) {
-        if (code !== 0 && stderrText) {
-          emitEvent({ type: 'error', error: stderrText });
-        } else if (code === 0 && !sawOutput && stderrText) {
-          emitEvent({ type: 'error', error: stderrText });
+      let finalError: string | undefined;
+      if (!emittedError && !abortedBySignal) {
+        if (idleTimedOut) {
+          finalError = timeoutError || 'Agent 响应超时';
+          emitEvent({ type: 'error', error: finalError });
+        } else if (code !== 0) {
+          finalError = stderrText || `Agent 进程异常退出（exit code ${String(code)}）`;
+          emitEvent({ type: 'error', error: finalError });
+        } else if (!sawOutput) {
+          finalError = stderrText ? `Agent 未返回有效内容：${stderrText}` : 'Agent 未返回有效内容';
+          emitEvent({ type: 'error', error: finalError });
         }
       }
       emitEvent({ type: 'end' });
       resolve({
         exitCode: code,
-        error: code !== 0 && stderrText ? stderrText : undefined,
+        error: finalError ?? (code !== 0 && stderrText ? stderrText : undefined),
       });
     });
 

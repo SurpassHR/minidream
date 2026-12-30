@@ -21,7 +21,7 @@ const SPECS: WorkflowSpec[] = [
       { id: 'seed', field: 'seed', label: 'Seed', type: 'number', default: 42, required: true },
     ],
     outputs: [{ id: 'out', label: 'Image', kind: 'image' }],
-  } as WorkflowSpec,
+  } as unknown as WorkflowSpec,
   {
     id: 'moss-t2i',
     name: 'Moss T2I',
@@ -36,7 +36,7 @@ const SPECS: WorkflowSpec[] = [
       { id: 'seed', field: 'seed', label: 'Seed', type: 'number', default: 42, required: true },
     ],
     outputs: [{ id: 'out', label: 'Image', kind: 'image' }],
-  } as WorkflowSpec,
+  } as unknown as WorkflowSpec,
   {
     id: 'mmh3-ref2v',
     name: 'Minimax-H3 Ref2V',
@@ -50,7 +50,7 @@ const SPECS: WorkflowSpec[] = [
       { id: 'option', field: 'option', label: 'Aspect', type: 'select', options: ['16:9', '9:16'], default: '9:16', required: true },
     ],
     outputs: [{ id: 'out', label: 'Video', kind: 'video' }],
-  } as WorkflowSpec,
+  } as unknown as WorkflowSpec,
 ];
 
 function makeDoc(nodes: AnyCanvasNode[], edges: AnyCanvasEdge[], stage: 'script' | 'asset' | 'video' | 'assembly' = 'asset'): CanvasDocument {

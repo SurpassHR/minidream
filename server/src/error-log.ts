@@ -8,7 +8,8 @@ export type ErrorLogSource =
   | 'gateway_http'
   | 'task_queue'
   | 'chat_preflight'
-  | 'video_export';
+  | 'video_export'
+  | 'agent';
 
 export interface ErrorLogEntry {
   id: string;
