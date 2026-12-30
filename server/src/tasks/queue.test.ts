@@ -448,4 +448,88 @@ describe('TaskQueue 网关执行', () => {
       await new Promise<void>(resolve => server.close(() => resolve()));
     }
   });
+
+  it('服务重启后主动同步已有网关任务并拉取已完成产物（不重复创建网关任务）', async () => {
+    const { createServer } = await import('node:http');
+    const requests: Array<{ method: string; url: string }> = [];
+    const server = createServer((req, res) => {
+      const url = req.url ?? '';
+      requests.push({ method: req.method ?? '', url });
+      if (url === '/api/v1/tasks/gt-done') {
+        res.setHeader('Content-Type', 'application/json');
+        res.end(JSON.stringify({
+          id: 'gt-done',
+          workflow_id: 'm',
+          status: 'succeeded',
+          outputs: [{ kind: 'image', filename: 'done.png', url: '/files/done.png' }],
+        }));
+        return;
+      }
+      if (url === '/files/done.png') {
+        res.setHeader('Content-Type', 'image/png');
+        res.end(Buffer.from('done-image'));
+        return;
+      }
+      res.statusCode = 404;
+      res.end('{}');
+    });
+    await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
+    const addr = server.address() as { port: number };
+    configureGateway({ baseUrl: `http://127.0.0.1:${addr.port}` });
+    invalidateModelCache();
+
+    const persisted: TaskItem[] = [{
+      id: 'task-recover-1',
+      type: 'image_generation',
+      status: 'running',
+      workflowId: 'm',
+      prompt: 'recover me',
+      gatewayTaskId: 'gt-done',
+      stages: [
+        { id: 'stage-prepare', name: '准备中', status: 'completed', logs: [] },
+        { id: 'stage-queue', name: '排队中', status: 'completed', logs: [] },
+        { id: 'stage-sampling', name: '采样计算', status: 'active', progress: 50, logs: [] },
+        { id: 'stage-export', name: '导出产物', status: 'pending', logs: [] },
+      ],
+      createdAt: 1000,
+      updatedAt: 2000,
+    }];
+    writeFileSync(file, JSON.stringify(persisted, null, 2), 'utf8');
+
+    try {
+      const draftStore = new DraftStore({ indexFile: join(dir, 'drafts.json'), outputDir: join(dir, 'drafts') });
+      const queue = new TaskQueue({ dataFile: file, autoStart: false, drafts: draftStore });
+      expect(queue.get('task-recover-1')?.status).toBe('interrupted');
+      queue.recoverPersistedTasks();
+      const result = await waitFor(queue, 'task-recover-1');
+      expect(result.status).toBe('completed');
+      expect(result.gatewayTaskId).toBe('gt-done');
+      expect(result.outputs?.[0]?.url).toMatch(/^\/api\/drafts\/draft-/);
+      expect(result.stages.every(stage => stage.status === 'completed')).toBe(true);
+      expect(requests.some(r => r.url === '/api/v1/tasks' && r.method === 'POST')).toBe(false);
+      expect(requests.some(r => r.url === '/api/v1/tasks/gt-done')).toBe(true);
+      expect(draftStore.list()).toHaveLength(1);
+    } finally {
+      await new Promise<void>(resolve => server.close(() => resolve()));
+    }
+  });
+
+  it('服务重启后无网关任务 ID 的中断任务明确标记失败而非保持卡住', () => {
+    const persisted: TaskItem[] = [{
+      id: 'task-orphan-1',
+      type: 'image_generation',
+      status: 'running',
+      workflowId: 'm',
+      prompt: 'orphan',
+      stages: [{ id: 'stage-sampling', name: '采样计算', status: 'active', logs: [] }],
+      createdAt: 1000,
+      updatedAt: 2000,
+    }];
+    writeFileSync(file, JSON.stringify(persisted, null, 2), 'utf8');
+    const queue = new TaskQueue({ dataFile: file, autoStart: false });
+    queue.recoverPersistedTasks();
+    const task = queue.get('task-orphan-1')!;
+    expect(task.status).toBe('failed');
+    expect(task.error).toContain('服务重启');
+  });
 });

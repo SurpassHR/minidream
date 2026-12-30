@@ -909,6 +909,158 @@ function saveAndBroadcastCanvas(doc: CanvasDocument, nextNodes: unknown[], nextE
   return saved;
 }
 
+function canvasGeneratorIdsForTask(nodes: AnyCanvasNode[], edges: AnyCanvasEdge[], taskId: string): string[] {
+  const ids = new Set<string>();
+  for (const node of nodes) {
+    if (node.kind === 'generator' && node.activeTaskId === taskId) ids.add(node.id);
+  }
+  const pendingTargetIds = new Set(
+    nodes
+      .filter(node => (node.kind === 'image' || node.kind === 'video') && node.pendingTaskId === taskId)
+      .map(node => node.id),
+  );
+  if (pendingTargetIds.size > 0) {
+    for (const edge of edges) {
+      if (edge.kind === 'output' && pendingTargetIds.has(edge.targetId)) ids.add(edge.sourceId);
+    }
+  }
+  return [...ids];
+}
+
+function taskProgressPercent(task: TaskItem): number {
+  const activeStage = task.stages?.find(stage => stage.status === 'active');
+  const rawProgress = typeof activeStage?.progress === 'number' && Number.isFinite(activeStage.progress)
+    ? activeStage.progress
+    : typeof activeStage?.step === 'number' && typeof activeStage?.totalSteps === 'number' && activeStage.totalSteps > 0
+      ? (activeStage.step / activeStage.totalSteps) * 100
+      : activeStage?.id === 'stage-export' || activeStage?.name === '导出产物'
+        ? 99
+        : task.status === 'running' ? 5 : 0;
+  return Math.max(0, Math.min(99, Math.round(rawProgress)));
+}
+
+/** 任务状态变化时同步到所有引用它的画布节点（含后端重启后的恢复场景）。 */
+function syncTaskToCanvases(task: TaskItem): void {
+  try {
+    for (const summary of canvasStore.list()) {
+      const doc = canvasStore.get(summary.id);
+      if (!doc) continue;
+      const nodes = doc.nodes as AnyCanvasNode[];
+      const edges = doc.edges as AnyCanvasEdge[];
+      const genIds = canvasGeneratorIdsForTask(nodes, edges, task.id);
+      if (genIds.length === 0) continue;
+      const genIdSet = new Set(genIds);
+
+      if (task.status === 'queued' || task.status === 'running') {
+        const progress = taskProgressPercent(task);
+        const nextStatus = task.status === 'running' ? 'running' : 'queued';
+        let changed = false;
+        const nextNodes = nodes.map(node => {
+          if (node.kind !== 'generator' || !genIdSet.has(node.id)) return node;
+          if (
+            node.status === nextStatus
+            && Math.abs((Number(node.progress) || 0) - progress) < 1
+            && node.activeTaskId === task.id
+          ) {
+            return node;
+          }
+          changed = true;
+          return { ...node, status: nextStatus, progress, activeTaskId: task.id };
+        });
+        if (changed) saveAndBroadcastCanvas(doc, nextNodes, edges);
+        continue;
+      }
+
+      if (task.status === 'completed') {
+        let nextNodes = nodes;
+        let nextEdges = edges;
+        let changed = false;
+        for (const genId of genIds) {
+          const genNode = nextNodes.find(node => node.id === genId);
+          if (!genNode || genNode.kind !== 'generator') continue;
+          const hasPendingOutput = nextNodes.some(
+            node => (node.kind === 'image' || node.kind === 'video') && node.pendingTaskId === task.id,
+          );
+          if (genNode.activeTaskId !== task.id && !hasPendingOutput) continue;
+          const appended = appendTaskOutputsToCanvas(nextNodes, nextEdges, genId, task);
+          nextNodes = appended.nodes;
+          nextEdges = appended.edges;
+          changed = true;
+        }
+        if (changed) saveAndBroadcastCanvas(doc, nextNodes, nextEdges);
+        continue;
+      }
+
+      if (task.status === 'failed' || task.status === 'canceled') {
+        const removed = removePendingOutputNode(nodes, edges, task.id);
+        let changed = removed.removed.length > 0;
+        const nextNodes = removed.nodes.map(node => {
+          if (node.kind !== 'generator' || !genIdSet.has(node.id)) return node;
+          if (node.activeTaskId !== task.id && node.status !== 'queued' && node.status !== 'running') return node;
+          changed = true;
+          return {
+            ...node,
+            status: 'idle',
+            progress: 0,
+            activeTaskId: undefined,
+            ...(task.status === 'failed' ? { error: task.error || '生成失败' } : { error: undefined }),
+          };
+        });
+        if (changed) saveAndBroadcastCanvas(doc, nextNodes, removed.edges);
+      }
+    }
+  } catch (error) {
+    console.error('[task-sync] 同步画布任务状态失败:', error);
+  }
+}
+
+function clearUnknownCanvasTask(taskId: string): void {
+  for (const summary of canvasStore.list()) {
+    const doc = canvasStore.get(summary.id);
+    if (!doc) continue;
+    const nodes = doc.nodes as AnyCanvasNode[];
+    const edges = doc.edges as AnyCanvasEdge[];
+    const genIds = new Set(canvasGeneratorIdsForTask(nodes, edges, taskId));
+    if (genIds.size === 0) continue;
+    const removed = removePendingOutputNode(nodes, edges, taskId);
+    const nextNodes = removed.nodes.map(node => {
+      if (node.kind !== 'generator' || !genIds.has(node.id)) return node;
+      return {
+        ...node,
+        status: 'idle',
+        progress: 0,
+        activeTaskId: undefined,
+        error: '任务记录已丢失，请重新生成',
+      };
+    });
+    saveAndBroadcastCanvas(doc, nextNodes, removed.edges);
+  }
+}
+
+function reconcilePersistedCanvases(): void {
+  const taskIds = new Set<string>();
+  for (const summary of canvasStore.list()) {
+    const doc = canvasStore.get(summary.id);
+    if (!doc) continue;
+    for (const node of doc.nodes as AnyCanvasNode[]) {
+      if (node.kind === 'generator' && (node.status === 'queued' || node.status === 'running') && typeof node.activeTaskId === 'string' && node.activeTaskId) {
+        taskIds.add(node.activeTaskId);
+      }
+      if ((node.kind === 'image' || node.kind === 'video') && typeof node.pendingTaskId === 'string' && node.pendingTaskId) {
+        taskIds.add(node.pendingTaskId);
+      }
+    }
+  }
+  for (const taskId of taskIds) {
+    const task = taskQueue.get(taskId);
+    if (task) syncTaskToCanvases(task);
+    else clearUnknownCanvasTask(taskId);
+  }
+}
+
+taskQueue.on('task:change', syncTaskToCanvases);
+taskQueue.on('task:progress', syncTaskToCanvases);
+
 async function runCanvasNodeTask(
   canvasId: string,
   nodeId: string,
@@ -998,77 +1150,6 @@ async function runCanvasNodeTask(
   );
   const saved = saveAndBroadcastCanvas(doc, runningNodes, pending.edges);
   attachCanvasToSession(sessionId, saved);
-
-  let settled = false;
-  let unsubscribe = () => undefined as void;
-  const finishTask = (event: string, updatedTask: TaskItem) => {
-    if (settled) return;
-    if (event !== 'completed' && event !== 'failed' && event !== 'canceled') {
-      const latest = canvasStore.get(canvasId);
-      if (!latest) return;
-      const activeStage = updatedTask.stages?.find(stage => stage.status === 'active');
-      const rawProgress = typeof activeStage?.progress === 'number' && Number.isFinite(activeStage.progress)
-        ? activeStage.progress
-        : typeof activeStage?.step === 'number' && typeof activeStage?.totalSteps === 'number' && activeStage.totalSteps > 0
-          ? (activeStage.step / activeStage.totalSteps) * 100
-          : updatedTask.status === 'running' ? 5 : 0;
-      const progress = Math.max(0, Math.min(99, Math.round(rawProgress)));
-      const nextStatus = updatedTask.status === 'running' ? 'running' : 'queued';
-      const currentNode = (latest.nodes as AnyCanvasNode[]).find(n => n.id === nodeId);
-      if (!currentNode || (currentNode.status === nextStatus && Math.abs((Number(currentNode.progress) || 0) - progress) < 1)) {
-        return;
-      }
-      const latestNodes = (latest.nodes as AnyCanvasNode[]).map(n =>
-        n.id === nodeId ? { ...n, status: nextStatus, progress, activeTaskId: updatedTask.id } : n,
-      );
-      saveAndBroadcastCanvas(latest, latestNodes, latest.edges);
-      return;
-    }
-    settled = true;
-    unsubscribe();
-    const latest = canvasStore.get(canvasId);
-    if (!latest) return;
-    if (event === 'completed') {
-      const appended = appendTaskOutputsToCanvas(
-        latest.nodes as AnyCanvasNode[],
-        latest.edges as AnyCanvasEdge[],
-        nodeId,
-        updatedTask,
-      );
-      saveAndBroadcastCanvas(latest, appended.nodes, appended.edges);
-    } else if (event === 'failed') {
-      const removed = removePendingOutputNode(
-        latest.nodes as AnyCanvasNode[],
-        latest.edges as AnyCanvasEdge[],
-        updatedTask.id,
-      );
-      const failedNodes = removed.nodes.map(n =>
-        n.id === nodeId
-          ? { ...n, status: 'idle', progress: 0, activeTaskId: undefined, error: updatedTask.error || '生成失败' }
-          : n,
-      );
-      saveAndBroadcastCanvas(latest, failedNodes, removed.edges);
-    } else {
-      const removed = removePendingOutputNode(
-        latest.nodes as AnyCanvasNode[],
-        latest.edges as AnyCanvasEdge[],
-        updatedTask.id,
-      );
-      const canceledNodes = removed.nodes.map(n =>
-        n.id === nodeId ? { ...n, status: 'idle', progress: 0, activeTaskId: undefined } : n,
-      );
-      saveAndBroadcastCanvas(latest, canceledNodes, removed.edges);
-    }
-  };
-  unsubscribe = taskQueue.subscribeTask(task.id, (event, updatedTask) => {
-    finishTask(event, updatedTask);
-  });
-  const currentTask = taskQueue.get(task.id);
-  if (currentTask && currentTask.status !== 'queued' && currentTask.status !== 'running') {
-    finishTask(currentTask.status, currentTask);
-  } else if (currentTask) {
-    finishTask('updated', currentTask);
-  }
 
   return {
     taskId: task.id,
@@ -3652,6 +3733,14 @@ app.get('/api/health', (_req, res) => {
   const cfg = effectiveGatewayConfig();
   res.json({ ok: true, name: 'minidream', version: '2.0.0', gateway: cfg.baseUrl });
 });
+
+// 启动后主动恢复上次遗留的网关任务，并同步可能停在生成中的画布节点。
+try {
+  taskQueue.recoverPersistedTasks();
+  reconcilePersistedCanvases();
+} catch (error) {
+  console.error('[task-recovery] 启动恢复任务失败:', error);
+}
 
 app.listen(PORT, () => {
   console.log(`[server] Minidream v2 API listening on http://127.0.0.1:${PORT}`);

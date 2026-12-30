@@ -15,6 +15,7 @@ import {
   cancelGatewayTask,
   createGatewayTask,
   downloadGatewayFile,
+  GatewayError,
   getGatewayTask,
   streamGatewayTaskEvents,
   type GatewayTask,
@@ -132,6 +133,22 @@ export function formatGenerationError(raw: string): string {
 
 function toDataUrl(data: Buffer, mime: string): string {
   return `data:${mime};base64,${data.toString('base64')}`;
+}
+
+function waitWithAbort(ms: number, signal?: AbortSignal): Promise<void> {
+  return new Promise(resolve => {
+    if (signal?.aborted) {
+      resolve();
+      return;
+    }
+    const done = () => {
+      clearTimeout(timer);
+      signal?.removeEventListener('abort', done);
+      resolve();
+    };
+    const timer = setTimeout(done, ms);
+    signal?.addEventListener('abort', done, { once: true });
+  });
 }
 
 export class TaskQueue extends EventEmitter {
@@ -553,6 +570,10 @@ export class TaskQueue extends EventEmitter {
   }
 
   private async executeGatewayTask(task: TaskItem, signal: AbortSignal): Promise<void> {
+    if (task.gatewayTaskId) {
+      await this.resumeGatewayTask(task, task.gatewayTaskId, signal);
+      return;
+    }
     const specs = await getWorkflows();
     let spec = specs.find(s => s.id === task.workflowId);
     if (!spec) {
@@ -761,8 +782,67 @@ export class TaskQueue extends EventEmitter {
       return;
     }
 
-    // 4. 监听 SSE 事件直到终态；SSE 失败时降级轮询
-    const terminal = await this.waitGatewayTask(task, created, signal);
+    await this.awaitGatewayCompletion(task, created, signal);
+  }
+
+  /**
+   * 恢复上次服务运行遗留的未完成任务：
+   * - running 会被 loadFromDisk 标记为 interrupted；
+   * - 已有 gatewayTaskId 的任务重新排队，由 executeGatewayTask 直接同步网关状态并拉取产物；
+   * - 没有 gatewayTaskId 的中断任务无法恢复网关结果，明确标记失败避免一直卡住。
+   */
+  public recoverPersistedTasks(): void {
+    for (const task of this.tasks.values()) {
+      if (task.status !== 'interrupted') continue;
+      if (task.gatewayTaskId) {
+        this.updateTask(task.id, t => {
+          t.status = 'queued';
+          t.error = undefined;
+          const failedActive = t.stages.find(stage => stage.status === 'failed');
+          if (failedActive) failedActive.status = 'pending';
+        });
+        console.log(`[task:${task.id}] 检测到未完成任务，重新同步网关任务 gatewayTaskId=${task.gatewayTaskId}`);
+      } else {
+        this.updateTask(task.id, t => {
+          t.status = 'failed';
+          t.error = 'Minidream 服务重启导致任务中断，请重新生成';
+          const lastActive = t.stages.find(stage => stage.status === 'active');
+          if (lastActive) {
+            lastActive.status = 'failed';
+            lastActive.logs.push(`错误: ${t.error}`);
+          }
+        });
+      }
+    }
+    this.processNext();
+  }
+
+  private async resumeGatewayTask(task: TaskItem, gatewayTaskId: string, signal: AbortSignal): Promise<void> {
+    this.currentGatewayTaskId = gatewayTaskId;
+    let remote: GatewayTask;
+    try {
+      remote = await getGatewayTask(gatewayTaskId, signal);
+    } catch (error) {
+      if (signal.aborted) return;
+      if (error instanceof GatewayError && error.status === 404) {
+        throw new Error(`网关任务 ${gatewayTaskId} 不存在（可能已被清理），请重新生成`);
+      }
+      throw new Error(`同步网关任务失败：${(error as Error).message}`);
+    }
+    console.log(`[task:${task.id}] 同步网关任务 gatewayTaskId=${gatewayTaskId} status=${remote.status}`);
+    await this.awaitGatewayCompletion(task, remote, signal);
+  }
+
+  private async awaitGatewayCompletion(task: TaskItem, remote: GatewayTask, signal: AbortSignal): Promise<void> {
+    if (remote.status === 'succeeded' || remote.status === 'failed' || remote.status === 'canceled') {
+      await this.finishGatewayTask(task, remote, signal);
+      return;
+    }
+    const terminal = await this.waitGatewayTask(task, remote, signal);
+    await this.finishGatewayTask(task, terminal, signal);
+  }
+
+  private async finishGatewayTask(task: TaskItem, terminal: GatewayTask, signal: AbortSignal): Promise<void> {
     if (signal.aborted || terminal.status === 'canceled') {
       if (this.tasks.get(task.id)?.status !== 'canceled') {
         throw new Error('生成任务已取消');
@@ -804,7 +884,7 @@ export class TaskQueue extends EventEmitter {
     this.updateTask(task.id, t => {
       t.status = 'completed';
       t.outputs = localOutputs;
-      t.stages.forEach(s => (s.status = 'completed'));
+      t.stages.forEach(stage => (stage.status = 'completed'));
     });
   }
 
@@ -818,6 +898,7 @@ export class TaskQueue extends EventEmitter {
     let lastNodeTitle = '';
     let lastProgress = -1;
     const isTerminal = (status?: string) => status === 'succeeded' || status === 'failed' || status === 'canceled';
+    const streamAbort = new AbortController();
 
     const applyEvent = (ev: GatewayTaskEvent) => {
       const status = ev.status;
@@ -854,23 +935,79 @@ export class TaskQueue extends EventEmitter {
           ...(ev.progress !== undefined ? { progress: ev.progress } : {}),
           ...(ev.error_message ? { error: { message: ev.error_message } } : ev.error ? { error: ev.error as GatewayTask['error'] } : {}),
         };
+        // 收到终态即可停止等待 SSE，随后通过 GET task 拉取完整产物。
+        streamAbort.abort();
       }
     };
 
+    applyEvent({
+      status: created.status,
+      progress: created.progress,
+      step: created.step,
+      max_steps: created.max_steps,
+      current_node_title: created.current_node_title,
+    });
+
     let streamFailed = false;
-    try {
-      await streamGatewayTaskEvents(created.id, applyEvent, signal);
-    } catch (e) {
-      console.warn(`[task:${task.id}] 网关 SSE 中断，降级轮询:`, (e as Error).message);
-      streamFailed = true;
-    }
+    let streamEnded = false;
+    const onOuterAbort = () => streamAbort.abort();
+    if (signal.aborted) streamAbort.abort();
+    else signal.addEventListener('abort', onOuterAbort, { once: true });
+
+    const streamPromise = streamGatewayTaskEvents(created.id, applyEvent, streamAbort.signal)
+      .catch((e) => {
+        if (signal.aborted) return;
+        console.warn(`[task:${task.id}] 网关 SSE 中断，降级轮询:`, (e as Error).message);
+        streamFailed = true;
+      })
+      .finally(() => {
+        streamEnded = true;
+        streamAbort.abort();
+      });
+
+    // 即使 SSE 仍挂着也主动轮询网关任务状态，确保终态能及时同步并拉取产物。
+    const pollPromise = (async (): Promise<GatewayTask | undefined> => {
+      if (isTerminal(created.status)) return created;
+      while (!streamEnded && !signal.aborted) {
+        await waitWithAbort(3000, streamAbort.signal);
+        if (streamEnded || signal.aborted || streamAbort.signal.aborted) return undefined;
+        try {
+          const remote = await getGatewayTask(created.id, signal);
+          latest = remote;
+          if (isTerminal(remote.status)) return remote;
+          applyEvent({
+            status: remote.status,
+            progress: remote.progress,
+            step: remote.step,
+            max_steps: remote.max_steps,
+            current_node_title: remote.current_node_title,
+          });
+        } catch {
+          if (signal.aborted) return undefined;
+          /* 轮询异常忽略，继续下一轮 */
+        }
+      }
+      return undefined;
+    })();
+
+    const raced = await Promise.race([
+      streamPromise.then(() => undefined),
+      pollPromise,
+    ]);
+    signal.removeEventListener('abort', onOuterAbort);
 
     if (signal.aborted) {
+      streamAbort.abort();
       return { ...latest, status: 'canceled' };
     }
+    if (raced && isTerminal(raced.status)) {
+      streamAbort.abort();
+      await streamPromise.catch(() => undefined);
+      return raced;
+    }
 
+    // SSE 已结束但还没拿到终态：若已收到终态事件则补齐完整任务对象，否则进入轮询兜底。
     if (sawTerminal) {
-      // 拿完整终态（含 outputs）做最终确认
       try {
         return await getGatewayTask(created.id, signal);
       } catch {
@@ -878,7 +1015,7 @@ export class TaskQueue extends EventEmitter {
       }
     }
 
-    // 轮询兜底（SSE 中断或流结束但未收到终态）
+    streamAbort.abort();
     const startedAt = Date.now();
     const maxWaitMs = streamFailed ? 3 * 60 * 60 * 1000 : 30 * 60 * 1000;
     while (true) {
@@ -898,7 +1035,7 @@ export class TaskQueue extends EventEmitter {
         });
       }
       if (isTerminal(remote.status)) return remote;
-      await new Promise(r => setTimeout(r, 1500));
+      await waitWithAbort(1500, signal);
     }
   }
 

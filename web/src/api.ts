@@ -1326,7 +1326,8 @@ export function openActivityEvents(onEvent: (event: ActivityStreamEvent) => void
       /* ignore malformed activity event */
     }
   });
-  es.onerror = () => es.close();
+  // 后端重启时让浏览器 EventSource 自动重连；重连后服务端会先推送最新 snapshot。
+  es.onerror = () => undefined;
   return () => es.close();
 }
 

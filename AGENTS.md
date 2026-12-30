@@ -8,7 +8,7 @@
 - 网关文档：`{gateway.baseUrl}/docs`（默认 `http://127.0.0.1:8788/docs`，无需 API Key），返回 Markdown 文档索引；子文档 `/docs/api.md`（API 调用指南）、`/docs/loras.md`（LoRA 覆盖与注释）、`/docs/scheduler.md`（Strata 与显存调度）。查阅接口细节或 LoRA 覆盖规则时直接读取这些端点。
 - 客户端：`server/src/gateway.ts`（鉴权、超时、错误解析、SSE、产物下载）。
 - 模型目录：`server/src/workflow.ts` 拉取并缓存 `/api/v1/workflows`，转换为前端/MCP 的 `WorkflowSpec` 契约（file 输入 → `WorkflowInput` image/video，string → text，数值/枚举 → `WorkflowParam`，`defaults` 参与默认值）。
-- 任务执行：`server/src/tasks/queue.ts` 的 `executeGatewayTask` 合并默认值/显式参数/提示词/比例分辨率/种子，参考素材转 data URL 按模型 file 输入槽位放进 `files`，创建网关任务并订阅 SSE，输出下载后落本地草稿（`/api/drafts/:id/file`）。
+- 任务执行：`server/src/tasks/queue.ts` 的 `executeGatewayTask` 合并默认值/显式参数/提示词/比例分辨率/种子，参考素材转 data URL 按模型 file 输入槽位放进 `files`，创建网关任务并订阅 SSE（同时每 3 秒轮询网关任务状态兜底），输出下载后落本地草稿（`/api/drafts/:id/file`）。服务重启后 `recoverPersistedTasks` 会用已保存的 `gatewayTaskId` 主动同步网关终态、拉取产物并更新任务与画布节点，避免任务卡在生成中。
 - 聊天参考素材落地在 `<DATA_ROOT>/chat-media/`，经 `/api/chat-media/:name` 访问；TaskQueue 解析 Agent 传入的文件名、`@imageN`/`@videoN` 与会话素材。
 - 设置接口：`GET /api/settings`、`POST /api/settings/gateway`；状态与模型刷新：`GET /api/gateway/status`、`POST /api/gateway/models/refresh`；模型列表：`GET /api/workflows`。
 - 不要再引入 ComfyUI 直连、本地工作流 JSON、provider/workflow-plugin/store/mapping 等旧体系。
