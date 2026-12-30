@@ -136,6 +136,7 @@ import {
   type StoredMessage,
 } from './sessions.js';
 import type { ChatReply } from './data.js';
+import { findSessionMediaAsset } from './session-media.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PORT = Number(process.env.PORT || 4777);
@@ -712,6 +713,20 @@ async function submitCanvasNodeTask(input: {
         value = media.dataUrl;
       } else if (typeof media.url === 'string' && /^https?:\/\//i.test(media.url)) {
         value = media.url;
+      } else if (typeof media.url === 'string' && /^\/api\/chat-media\//.test(media.url)) {
+        const chatMatch = /^\/api\/chat-media\/([^/?#]+)$/.exec(media.url);
+        if (chatMatch?.[1]) {
+          const safeName = decodeURIComponent(chatMatch[1]);
+          const candidate = path.resolve(CHAT_MEDIA_DIR, safeName);
+          const mediaRoot = path.resolve(CHAT_MEDIA_DIR);
+          if (!candidate.startsWith(`${mediaRoot}${path.sep}`) || !existsSync(candidate)) {
+            throw Object.assign(new Error(`Chat media file not found: ${safeName}`), { statusCode: 400 });
+          }
+          const mime = inferMimeType(safeName) ?? (kind === 'video' ? 'video/mp4' : 'image/png');
+          value = `data:${mime};base64,${readFileSync(candidate).toString('base64')}`;
+        }
+      } else if (typeof media.url === 'string' && media.url.startsWith('data:')) {
+        value = media.url;
       }
       if (!value) continue;
       let slotDef = fileSlots.find(slot => matchesMediaSlotId(slotKey, slot.id, slot.type));
@@ -750,6 +765,92 @@ async function submitCanvasNodeTask(input: {
     files,
     ratio: typeof input.ratio === 'string' ? input.ratio : undefined,
   });
+}
+
+function resolveCanvasMediaImport(
+  input: {
+    kind: 'image' | 'video';
+    url?: string;
+    draftId?: string;
+    assetId?: string;
+    source?: string;
+    asset?: string;
+    assetName?: string;
+  },
+  sessionId?: string,
+): { url: string; assetId?: string } {
+  const kind = input.kind;
+  if (typeof input.draftId === 'string' && input.draftId.trim()) {
+    const id = input.draftId.trim();
+    const file = draftStore.filePath(id);
+    if (!file || !existsSync(file)) throw new Error(`找不到草稿：${id}`);
+    return { url: `/api/drafts/${id}/file`, assetId: id };
+  }
+  const directUrl = typeof input.url === 'string' ? input.url.trim() : '';
+  if (directUrl) {
+    const draftMatch = /^\/api\/drafts\/([\w-]+)\/file$/.exec(directUrl);
+    if (draftMatch?.[1]) {
+      const file = draftStore.filePath(draftMatch[1]);
+      if (!file || !existsSync(file)) throw new Error(`找不到草稿文件：${draftMatch[1]}`);
+      return { url: directUrl, assetId: input.assetId?.trim() || draftMatch[1] };
+    }
+    const chatMatch = /^\/api\/chat-media\/([^/?#]+)$/.exec(directUrl);
+    if (chatMatch?.[1]) {
+      const safeName = decodeURIComponent(chatMatch[1]);
+      const candidate = path.resolve(CHAT_MEDIA_DIR, safeName);
+      const root = path.resolve(CHAT_MEDIA_DIR);
+      if (!candidate.startsWith(`${root}${path.sep}`) || !existsSync(candidate)) {
+        throw new Error(`找不到会话媒体文件：${safeName}`);
+      }
+      return { url: directUrl };
+    }
+    return { url: directUrl, ...(input.assetId ? { assetId: input.assetId } : {}) };
+  }
+
+  const rawRef = (input.source ?? input.asset ?? input.assetName ?? '').trim();
+  const ref = rawRef.replace(/^@/, '');
+  if (!ref) {
+    throw new Error(`新增 ${kind} 节点需要提供 source（如 imageN / 文件名 / 媒体 URL）或 url`);
+  }
+  if (/^(https?:|data:|blob:)/i.test(ref)) return { url: ref };
+  if (/^\/api\/drafts\/[\w-]+\/file$/.test(ref)) {
+    return resolveCanvasMediaImport({ kind, url: ref }, sessionId);
+  }
+  if (/^\/api\/chat-media\//.test(ref)) {
+    return resolveCanvasMediaImport({ kind, url: ref }, sessionId);
+  }
+
+  if (sessionId) {
+    const session = readSessions(SESSIONS_FILE).sessions.find(item => item.id === sessionId);
+    if (session) {
+      const asset = findSessionMediaAsset(session.messages, ref);
+      if (asset) {
+        if (asset.kind !== kind) {
+          throw new Error(`会话素材 ${asset.name} 的类型是 ${asset.kind}，与节点 kind=${kind} 不一致`);
+        }
+        const draftMatch = /^\/api\/drafts\/([\w-]+)\/file$/.exec(asset.url);
+        return { url: asset.url, ...(draftMatch?.[1] ? { assetId: draftMatch[1] } : {}) };
+      }
+    }
+  }
+
+  const safeName = path.basename(ref);
+  if (safeName && safeName === ref) {
+    const candidate = path.resolve(CHAT_MEDIA_DIR, safeName);
+    const root = path.resolve(CHAT_MEDIA_DIR);
+    if (candidate.startsWith(`${root}${path.sep}`) && existsSync(candidate)) {
+      return { url: `/api/chat-media/${encodeURIComponent(safeName)}` };
+    }
+  }
+  const draft = draftStore.list().find(item => item.id === ref || item.filename === ref || item.filename === safeName);
+  if (draft) {
+    const draftKind = draft.kind === 'video' ? 'video' : 'image';
+    if (draftKind !== kind) {
+      throw new Error(`草稿 ${draft.filename} 的类型是 ${draftKind}，与节点 kind=${kind} 不一致`);
+    }
+    return { url: `/api/drafts/${draft.id}/file`, assetId: draft.id };
+  }
+  throw new Error(`找不到会话素材或本地媒体「${ref}」（可传 source: imageN / 文件名 / /api/chat-media/… / /api/drafts/…）`);
 }
 
 function attachCanvasToSession(sessionId: string | undefined, doc: CanvasDocument): void {
@@ -804,14 +905,26 @@ async function runCanvasNodeTask(
   for (const edge of edges) {
     if (edge.targetId !== nodeId || edge.kind !== 'reference') continue;
     const src = nodeMap.get(edge.sourceId);
-    if (!src || (src.kind !== 'image' && src.kind !== 'video')) continue;
+    if (!src) continue;
+    const outputKind = canvasNodeOutputKind(src);
+    if (!outputKind || !canvasNodeHasOutput(src)) continue;
     const slotId = edge.targetInputId || `ref_${src.id}`;
-    const draftMatch = typeof src.url === 'string' ? /^\/api\/drafts\/([\w-]+)\/file$/.exec(src.url) : null;
+    const srcUrl = typeof src.url === 'string' && src.url
+      ? src.url
+      : typeof src.result?.url === 'string'
+        ? src.result.url
+        : '';
+    const srcAssetId = typeof src.assetId === 'string' && src.assetId
+      ? src.assetId
+      : typeof src.result?.assetId === 'string' && src.result.assetId
+        ? src.result.assetId
+        : undefined;
+    const draftMatch = srcUrl ? /^\/api\/drafts\/([\w-]+)\/file$/.exec(srcUrl) : null;
     const item: CanvasMediaInputArg = {
-      kind: src.kind,
-      draftId: src.assetId ?? draftMatch?.[1],
-      url: typeof src.url === 'string' && !src.url.startsWith('data:') ? src.url : undefined,
-      dataUrl: typeof src.url === 'string' && src.url.startsWith('data:') ? src.url : undefined,
+      kind: outputKind,
+      draftId: srcAssetId ?? draftMatch?.[1],
+      url: srcUrl && !srcUrl.startsWith('data:') ? srcUrl : undefined,
+      dataUrl: srcUrl.startsWith('data:') ? srcUrl : undefined,
       filename: src.title,
     };
     const prev = mediaInputs[slotId];
@@ -1017,7 +1130,13 @@ export const mcpServer: McpServerInstance = createDirectorMCPServer(
       },
       addNodes: async (id, inputs, sessionId) => {
         const doc = ensureCanvasDoc(id);
-        const res = addCanvasNodes(doc.nodes as AnyCanvasNode[], inputs);
+        const resolvedInputs = inputs.map(input => {
+          if (input.kind !== 'image' && input.kind !== 'video') return input;
+          const mediaInput = input as typeof input & { kind: 'image' | 'video' };
+          const resolved = resolveCanvasMediaImport(mediaInput, sessionId);
+          return { ...input, url: resolved.url, ...(resolved.assetId ? { assetId: resolved.assetId } : {}) };
+        });
+        const res = addCanvasNodes(doc.nodes as AnyCanvasNode[], resolvedInputs);
         const canvas = saveAndBroadcastCanvas(doc, res.nodes, doc.edges);
         const specs = await getWorkflows().catch(() => [] as WorkflowSpec[]);
         const warnings = auditCanvasGates(canvas, specs);

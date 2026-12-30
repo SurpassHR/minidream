@@ -6,6 +6,7 @@ import ImageLightbox from './ImageLightbox';
 import VideoLightbox from './VideoLightbox';
 import { VideoThumbnail } from './VideoPreview';
 import type { SessionAsset } from '../sessionAssets';
+import { setMediaDragData } from '../mediaDrag';
 import { IconImage, IconImages } from './Icons';
 
 export default function SessionAssetsPanel({
@@ -48,7 +49,18 @@ export default function SessionAssetsPanel({
                       onClick={() => setLightboxAsset(asset)}
                       aria-label={t('assets.viewAria', { name: asset.name })}
                     >
-                      <img src={asset.url} alt={asset.name} loading="lazy" />
+                      <img
+                        src={asset.url}
+                        alt={asset.name}
+                        loading="lazy"
+                        draggable
+                        onDragStart={event => setMediaDragData(event, {
+                          kind: 'image',
+                          url: asset.url,
+                          ...(asset.filename ? { filename: asset.filename } : {}),
+                          ...(asset.generation ? { generation: asset.generation } : {}),
+                        })}
+                      />
                     </button>
                   ) : (
                     <VideoThumbnail

@@ -257,7 +257,16 @@ export function formatCanvasContextForAgent(doc: CanvasDocument): string {
 
 export interface AddCanvasNodeInput {
   id?: string;
-  kind: 'text' | 'generator' | 'custom';
+  kind: 'text' | 'generator' | 'custom' | 'image' | 'video';
+  /** image/video 节点：由服务端解析后的可直接访问 URL */
+  url?: string;
+  assetId?: string;
+  draftId?: string;
+  /** image/video 节点来源：会话素材名（imageN）、素材文件名或本地媒体 URL */
+  source?: string;
+  asset?: string;
+  assetName?: string;
+  selected?: boolean;
   title?: string;
   stage?: CanvasStageColumn;
   x?: number;
@@ -314,8 +323,8 @@ export function addCanvasNodes(
   let z = nextZ(nextNodes);
 
   for (const input of inputs) {
-    if (input.kind !== 'text' && input.kind !== 'generator' && input.kind !== 'custom') {
-      throw new Error(`canvas.add_nodes 仅支持 text、generator 或 custom 节点（收到: ${String((input as any).kind)}）`);
+    if (input.kind !== 'text' && input.kind !== 'generator' && input.kind !== 'custom' && input.kind !== 'image' && input.kind !== 'video') {
+      throw new Error(`canvas.add_nodes 仅支持 text、generator、custom、image、video 节点（收到: ${String((input as any).kind)}）`);
     }
     const defaultStage: CanvasStageColumn = input.stage ?? (input.kind === 'text' ? 'script' : 'asset');
     const colX = typeof input.x === 'number' && Number.isFinite(input.x)
@@ -324,9 +333,34 @@ export function addCanvasNodes(
     const colY = typeof input.y === 'number' && Number.isFinite(input.y)
       ? Math.round(input.y)
       : findNextYInColumn(nextNodes, colX, 52, 80, input.kind);
-    const id = input.id?.trim() || makeId(input.kind === 'text' ? 'text' : input.kind === 'custom' ? 'node' : 'gen');
+    const id = input.id?.trim() || makeId(
+      input.kind === 'text' ? 'text'
+        : input.kind === 'custom' ? 'node'
+          : input.kind === 'image' ? 'img'
+            : input.kind === 'video' ? 'vid'
+              : 'gen',
+    );
 
-    if (input.kind === 'custom') {
+    if (input.kind === 'image' || input.kind === 'video') {
+      const url = typeof input.url === 'string' ? input.url.trim() : '';
+      if (!url) throw new Error(`新增 ${input.kind} 节点缺少 url（请通过 source/assetName 指定会话素材或提供 url）`);
+      const node: AnyCanvasNode = {
+        id,
+        kind: input.kind,
+        title: input.title?.trim() || (input.kind === 'video' ? '视频' : '图片'),
+        stage: defaultStage,
+        x: colX,
+        y: colY,
+        width: input.width ?? 280,
+        height: input.height ?? 220,
+        zIndex: z++,
+        url,
+        ...(input.assetId ? { assetId: input.assetId } : {}),
+        ...(input.selected !== undefined ? { selected: input.selected === true } : {}),
+      };
+      nextNodes.push(node);
+      created.push(node);
+    } else if (input.kind === 'custom') {
       const manifest = getCustomNodeManifest(input.pluginId);
       if (!manifest) throw new Error(`未知自定义节点: ${String(input.pluginId ?? '')}`);
       const node: AnyCanvasNode = {

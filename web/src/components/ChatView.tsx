@@ -14,6 +14,7 @@ import { VideoPreview } from './VideoPreview';
 import { getTaskMediaAspectRatio, getTaskMediaLayoutClass } from '../taskMediaRatio';
 import { shouldRenderLegacyAssistantContent } from '../responseDisplay';
 import { MentionText } from '../mentionText';
+import { setMediaDragData } from '../mediaDrag';
 import type { SessionAsset } from '../sessionAssets';
 import VideoLightbox from './VideoLightbox';
 import AgentTraceView from './AgentTraceView';
@@ -64,7 +65,24 @@ function MarkdownPre({ children }: { children?: ReactNode }) {
   return <CodeBlock content={content} language={language} className="markdown-code-block" />;
 }
 
-const MARKDOWN_COMPONENTS = { pre: MarkdownPre };
+function MarkdownImg({ src, alt }: { src?: string; alt?: string }) {
+  if (!src) return null;
+  return (
+    <img
+      src={src}
+      alt={alt ?? ''}
+      loading="lazy"
+      draggable
+      onDragStart={event => setMediaDragData(event, {
+        kind: 'image',
+        url: src,
+        ...(alt ? { filename: alt } : {}),
+      })}
+    />
+  );
+}
+
+const MARKDOWN_COMPONENTS = { pre: MarkdownPre, img: MarkdownImg };
 
 function MarkdownContent({ content, animate }: { content: string; animate?: boolean }) {
   // 流式 chunk 到达后直接渲染，保持 v1 的首字节体验；不再叠加二次打字机动画。
@@ -477,6 +495,16 @@ function GenerationOutputsView({
                     src={img.url}
                     alt={alt}
                     loading="lazy"
+                    draggable
+                    onDragStart={event => {
+                      if (!img.url) return;
+                      setMediaDragData(event, {
+                        kind: 'image',
+                        url: img.url,
+                        filename: img.label || alt,
+                        ...(img.generation ? { generation: img.generation } : {}),
+                      });
+                    }}
                     onLoad={event => {
                       const image = event.currentTarget;
                       if (image.naturalWidth > 0 && image.naturalHeight > 0) {

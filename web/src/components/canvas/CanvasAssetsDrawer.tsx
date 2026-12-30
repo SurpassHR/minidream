@@ -4,6 +4,7 @@ import { fetchDrafts, type DraftRecord } from '../../api';
 import { resolveMediaKind } from '../../mediaKind';
 import Button from '../Button';
 import { IconClose, IconRefresh } from '../Icons';
+import { setMediaDragData } from '../../mediaDrag';
 import type { AssetDragPayload } from './canvasTypes';
 
 export const CANVAS_ASSET_MIME = 'application/x-minidream-asset';
@@ -148,6 +149,12 @@ export default function CanvasAssetsDrawer({
                   onDragStart={e => {
                     e.dataTransfer.setData(CANVAS_ASSET_MIME, JSON.stringify(payload));
                     e.dataTransfer.effectAllowed = 'copy';
+                    setMediaDragData(e, {
+                      kind: payload.kind,
+                      url: payload.url,
+                      filename: payload.filename,
+                      ...(payload.generation ? { generation: payload.generation } : {}),
+                    });
                   }}
                 >
                   {payload.kind === 'video' ? (

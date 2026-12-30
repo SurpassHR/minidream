@@ -8,6 +8,7 @@ import { findMentionedSessionAssets, insertAssetMention, nextSessionAssetName, t
 import ImageLightbox from './ImageLightbox';
 import VideoLightbox from './VideoLightbox';
 import { MentionText } from '../mentionText';
+import { getMediaDragData, hasMediaDragData } from '../mediaDrag';
 import { IconArrowUp, IconAspectRatio, IconCheck, IconChevronDown, IconPlus, IconSparkles } from './Icons';
 
 type PanelId = 'preference' | 'model' | null;
@@ -139,6 +140,31 @@ const Composer = forwardRef<ComposerHandle, {
     .map(slot => `${slot.label}${slotMinRequired(slot) > 0 ? ` (${t('composer.slotRequiredBadge')})` : ''}`)
     .join(' / ');
 
+  const addAndMentionAsset = (asset: SessionAsset) => {
+    if (!asset.url) return;
+    const allAssets = [...sessionAssets, ...uploadedAssetsRef.current];
+    const existing = allAssets.find(item => item.url === asset.url && item.kind === asset.kind);
+    const named: SessionAsset = existing ?? {
+      ...asset,
+      name: nextSessionAssetName(asset.kind, allAssets),
+    };
+    if (!existing) {
+      uploadedAssetsRef.current = [...uploadedAssetsRef.current, named];
+      onAssetUploaded?.(named);
+    }
+    const textarea = taRef.current;
+    const currentText = textarea?.value ?? value;
+    const caret = textarea?.selectionStart ?? currentText.length;
+    const inserted = insertAssetMention(currentText, caret, named.name);
+    onChange(inserted.text);
+    requestAnimationFrame(() => {
+      const ta = taRef.current;
+      if (!ta) return;
+      ta.focus();
+      ta.setSelectionRange(inserted.caret, inserted.caret);
+    });
+  };
+
   useImperativeHandle(ref, () => ({
     focus: () => {
       const ta = taRef.current;
@@ -205,28 +231,7 @@ const Composer = forwardRef<ComposerHandle, {
       });
     },
     addAsset: (asset: SessionAsset) => {
-      if (!asset.url) return;
-      const allAssets = [...sessionAssets, ...uploadedAssetsRef.current];
-      const existing = allAssets.find(item => item.url === asset.url && item.kind === asset.kind);
-      const named: SessionAsset = existing ?? {
-        ...asset,
-        name: asset.name || nextSessionAssetName(asset.kind, allAssets),
-      };
-      if (!existing) {
-        uploadedAssetsRef.current = [...uploadedAssetsRef.current, named];
-        onAssetUploaded?.(named);
-      }
-      const textarea = taRef.current;
-      const currentText = textarea?.value ?? value;
-      const caret = textarea?.selectionStart ?? currentText.length;
-      const inserted = insertAssetMention(currentText, caret, named.name);
-      onChange(inserted.text);
-      requestAnimationFrame(() => {
-        const ta = taRef.current;
-        if (!ta) return;
-        ta.focus();
-        ta.setSelectionRange(inserted.caret, inserted.caret);
-      });
+      addAndMentionAsset(asset);
     },
   }));
 
@@ -612,7 +617,35 @@ const Composer = forwardRef<ComposerHandle, {
   };
 
   return (
-    <div className="composer">
+    <div
+      className="composer"
+      onDragOver={event => {
+        if (!hasMediaDragData(event)) return;
+        event.preventDefault();
+        event.dataTransfer.dropEffect = 'copy';
+        setDraggingImage(true);
+      }}
+      onDragLeave={event => {
+        if (event.currentTarget.contains(event.relatedTarget as Node | null)) return;
+        setDraggingImage(false);
+      }}
+      onDrop={event => {
+        const payload = getMediaDragData(event);
+        if (!payload) return;
+        event.preventDefault();
+        event.stopPropagation();
+        setDraggingImage(false);
+        if (disabled) return;
+        setUploadError(null);
+        addAndMentionAsset({
+          kind: payload.kind,
+          url: payload.url,
+          name: '',
+          ...(payload.filename ? { filename: payload.filename } : {}),
+          ...(payload.generation ? { generation: payload.generation as SessionAsset['generation'] } : {}),
+        });
+      }}
+    >
       {openPanel && <div className="composer-mask" onClick={() => setOpenPanel(null)} />}
 
       <div className="composer-toolbar">
@@ -798,6 +831,20 @@ const Composer = forwardRef<ComposerHandle, {
                     e.preventDefault();
                     e.stopPropagation();
                     setDragOverSlotId(null);
+                    const payload = getMediaDragData(e);
+                    if (payload) {
+                      if (!disabled) {
+                        setUploadError(null);
+                        addAndMentionAsset({
+                          kind: payload.kind,
+                          url: payload.url,
+                          name: '',
+                          ...(payload.filename ? { filename: payload.filename } : {}),
+                          ...(payload.generation ? { generation: payload.generation as SessionAsset['generation'] } : {}),
+                        });
+                      }
+                      return;
+                    }
                     const dropped = Array.from(e.dataTransfer.files ?? []);
                     if (dropped.length > 0) void uploadFilesToAvailableSlots(dropped);
                   }}

@@ -1,6 +1,7 @@
 import Button from './Button';
 import { useTranslation } from 'react-i18next';
 import { VideoPreview } from './VideoPreview';
+import { setMediaDragData } from '../mediaDrag';
 import { IconTrash } from './Icons';
 
 export interface MediaCardProps {
@@ -57,7 +58,13 @@ export default function MediaCard({
             onClick={onPreview}
             aria-label={t('assetsView.previewAria', { name: filename })}
           >
-            <img src={url} alt={filename} loading="lazy" />
+            <img
+              src={url}
+              alt={filename}
+              loading="lazy"
+              draggable
+              onDragStart={event => setMediaDragData(event, { kind: 'image', url, filename })}
+            />
           </button>
         )}
         <span className="asset-kind-badge">{kind === 'video' ? t('common.kindVideo') : t('common.kindImage')}</span>

@@ -93,6 +93,19 @@ describe('canvas-ops', () => {
     expect(toGenerator.edges[0]).toMatchObject({ sourceId: custom.id, targetId: 'gen-1' });
   });
 
+  it('adds real image/video nodes from resolved URLs and supports selected/assetId', () => {
+    const added = addCanvasNodes([], [
+      { kind: 'image', title: '首帧参考', url: '/api/chat-media/chat-1.png', assetId: 'chat-1', selected: true },
+      { kind: 'video', title: '视频素材', url: '/api/drafts/d2/file' },
+    ]);
+    expect(added.created).toHaveLength(2);
+    expect(added.created[0]).toMatchObject({
+      kind: 'image', title: '首帧参考', url: '/api/chat-media/chat-1.png', assetId: 'chat-1', selected: true, stage: 'asset',
+    });
+    expect(added.created[1]).toMatchObject({ kind: 'video', url: '/api/drafts/d2/file', width: 280, height: 220 });
+    expect(() => addCanvasNodes([], [{ kind: 'image', title: '无图' }])).toThrow(/缺少 url/);
+  });
+
   it('creates a pending output node while running, fills it on completion, and removes it on failure', () => {
     const nodes: AnyCanvasNode[] = [
       { id: 'gen-1', kind: 'generator', title: '视频生成器', x: 100, y: 100, width: 320, height: 360, zIndex: 1, status: 'running', progress: 40, mode: 'video', ratio: '9:16' },

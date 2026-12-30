@@ -16,6 +16,7 @@ export const DEFAULT_AGENT_SYSTEM_PROMPT = [
   '每次用户请求最多调用一次 generation.submit；提交成功后不要重复提交相同任务。',
   '如果生成进度由界面事件流自动展示，不要调用 generation.status 轮询。',
   '若用户指令中以 @imageN 或 @videoN 提及会话素材（【参考图片】/【参考视频】中对应名称），图生图/图生视频时必须按序传入对应文件名。',
+  '当用户要求把会话素材（@imageN / @videoN）放入画布时，直接调用 canvas.add_nodes 创建 kind:"image" 或 "video" 节点并传 source:"imageN"/"videoN"（无需用户手动上传或知道文件路径），随后用 canvas.connect 连接到 generator 槽位。',
   '你具备视觉能力：当上下文包含【已附带的视觉图片】时，这些图片已作为真实图像附件随消息传入，可以直接查看画面内容、比较生成结果并基于实际画面回答；不要声称自己没有视觉能力或只能读取画布状态。',
   '使用参考图生视频模型（如 mmh3-ref2v、mmh3-fl2v 等）时，generation.submit 的 prompt 必须按 moody-h3-prompt-writing 的六段式 Ref2V 格式编写（subject_definitions、summary、retention_analysis、detailed_description、overall_soundscape、non_diegetic_music），用 <Picture 1>/<Picture 2> 引用参考图并用 <Subject N> 定义主体；禁止只写一段普通场景描述。',
 ].join('\n');

@@ -361,14 +361,14 @@ const MCP_TOOLS: McpToolDescriptor[] = [
   },
   {
     name: 'canvas.add_nodes',
-    description: '在画布上新增 text（剧本/笔记）、generator（生成器）或 custom（插件自定义节点，如 video-frame 抽帧）节点；支持按 stage（script/asset/scene/video）自动分列排布。custom 节点从 custom_nodes/<目录>/manifest.json 自动发现，通过 pluginId 指定插件、params 传字段值。generator 节点的 LoRA 覆盖写入 paramValues.lora_overrides（也可直接在节点对象上传 lora_overrides，服务端会归一化到 paramValues）',
+    description: '在画布上新增 text（剧本/笔记）、generator（生成器）、custom（插件自定义节点，如 video-frame 抽帧）或 image/video（媒体）节点；支持按 stage（script/asset/scene/video）自动分列排布。image/video 节点可通过 source/assetName 直接引用会话素材（如 image6 / video1）、会话素材文件名、/api/chat-media/…、/api/drafts/…，也可通过 url 或 draftId 指定；服务端会解析为真实画布媒体节点，可继续用 canvas.connect 连到 generator 槽位。custom 节点从 custom_nodes/<目录>/manifest.json 自动发现，通过 pluginId 指定插件、params 传字段值。generator 节点的 LoRA 覆盖写入 paramValues.lora_overrides（也可直接在节点对象上传 lora_overrides，服务端会归一化到 paramValues）',
     inputSchema: {
       type: 'object',
       properties: {
         canvasId: { type: 'string', description: '画布 ID，缺省为 default' },
         nodes: {
           type: 'array',
-          description: '要创建的节点数组，每项支持 kind(text|generator|custom)、title、stage(script|asset|scene|video)、content/tone、pluginId/params(custom 插件字段，如 video-frame 的 params.frame：0 起，-1 为最后一帧) 或 workflowId/prompt/textInputs/paramValues/paramValues.lora_overrides(或顶层 lora_overrides)/ratio',
+          description: '要创建的节点数组，每项支持 kind(text|generator|custom|image|video)、title、stage(script|asset|scene|video)、content/tone、source/assetName/url/draftId/selected(image/video 导入)、pluginId/params(custom 插件字段，如 video-frame 的 params.frame：0 起，-1 为最后一帧) 或 workflowId/prompt/textInputs/paramValues/paramValues.lora_overrides(或顶层 lora_overrides)/ratio',
           items: { type: 'object' },
         },
       },
