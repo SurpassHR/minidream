@@ -186,6 +186,35 @@ export interface ToolCallData {
   result?: unknown;
 }
 
+export type TraceItem =
+  | {
+      id: string;
+      kind: 'thinking';
+      content: string;
+      startedAt: number;
+      endedAt?: number;
+      durationMs?: number;
+    }
+  | {
+      id: string;
+      kind: 'text';
+      content: string;
+      startedAt: number;
+      endedAt?: number;
+    }
+  | {
+      id: string;
+      kind: 'tool';
+      callId?: string;
+      name: string;
+      args?: Record<string, unknown>;
+      result?: unknown;
+      status: 'running' | 'done' | 'error';
+      startedAt: number;
+      endedAt?: number;
+      durationMs?: number;
+    };
+
 export type StreamChatEvent =
   | { type: 'agent:started'; sessionId: string; status?: string }
   /** Agent 正文回复已结束（生成任务可能仍在进行，用于停止打字光标） */
@@ -237,6 +266,7 @@ export interface ChatMessage {
   /** Agent 尚未产生正文时展示的即时生命周期状态 */
   status?: string;
   toolCalls?: ToolCallData[];
+  trace?: TraceItem[];
   tasks?: TaskItem[];
   actionCards?: ActionCardData[];
   routes?: WorkflowRoute[];

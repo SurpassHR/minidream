@@ -61,20 +61,21 @@
   gap: 2px;
   text-align: left;
   padding: 8px 9px;
-  border: 1px solid var(--border);
+  border: 0;
   border-radius: 8px;
-  background: var(--shell-surface);
+  background: var(--surface-2);
   color: var(--text-primary);
   cursor: pointer;
+  transition: background-color 0.14s ease;
 }
 
 .prompt-settings-template-item:hover {
-  border-color: var(--border-strong);
+  background: var(--bg-active);
 }
 
 .prompt-settings-template-item.is-active {
-  border-color: var(--brand);
   background: var(--brand-soft);
+  color: var(--brand-deep);
 }
 
 .prompt-settings-template-name {

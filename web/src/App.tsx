@@ -50,6 +50,7 @@ import {
 } from './api';
 import AppSidebar, { type Conversation } from './components/AppSidebar';
 import BrandMark from './components/BrandMark';
+import { IconAppWindow, IconPanelLeft, IconPanelRight, IconSparkles } from './components/Icons';
 import SettingsModal from './components/SettingsModal';
 import Composer, { type ComposerHandle, type ComposerSubmitOpts } from './components/Composer';
 import ChatView from './components/ChatView';
@@ -58,6 +59,7 @@ import AssetsView from './components/AssetsView';
 import CanvasWorkspace from './components/canvas/CanvasWorkspace';
 import GenerateSplitPanel, { type GenerateSplitTab } from './components/GenerateSplitPanel';
 import { extractSessionAssets, findMentionedSessionAssets, type SessionAsset } from './sessionAssets';
+import { applyTraceEvent } from './agentTrace';
 import './App.css';
 
 const SPLIT_RATIO_KEY = 'minidream.splitRatio';
@@ -228,6 +230,7 @@ function newAssistantMessage(): ChatMessage {
     content: '',
     thinking: '',
     toolCalls: [],
+    trace: [],
     tasks: [],
     actionCards: [],
     routes: [],
@@ -237,6 +240,11 @@ function newAssistantMessage(): ChatMessage {
     responsePolicy: undefined,
     stages: [],
   };
+}
+
+function responseBlockOrder(block: ResponseBlock): number {
+  if (typeof block.order === 'number') return block.order;
+  return block.type === 'thinking' || block.id === '__thinking__' ? -1 : Number.MAX_SAFE_INTEGER;
 }
 
 function mergeStreamEvent(
@@ -259,6 +267,7 @@ function mergeStreamEvent(
     thinking: target.thinking,
     thinkingDurationMs: target.thinkingDurationMs,
     toolCalls: target.toolCalls ? [...target.toolCalls] : [],
+    trace: target.trace ? [...target.trace] : [],
     tasks: target.tasks ? [...target.tasks] : [],
     actionCards: target.actionCards ? [...target.actionCards] : [],
     routes: target.routes ? [...target.routes] : [],
@@ -276,6 +285,7 @@ function mergeStreamEvent(
   if (event.type === 'agent:thinking') {
     current.status = undefined;
     current.thinking = (current.thinking || '') + event.delta;
+    current.trace = applyTraceEvent(current.trace || [], event);
   } else if (event.type === 'agent:response_policy') {
     current.status = undefined;
     current.responsePolicy = event.policy;
@@ -285,6 +295,7 @@ function mergeStreamEvent(
   } else if (event.type === 'agent:text') {
     current.status = undefined;
     current.content = (current.content || '') + event.delta;
+    current.trace = applyTraceEvent(current.trace || [], event);
   } else if (event.type === 'agent:prompt') {
     current.status = undefined;
     current.generationPrompts = [...(current.generationPrompts || []), event.prompt];
@@ -294,7 +305,7 @@ function mergeStreamEvent(
     const index = blocks.findIndex(block => block.id === event.block.id);
     if (index >= 0) blocks[index] = event.block;
     else blocks.push(event.block);
-    blocks.sort((a, b) => (a.order ?? Number.MAX_SAFE_INTEGER) - (b.order ?? Number.MAX_SAFE_INTEGER));
+    blocks.sort((a, b) => responseBlockOrder(a) - responseBlockOrder(b));
     current.responseBlocks = blocks;
   } else if (event.type === 'agent:route') {
     current.status = undefined;
@@ -313,6 +324,7 @@ function mergeStreamEvent(
       name: event.name,
       args: event.args,
     }];
+    current.trace = applyTraceEvent(current.trace || [], event);
     const isGenerationSubmit = event.name === 'generation.submit' || event.name.endsWith('.generation.submit');
     const prompt = typeof event.args?.prompt === 'string' ? event.args.prompt.trim() : '';
     if (isGenerationSubmit && prompt && !(current.generationPrompts || []).some(item => item === prompt)) {
@@ -323,6 +335,9 @@ function mergeStreamEvent(
     current.toolCalls = (current.toolCalls || []).map(tool =>
       tool.callId === event.callId ? { ...tool, result: event.result } : tool,
     );
+    current.trace = applyTraceEvent(current.trace || [], event);
+  } else if (event.type === 'agent:reply_done') {
+    current.trace = applyTraceEvent(current.trace || [], event);
   } else if (
     event.type === 'task:queued' ||
     event.type === 'task:progress' ||
@@ -351,11 +366,14 @@ function mergeStreamEvent(
   } else if (event.type === 'agent:error') {
     current.status = undefined;
     current.stages = [...(current.stages || []), { type: 'error', logs: [event.error] }];
-  } else if (event.type === 'agent:end' && !event.canceled && addEmptyResponseError && !current.content && !current.thinking) {
-    current.stages = [
-      ...(current.stages || []),
-      { type: 'error', logs: [i18n.t('app.streamEndNoOutput')] },
-    ];
+  } else if (event.type === 'agent:end') {
+    current.trace = applyTraceEvent(current.trace || [], event);
+    if (!event.canceled && addEmptyResponseError && !current.content && !current.thinking) {
+      current.stages = [
+        ...(current.stages || []),
+        { type: 'error', logs: [i18n.t('app.streamEndNoOutput')] },
+      ];
+    }
   }
 
   return next.map((message, index) => index === lastIdx ? current : message);
@@ -820,6 +838,7 @@ export default function App() {
             event.type === 'agent:response_policy' ||
             event.type === 'agent:response_protocol' ||
             event.type === 'agent:text' ||
+            event.type === 'agent:reply_done' ||
             event.type === 'agent:prompt' ||
             event.type === 'agent:route' ||
             event.type === 'agent:response_block' ||
@@ -883,6 +902,7 @@ export default function App() {
               thinkingDurationMs: target.thinkingDurationMs,
               responsePolicy: target.responsePolicy,
               toolCalls: target.toolCalls ? [...target.toolCalls] : [],
+              trace: target.trace ? [...target.trace] : [],
               tasks: target.tasks ? [...target.tasks] : [],
               actionCards: target.actionCards ? [...target.actionCards] : [],
               routes: target.routes ? [...target.routes] : [],
@@ -899,6 +919,7 @@ export default function App() {
             if (event.type === 'agent:thinking') {
               current.status = undefined;
               current.thinking = (current.thinking || '') + event.delta;
+              current.trace = applyTraceEvent(current.trace || [], event);
             } else if (event.type === 'agent:response_policy') {
               current.status = undefined;
               current.responsePolicy = event.policy;
@@ -908,6 +929,7 @@ export default function App() {
             } else if (event.type === 'agent:text') {
               current.status = undefined;
               current.content = (current.content || '') + event.delta;
+              current.trace = applyTraceEvent(current.trace || [], event);
             } else if (event.type === 'agent:prompt') {
               current.status = undefined;
               if (!(current.generationPrompts || []).some(item => item === event.prompt)) {
@@ -919,7 +941,7 @@ export default function App() {
               const blockIndex = blocks.findIndex(block => block.id === event.block.id);
               if (blockIndex >= 0) blocks[blockIndex] = event.block;
               else blocks.push(event.block);
-              blocks.sort((a, b) => (a.order ?? Number.MAX_SAFE_INTEGER) - (b.order ?? Number.MAX_SAFE_INTEGER));
+              blocks.sort((a, b) => responseBlockOrder(a) - responseBlockOrder(b));
               current.responseBlocks = blocks;
             } else if (event.type === 'agent:route') {
               current.status = undefined;
@@ -939,11 +961,15 @@ export default function App() {
                 args: event.args,
               };
               current.toolCalls = [...(current.toolCalls || []), tc];
+              current.trace = applyTraceEvent(current.trace || [], event);
             } else if (event.type === 'tool:result') {
               current.status = undefined;
               current.toolCalls = (current.toolCalls || []).map(t =>
                 t.callId === event.callId ? { ...t, result: event.result } : t,
               );
+              current.trace = applyTraceEvent(current.trace || [], event);
+            } else if (event.type === 'agent:reply_done') {
+              current.trace = applyTraceEvent(current.trace || [], event);
             } else if (
               event.type === 'task:queued' ||
               event.type === 'task:progress' ||
@@ -991,11 +1017,14 @@ export default function App() {
                 ...(current.stages || []),
                 { type: 'error', logs: [event.error] },
               ];
-            } else if (event.type === 'agent:end' && !event.canceled && !receivedStreamContent) {
-              current.stages = [
-                ...(current.stages || []),
-                { type: 'error', logs: [t('app.streamEndNoOutput')] },
-              ];
+            } else if (event.type === 'agent:end') {
+              current.trace = applyTraceEvent(current.trace || [], event);
+              if (!event.canceled && !receivedStreamContent) {
+                current.stages = [
+                  ...(current.stages || []),
+                  { type: 'error', logs: [t('app.streamEndNoOutput')] },
+                ];
+              }
             }
 
             return prev.map((m, i) => (i === targetIdx ? current : m));
@@ -1629,17 +1658,11 @@ export default function App() {
             aria-label={sidebarOpen ? t('sidebar.collapse') : t('sidebar.open')}
             aria-expanded={sidebarOpen}
           >
-            <svg width="16" height="16" viewBox="0 0 18 18" fill="none" aria-hidden="true">
-              <rect x="2.2" y="2.8" width="13.6" height="12.4" rx="2.4" stroke="currentColor" strokeWidth="1.25" />
-              <path d="M6.8 3v12" stroke="currentColor" strokeWidth="1.25" />
-            </svg>
+            <IconPanelLeft size={16} strokeWidth={1.7} />
           </Button>
           {!(isChatView && isEmpty) && (
             <div className="topbar-crumb">
-              <svg className="topbar-crumb-icon" width="14" height="14" viewBox="0 0 18 18" fill="none" aria-hidden="true">
-                <rect x="2.4" y="3" width="13.2" height="12" rx="3" stroke="currentColor" strokeWidth="1.25" />
-                <path d="M2.6 6.8h12.8M6.8 6.8V15" stroke="currentColor" strokeWidth="1.25" />
-              </svg>
+              <IconAppWindow className="topbar-crumb-icon" size={14} strokeWidth={1.75} />
               <span className="topbar-crumb-root">Minidream</span>
               <span className="topbar-crumb-sep">/</span>
               <span className="topbar-title" title={activeTitle}>{activeTitle}</span>
@@ -1674,10 +1697,7 @@ export default function App() {
               aria-label={assetsOpen ? t('assets.collapse') : t('assets.expand')}
               aria-expanded={assetsOpen}
             >
-              <svg width="18" height="18" viewBox="0 0 18 18" fill="none" aria-hidden="true">
-                <rect x="2.75" y="3.25" width="12.5" height="11.5" rx="2.25" stroke="currentColor" strokeWidth="1.25" />
-                <path d="M9 3.75h4A1.75 1.75 0 0 1 14.75 5.5v7A1.75 1.75 0 0 1 13 14.25H9V3.75Z" fill="currentColor" />
-              </svg>
+              <IconPanelRight size={17} strokeWidth={1.7} filled={assetsOpen} />
             </Button>
           )}
         </header>
@@ -1729,10 +1749,7 @@ export default function App() {
           ) : (
             <div className="dev-view">
               <div className="dev-view-icon">
-                <svg width="36" height="36" viewBox="0 0 44 44" fill="none" aria-hidden="true">
-                  <rect x="6" y="6" width="32" height="32" rx="9" stroke="currentColor" strokeWidth="1.4" />
-                  <path d="M22 15v14M15 22h14" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" />
-                </svg>
+                <IconSparkles size={28} strokeWidth={1.6} />
               </div>
               <h1 className="dev-view-title">{t('app.devTitle', { label: devLabel })}</h1>
               <p className="dev-view-desc">{t('app.devDesc')}</p>

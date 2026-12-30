@@ -8,6 +8,7 @@ import { findMentionedSessionAssets, insertAssetMention, nextSessionAssetName, t
 import ImageLightbox from './ImageLightbox';
 import VideoLightbox from './VideoLightbox';
 import { MentionText } from '../mentionText';
+import { IconArrowUp, IconAspectRatio, IconCheck, IconChevronDown, IconPlus, IconSparkles } from './Icons';
 
 type PanelId = 'preference' | 'model' | null;
 const COMPOSER_WORKFLOW_KEY = 'minidream.composerWorkflowId';
@@ -600,14 +601,9 @@ const Composer = forwardRef<ComposerHandle, {
             onClick={() => toggle('preference')}
             title={t('composer.ratioSizeTitle')}
           >
-            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" aria-hidden="true">
-              <path d="M4 9V5.5A1.5 1.5 0 0 1 5.5 4H9M15 4h3.5A1.5 1.5 0 0 1 20 5.5V9M20 15v3.5a1.5 1.5 0 0 1-1.5 1.5H15M9 20H5.5A1.5 1.5 0 0 1 4 18.5V15" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" />
-              <rect x="8.5" y="8.5" width="7" height="7" rx="1.2" stroke="currentColor" strokeWidth="1.2" opacity=".55" />
-            </svg>
+            <IconAspectRatio size={15} strokeWidth={1.75} />
             {ratioLabel(ratio)} · {formatSize(size)}MP
-            <svg width="12" height="12" viewBox="0 0 12 12" fill="none" aria-hidden="true">
-              <path d="M2.5 4.5 6 8l3.5-3.5" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" />
-            </svg>
+            <IconChevronDown size={12} strokeWidth={2} />
           </Button>
           <div className="composer-toolbar-spacer" />
           {openPanel === 'preference' && (
@@ -975,9 +971,7 @@ const Composer = forwardRef<ComposerHandle, {
             title={t('composer.addContext')}
             aria-label={t('composer.addContext')}
           >
-            <svg width="16" height="16" viewBox="0 0 18 18" fill="none" aria-hidden="true">
-              <path d="M9 3.5v11M3.5 9h11" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" />
-            </svg>
+            <IconPlus size={16} strokeWidth={1.85} />
           </Button>
           <div className="composer-model-wrap">
             <Button
@@ -990,20 +984,9 @@ const Composer = forwardRef<ComposerHandle, {
               aria-haspopup="listbox"
               title={selectedWorkflow ? `${selectedWorkflow.name} (${selectedWorkflow.id})` : t('composer.selectModelTitle')}
             >
-              <svg className="composer-model-icon" width="16" height="16" viewBox="0 0 24 24" fill="none" aria-hidden="true">
-                <defs>
-                  <linearGradient id="composer-spark-gradient" x1="4" y1="3" x2="20" y2="21" gradientUnits="userSpaceOnUse">
-                    <stop stopColor="#8fc0ff" />
-                    <stop offset="1" stopColor="#3a7cf0" />
-                  </linearGradient>
-                </defs>
-                <path d="M12 2.2c1.1 5.5 2.7 7.1 8.2 8.2v1.2c-5.5 1.1-7.1 2.7-8.2 8.2h-1.2c-1.1-5.5-2.7-7.1-8.2-8.2v-1.2c5.5-1.1 7.1-2.7 8.2-8.2h1.2Z" fill="url(#composer-spark-gradient)" />
-                <path d="M18.6 3.4c.4 2 1 2.6 3 3v.5c-2 .4-2.6 1-3 3h-.5c-.4-2-1-2.6-3-3v-.5c2-.4 2.6-1 3-3h.5Z" fill="#6aa4ff" />
-              </svg>
+              <IconSparkles className="composer-model-icon" size={14} strokeWidth={1.85} />
               <span className="composer-model-label">{selectedWorkflow ? selectedWorkflow.name : t('composer.autoRoute')}</span>
-              <svg className="composer-model-caret" width="11" height="11" viewBox="0 0 12 12" fill="none" aria-hidden="true">
-                <path d="M2.5 4.5 6 8l3.5-3.5" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" />
-              </svg>
+              <IconChevronDown className="composer-model-caret" size={11} strokeWidth={2} />
             </Button>
             {openPanel === 'model' && (
               <div className="composer-panel composer-model-panel" role="listbox" aria-label={t('composer.modelPanelTitle')}>
@@ -1034,9 +1017,7 @@ const Composer = forwardRef<ComposerHandle, {
                       <span className="composer-model-option-desc">{t('composer.autoRouteHint')}</span>
                     </div>
                     {!selectedWorkflowId && (
-                      <svg className="composer-model-check" width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true">
-                        <path d="M3.2 8.2 6.5 11.4 12.8 4.8" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" />
-                      </svg>
+                      <IconCheck className="composer-model-check" size={14} strokeWidth={2.1} />
                     )}
                   </button>
                   {workflows.length === 0 ? (
@@ -1068,9 +1049,7 @@ const Composer = forwardRef<ComposerHandle, {
                             </span>
                           </div>
                           {active && (
-                            <svg className="composer-model-check" width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true">
-                              <path d="M3.2 8.2 6.5 11.4 12.8 4.8" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" />
-                            </svg>
+                            <IconCheck className="composer-model-check" size={14} strokeWidth={2.1} />
                           )}
                         </button>
                       );
@@ -1109,9 +1088,7 @@ const Composer = forwardRef<ComposerHandle, {
               title={t('common.send')}
               aria-label={t('common.send')}
             >
-              <svg width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true">
-                <path d="M4.5 11.5 11.5 4.5M6 4.5h5.5V10" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" />
-              </svg>
+              <IconArrowUp size={16} strokeWidth={2.2} />
             </Button>
           )}
         </div>

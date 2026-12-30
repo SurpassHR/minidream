@@ -6,6 +6,7 @@ import ImageLightbox from './ImageLightbox';
 import VideoLightbox from './VideoLightbox';
 import { VideoThumbnail } from './VideoPreview';
 import type { SessionAsset } from '../sessionAssets';
+import { IconImage, IconImages } from './Icons';
 
 export default function SessionAssetsPanel({
   assets,
@@ -21,11 +22,7 @@ export default function SessionAssetsPanel({
     <aside className={`session-assets-panel${embedded ? ' is-embedded' : ''}`} aria-label={t('assets.title')}>
       {!embedded && (
         <div className="session-assets-head">
-          <svg width="16" height="16" viewBox="0 0 18 18" fill="none" aria-hidden="true">
-            <rect x="2.5" y="3" width="13" height="12" rx="2" stroke="currentColor" strokeWidth="1.3" />
-            <circle cx="6.5" cy="7" r="1.2" fill="currentColor" />
-            <path d="m4.5 13 3.2-3.2 2.4 2.2 1.6-1.6 2.2 2.6" stroke="currentColor" strokeWidth="1.3" strokeLinecap="round" strokeLinejoin="round" />
-          </svg>
+          <IconImages size={15} strokeWidth={1.75} />
           <span className="session-assets-title">{t('assets.title')}</span>
           <span className="session-assets-count">{assets.length}</span>
         </div>
@@ -35,11 +32,7 @@ export default function SessionAssetsPanel({
         {assets.length === 0 ? (
           <div className="session-assets-empty">
             <span className="session-assets-empty-icon" aria-hidden="true">
-              <svg width="24" height="24" viewBox="0 0 18 18" fill="none">
-                <rect x="2.5" y="3" width="13" height="12" rx="2.5" stroke="currentColor" strokeWidth="1.2" />
-                <circle cx="6.5" cy="7" r="1.2" fill="currentColor" />
-                <path d="m4.5 13 3.2-3.2 2.4 2.2 1.6-1.6 2.2 2.6" stroke="currentColor" strokeWidth="1.2" strokeLinecap="round" strokeLinejoin="round" />
-              </svg>
+              <IconImage size={22} strokeWidth={1.6} />
             </span>
             <span>{t('assets.empty')}</span>
           </div>

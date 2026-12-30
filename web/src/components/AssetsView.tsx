@@ -6,6 +6,7 @@ import ImageLightbox, { type LightboxImage } from './ImageLightbox';
 import MediaCard from './MediaCard';
 import { type MediaTypeFilter } from './MediaFilterBar';
 import LibraryHeader from './LibraryHeader';
+import { IconImages } from './Icons';
 
 export default function AssetsView() {
   const { t } = useTranslation();
@@ -70,11 +71,7 @@ export default function AssetsView() {
       ) : visible.length === 0 ? (
         <div key="assets-empty" className="assets-empty">
           <div className="assets-empty-icon">
-            <svg width="26" height="26" viewBox="0 0 24 24" fill="none" aria-hidden="true">
-              <rect x="3" y="4" width="18" height="16" rx="3" stroke="currentColor" strokeWidth="1.4" />
-              <circle cx="8.5" cy="9.5" r="1.6" stroke="currentColor" strokeWidth="1.3" />
-              <path d="m4 17 5-5 3.5 3.5L15 13l5 5" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" />
-            </svg>
+            <IconImages size={24} strokeWidth={1.6} />
           </div>
           <h2>{drafts.length === 0 ? t('assetsView.emptyTitle') : t('assetsView.emptyFilterTitle')}</h2>
           <p>{drafts.length === 0 ? t('assetsView.emptyDesc') : t('assetsView.emptyFilterDesc')}</p>

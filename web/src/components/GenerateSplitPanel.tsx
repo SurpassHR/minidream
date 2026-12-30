@@ -11,6 +11,7 @@ import {
 import type { SessionAsset } from '../sessionAssets';
 import Button from './Button';
 import SessionAssetsPanel from './SessionAssetsPanel';
+import { IconClose, IconMaximize, IconWorkflow } from './Icons';
 import CanvasView from './canvas/CanvasView';
 import FinalCutPanel from './canvas/FinalCutPanel';
 import WorkflowStageBar from './canvas/WorkflowStageBar';
@@ -179,9 +180,7 @@ export default function GenerateSplitPanel({
               title={t('split.openFullCanvas')}
               aria-label={t('split.openFullCanvas')}
             >
-              <svg width="14" height="14" viewBox="0 0 18 18" fill="none" aria-hidden="true">
-                <path d="M10.5 3h4.5v4.5M7.5 15H3v-4.5M15 3l-5.2 5.2M3 15l5.2-5.2" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" />
-              </svg>
+              <IconMaximize size={14} strokeWidth={1.85} />
             </Button>
           )}
           <Button
@@ -193,9 +192,7 @@ export default function GenerateSplitPanel({
             title={t('assets.collapse')}
             aria-label={t('assets.collapse')}
           >
-            <svg width="14" height="14" viewBox="0 0 18 18" fill="none" aria-hidden="true">
-              <path d="M4.5 4.5l9 9M13.5 4.5l-9 9" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" />
-            </svg>
+            <IconClose size={14} strokeWidth={1.85} />
           </Button>
         </div>
       </div>
@@ -234,12 +231,7 @@ export default function GenerateSplitPanel({
         {activeTab === 'workflow' && !boundCanvasId && (
           <div className="split-workflow-empty">
             <div className="split-workflow-empty-icon" aria-hidden="true">
-              <svg width="26" height="26" viewBox="0 0 24 24" fill="none">
-                <rect x="3" y="4" width="7" height="7" rx="1.8" stroke="currentColor" strokeWidth="1.5" />
-                <rect x="14" y="4" width="7" height="7" rx="1.8" stroke="currentColor" strokeWidth="1.5" />
-                <rect x="8.5" y="13.5" width="7" height="7" rx="1.8" stroke="currentColor" strokeWidth="1.5" />
-                <path d="M10 7.5h4M6.5 11v4h2M17.5 11v4h-2" stroke="currentColor" strokeWidth="1.35" strokeLinecap="round" />
-              </svg>
+              <IconWorkflow size={24} strokeWidth={1.6} />
             </div>
             <h3 className="split-workflow-empty-title">{t('split.emptyWorkflowTitle')}</h3>
             <p className="split-workflow-empty-desc">{t('split.emptyWorkflowDesc')}</p>

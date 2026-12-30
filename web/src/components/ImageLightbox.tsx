@@ -2,6 +2,7 @@ import Button from './Button';
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import i18n from '../i18n';
+import { IconClose, IconFitScreen, IconInfo, IconMinus, IconPlus } from './Icons';
 
 export interface LightboxImage {
   url: string;
@@ -221,10 +222,7 @@ export default function ImageLightbox({
               aria-label={t('lightbox.infoToggle')}
               aria-pressed={infoOpen}
             >
-              <svg width="15" height="15" viewBox="0 0 16 16" fill="none" aria-hidden="true">
-                <circle cx="8" cy="8" r="6" stroke="currentColor" strokeWidth="1.3" />
-                <path d="M8 7.2v3.6M8 5.1h.01" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" />
-              </svg>
+              <IconInfo size={15} strokeWidth={1.8} />
               <span>{t('lightbox.infoTitle')}</span>
             </Button>
           )}
@@ -234,9 +232,7 @@ export default function ImageLightbox({
             title={t('lightbox.closeAria')}
             onClick={onClose}
           >
-            <svg width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true">
-              <path d="m3.5 3.5 9 9m0-9-9 9" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" />
-            </svg>
+            <IconClose size={16} strokeWidth={1.85} />
           </Button>
         </div>
       </header>
@@ -286,9 +282,7 @@ export default function ImageLightbox({
                 title={t('lightbox.infoClose')}
                 onClick={() => setInfoOpen(false)}
               >
-                <svg width="14" height="14" viewBox="0 0 14 14" fill="none" aria-hidden="true">
-                  <path d="m3 3 8 8m0-8-8 8" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" />
-                </svg>
+                <IconClose size={14} strokeWidth={1.85} />
               </Button>
             </div>
 
@@ -347,9 +341,7 @@ export default function ImageLightbox({
             title={t('lightbox.zoomOut')}
             onClick={() => zoomBy(1 / ZOOM_STEP)}
           >
-            <svg width="15" height="15" viewBox="0 0 16 16" fill="none" aria-hidden="true">
-              <path d="M3.5 8h9" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" />
-            </svg>
+            <IconMinus size={15} strokeWidth={2} />
           </Button>
           <span className="lightbox-zoom">{Math.round(zoom * 100)}%</span>
           <Button
@@ -358,9 +350,7 @@ export default function ImageLightbox({
             title={t('lightbox.zoomIn')}
             onClick={() => zoomBy(ZOOM_STEP)}
           >
-            <svg width="15" height="15" viewBox="0 0 16 16" fill="none" aria-hidden="true">
-              <path d="M3.5 8h9M8 3.5v9" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" />
-            </svg>
+            <IconPlus size={15} strokeWidth={2} />
           </Button>
           <span className="lightbox-toolbar-divider" />
           <Button
@@ -369,9 +359,7 @@ export default function ImageLightbox({
             title={t('lightbox.fit')}
             onClick={fitImage}
           >
-            <svg width="15" height="15" viewBox="0 0 16 16" fill="none" aria-hidden="true">
-              <path d="M6 2.5H2.5V6M10 2.5h3.5V6M6 13.5H2.5V10M10 13.5h3.5V10" stroke="currentColor" strokeWidth="1.35" strokeLinecap="round" strokeLinejoin="round" />
-            </svg>
+            <IconFitScreen size={15} strokeWidth={1.8} />
           </Button>
         </div>
         {naturalSize && (

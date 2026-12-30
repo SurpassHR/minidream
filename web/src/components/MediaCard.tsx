@@ -1,6 +1,7 @@
 import Button from './Button';
 import { useTranslation } from 'react-i18next';
 import { VideoPreview } from './VideoPreview';
+import { IconTrash } from './Icons';
 
 export interface MediaCardProps {
   url: string;
@@ -67,9 +68,7 @@ export default function MediaCard({
             title={deleteLabel}
             aria-label={deleteLabel}
           >
-            <svg width="14" height="14" viewBox="0 0 14 14" fill="none" aria-hidden="true">
-              <path d="M3 4.5h8M6 2.5h2M4.5 4.5l.5 7h4l.5-7M6 6.5v3M8 6.5v3" stroke="currentColor" strokeWidth="1.2" strokeLinecap="round" />
-            </svg>
+            <IconTrash size={14} strokeWidth={1.8} />
           </Button>
         )}
       </div>

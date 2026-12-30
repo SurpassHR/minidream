@@ -2,6 +2,7 @@ import Button from './Button';
 import { useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import FloatingMenu from './FloatingMenu';
+import { IconCheck, IconChevronDown } from './Icons';
 
 /**
  * 可筛选下拉：适合选项较多的场景（模型/采样器/调度器等）。
@@ -61,9 +62,7 @@ export default function FilterSelect({
         title={selected}
       >
         <span className="filter-select-value">{selected || placeholder}</span>
-        <svg width="12" height="12" viewBox="0 0 12 12" fill="none" aria-hidden="true">
-          <path d="M2.5 4.5 6 8l3.5-3.5" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" />
-        </svg>
+        <IconChevronDown size={12} strokeWidth={2} />
       </Button>
       {open && (
         <FloatingMenu triggerRef={rootRef} open={open} onClose={() => setOpen(false)} className="filter-select-menu" role="listbox">
@@ -91,9 +90,7 @@ export default function FilterSelect({
                 >
                   <span className="filter-select-option-text">{o}</span>
                   {o === value && (
-                    <svg className="filter-select-option-check" width="12" height="12" viewBox="0 0 14 14" fill="none" aria-hidden="true">
-                      <path d="m3 7.5 2.8 2.8L11 4.5" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" />
-                    </svg>
+                    <IconCheck className="filter-select-option-check" size={12} strokeWidth={2.2} />
                   )}
                 </Button>
               ))

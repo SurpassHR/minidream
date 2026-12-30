@@ -17,6 +17,7 @@ import {
 import SkillsSettingsPanel from './SkillsSettingsPanel';
 import PromptSettingsPanel from './PromptSettingsPanel';
 import type { SettingsPanelHandle } from './settingsPanel';
+import { IconBookOpen, IconBot, IconHardDrive, IconMessageSquareText, IconServer } from './Icons';
 
 interface Category {
   id: string;
@@ -24,52 +25,11 @@ interface Category {
 }
 
 const CATEGORIES: Category[] = [
-  {
-    id: 'gateway',
-    icon: (
-      <svg width="18" height="18" viewBox="0 0 18 18" fill="none">
-        <rect x="1.5" y="1.5" width="6.5" height="6.5" rx="1.5" stroke="currentColor" strokeWidth="1.3" />
-        <rect x="10" y="1.5" width="6.5" height="6.5" rx="1.5" stroke="currentColor" strokeWidth="1.3" />
-        <rect x="1.5" y="10" width="6.5" height="6.5" rx="1.5" stroke="currentColor" strokeWidth="1.3" />
-        <rect x="10" y="10" width="6.5" height="6.5" rx="1.5" stroke="currentColor" strokeWidth="1.3" />
-      </svg>
-    ),
-  },
-  {
-    id: 'agent',
-    icon: (
-      <svg width="18" height="18" viewBox="0 0 18 18" fill="none">
-        <path d="M9 2.25a4 4 0 0 0-4 4v2.5a4 4 0 0 0 8 0v-2.5a4 4 0 0 0-4-4Z" stroke="currentColor" strokeWidth="1.3" />
-        <path d="M2.75 8.5v1.25a6.25 6.25 0 0 0 12.5 0V8.5M9 14.75v1.5M6.5 16.25h5" stroke="currentColor" strokeWidth="1.3" strokeLinecap="round" />
-      </svg>
-    ),
-  },
-  {
-    id: 'prompts',
-    icon: (
-      <svg width="18" height="18" viewBox="0 0 18 18" fill="none">
-        <path d="M3.2 4.2h11.6M3.2 7.4h8.4M3.2 10.6h11.6M3.2 13.8h6.2" stroke="currentColor" strokeWidth="1.3" strokeLinecap="round" />
-      </svg>
-    ),
-  },
-  {
-    id: 'skills',
-    icon: (
-      <svg width="18" height="18" viewBox="0 0 18 18" fill="none">
-        <path d="M3.5 3.5h8.2a2 2 0 0 1 2 2v9h-8.2a2 2 0 0 1-2-2v-9Z" stroke="currentColor" strokeWidth="1.3" strokeLinejoin="round" />
-        <path d="M6.2 6.8h4.8M6.2 9.5h4.8M6.2 12.2h3" stroke="currentColor" strokeWidth="1.25" strokeLinecap="round" />
-      </svg>
-    ),
-  },
-  {
-    id: 'storage',
-    icon: (
-      <svg width="18" height="18" viewBox="0 0 18 18" fill="none">
-        <path d="M2.5 5.5A1.5 1.5 0 0 1 4 4h3l1.5 1.5H14A1.5 1.5 0 0 1 15.5 7v6A1.5 1.5 0 0 1 14 14.5H4A1.5 1.5 0 0 1 2.5 13v-7.5Z" stroke="currentColor" strokeWidth="1.3" strokeLinejoin="round" />
-        <path d="M5.5 9.5h7" stroke="currentColor" strokeWidth="1.3" strokeLinecap="round" />
-      </svg>
-    ),
-  },
+  { id: 'gateway', icon: <IconServer size={16} strokeWidth={1.75} /> },
+  { id: 'agent', icon: <IconBot size={16} strokeWidth={1.75} /> },
+  { id: 'prompts', icon: <IconMessageSquareText size={16} strokeWidth={1.75} /> },
+  { id: 'skills', icon: <IconBookOpen size={16} strokeWidth={1.75} /> },
+  { id: 'storage', icon: <IconHardDrive size={16} strokeWidth={1.75} /> },
 ];
 
 const CATEGORY_KEY: Record<string, string> = {

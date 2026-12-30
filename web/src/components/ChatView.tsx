@@ -16,6 +16,17 @@ import { shouldRenderLegacyAssistantContent } from '../responseDisplay';
 import { MentionText } from '../mentionText';
 import type { SessionAsset } from '../sessionAssets';
 import VideoLightbox from './VideoLightbox';
+import AgentTraceView from './AgentTraceView';
+import {
+  IconCheck,
+  IconChevronDown,
+  IconCopy,
+  IconFolderOpen,
+  IconGitBranch,
+  IconPlay,
+  IconRefresh,
+  IconUndo,
+} from './Icons';
 
 /* ==================== 工具函数 ==================== */
 
@@ -74,15 +85,7 @@ function ThinkingChain({
   return (
     <div className={`thinking-chain${expanded ? ' expanded' : ''}`}>
       <Button className="thinking-toggle" onClick={() => setExpanded(e => !e)}>
-        <svg className="thinking-icon" width="14" height="14" viewBox="0 0 14 14" fill="none">
-          <path
-            d="M3 5.5 7 9.5l4-4"
-            stroke="currentColor"
-            strokeWidth="1.4"
-            strokeLinecap="round"
-            strokeLinejoin="round"
-          />
-        </svg>
+        <IconChevronDown className="thinking-icon" size={14} strokeWidth={2} />
         <span className="thinking-label">
           {live
             ? i18n.t('chat.thinkingLive', { s: elapsed })
@@ -131,10 +134,16 @@ function ResponseBlockView({ block }: { block: ResponseBlock }) {
   );
 }
 
+function responseBlockOrder(block: ResponseBlock): number {
+  if (typeof block.order === 'number') return block.order;
+  return block.type === 'thinking' || block.id === '__thinking__' ? -1 : Number.MAX_SAFE_INTEGER;
+}
+
 function ResponseBlocksView({ blocks }: { blocks: ResponseBlock[] }) {
+  const sorted = [...blocks].sort((a, b) => responseBlockOrder(a) - responseBlockOrder(b));
   return (
     <div className="response-blocks">
-      {blocks.map(block => <ResponseBlockView key={block.id} block={block} />)}
+      {sorted.map(block => <ResponseBlockView key={block.id} block={block} />)}
     </div>
   );
 }
@@ -300,13 +309,17 @@ function TaskMediaRegion({
   // 任务从进行中 -> 完成时，保留动画容器播放淡出，再卸载
   const [leaving, setLeaving] = useState(false);
   const prevActiveRef = useRef(isActive);
+  const outputsCountRef = useRef(outputs.length);
+  outputsCountRef.current = outputs.length;
   useEffect(() => {
-    if (prevActiveRef.current && !isActive) {
+    const wasActive = prevActiveRef.current;
+    prevActiveRef.current = isActive;
+    if (wasActive && !isActive && outputsCountRef.current > 0) {
       setLeaving(true);
       const t = setTimeout(() => setLeaving(false), 650);
       return () => clearTimeout(t);
     }
-    prevActiveRef.current = isActive;
+    if (isActive) setLeaving(false);
   }, [isActive]);
 
   const showLoading = isActive || leaving;
@@ -374,9 +387,7 @@ function ActionCardItem({
       )}
       <div className="action-card-foot">
         <Button variant="primary" size="sm" className="action-card-submit-btn" onClick={() => onAction?.(card)}>
-          <svg width="14" height="14" viewBox="0 0 14 14" fill="none">
-            <path d="M3 2.5l8 4.5-8 4.5v-9z" fill="currentColor" />
-          </svg>
+          <IconPlay size={12} />
           {i18n.t('chat.oneClickGenerate')}
         </Button>
       </div>
@@ -442,10 +453,7 @@ function GenerationOutputsView({
                         void openDraftLocation(draftId).catch(() => undefined);
                       }}
                     >
-                      <svg width="15" height="15" viewBox="0 0 18 18" fill="none">
-                        <path d="M2.5 5.5A1.5 1.5 0 0 1 4 4h3l1.5 1.5H14A1.5 1.5 0 0 1 15.5 7v6A1.5 1.5 0 0 1 14 14.5H4A1.5 1.5 0 0 1 2.5 13v-7.5Z" stroke="currentColor" strokeWidth="1.2" strokeLinejoin="round" />
-                        <path d="M5.5 9.5h7" stroke="currentColor" strokeWidth="1.2" strokeLinecap="round" />
-                      </svg>
+                      <IconFolderOpen size={14} strokeWidth={1.75} />
                     </Button>
                   )}
                 </div>
@@ -508,6 +516,13 @@ function AssistantMessageBody({
   const hasResponseBlocks = responseBlocks.length > 0;
   const customResponseActive = message.responseProtocolActive === true;
   const hasResponseThinking = responseBlocks.some(block => block.type === 'thinking');
+  const trace = message.trace || [];
+  const hasTrace = trace.length > 0;
+  const hasTraceThinking = trace.some(item => item.kind === 'thinking');
+  const hasTraceText = trace.some(item => item.kind === 'text' && item.content.trim().length > 0);
+  const visibleResponseBlocks = hasTraceThinking
+    ? responseBlocks.filter(block => block.type !== 'thinking' && block.id !== '__thinking__')
+    : responseBlocks;
   const hasTasks = Boolean(message.tasks && message.tasks.length > 0);
   const hasRoutes = Boolean(message.routes && message.routes.length > 0);
   const generationPrompts = extractGenerationPrompts(message);
@@ -523,10 +538,19 @@ function AssistantMessageBody({
 
   return (
     <div className="assistant-stages">
-      {hasResponseBlocks && <ResponseBlocksView blocks={responseBlocks} />}
+      {hasTrace && (
+        <AgentTraceView
+          trace={trace}
+          live={live}
+          suppressText={customResponseActive || hasResponseBlocks}
+          renderMarkdown={(content, animate) => <MarkdownContent content={content} animate={animate} />}
+        />
+      )}
+
+      {visibleResponseBlocks.length > 0 && <ResponseBlocksView blocks={visibleResponseBlocks} />}
 
       {/* 思考链 (Thinking Chain) */}
-      {!customResponseActive && !hasResponseBlocks && !hasResponseThinking && hasThinking && (
+      {!hasTrace && !customResponseActive && !hasResponseBlocks && !hasResponseThinking && hasThinking && (
         <ThinkingChain
           thinking={message.thinking!}
           durationMs={message.thinkingDurationMs}
@@ -536,7 +560,7 @@ function AssistantMessageBody({
       )}
 
       {/* 旧版 Thinking 兼容 */}
-      {!customResponseActive && !hasResponseBlocks && !hasThinking && legacyThinkingLogs.length > 0 && (
+      {!hasTrace && !customResponseActive && !hasResponseBlocks && !hasThinking && legacyThinkingLogs.length > 0 && (
         <div className="thinking-chain">
           <div className="thinking-logs">
             {legacyThinkingLogs.map((log, i) => (
@@ -565,11 +589,11 @@ function AssistantMessageBody({
       )}
 
       {/* 正文内容 (Markdown 打字机) */}
-      {shouldRenderLegacyAssistantContent(message.content, customResponseActive, hasResponseBlocks) ? (
+      {(!hasTrace || !hasTraceText) && shouldRenderLegacyAssistantContent(message.content, customResponseActive, hasResponseBlocks) ? (
         <MarkdownContent content={message.content} animate={live} />
       ) : (
         /* 当既没有内容、没有思维链、也没有任务时，在气泡内显示平滑呼吸打字指示器 */
-        !customResponseActive && !hasResponseBlocks && !hasThinking && !hasTasks && !legacyThinkingLogs.length && !legacyTaskStage && live && (
+        !hasTrace && !customResponseActive && !hasResponseBlocks && !hasThinking && !hasTasks && !legacyThinkingLogs.length && !legacyTaskStage && live && (
           <div className="chat-typing-inline">
             <span className="chat-typing">
               <i />
@@ -600,9 +624,7 @@ function AssistantMessageBody({
         <div className="chat-done-actions">
           <CopyMessageButton text={message.content} />
           <Button variant="ghost" size="sm" className="chat-regenerate" onClick={() => onRegenerate?.(index)}>
-            <svg width="14" height="14" viewBox="0 0 14 14" fill="none">
-              <path d="M12 7a5 5 0 1 1-1.46-3.54M12 2.5V6H8.5" stroke="currentColor" strokeWidth="1.3" strokeLinecap="round" strokeLinejoin="round" />
-            </svg>
+            <IconRefresh size={13} strokeWidth={1.85} />
             {i18n.t('chat.regenerate')}
           </Button>
         </div>
@@ -681,14 +703,9 @@ function CopyMessageButton({ text, disabled, className = 'chat-message-copy' }: 
       }}
     >
       {copied ? (
-        <svg width="14" height="14" viewBox="0 0 14 14" fill="none" aria-hidden="true">
-          <path d="m2.5 7.2 3 3 6-6.4" stroke="currentColor" strokeWidth="1.3" strokeLinecap="round" strokeLinejoin="round" />
-        </svg>
+        <IconCheck size={13} strokeWidth={2.1} />
       ) : (
-        <svg width="14" height="14" viewBox="0 0 14 14" fill="none" aria-hidden="true">
-          <rect x="5" y="5" width="7.2" height="7.2" rx="1.4" stroke="currentColor" strokeWidth="1.2" />
-          <path d="M9 5V3.2A1.2 1.2 0 0 0 7.8 2H3.2A1.2 1.2 0 0 0 2 3.2v4.6A1.2 1.2 0 0 0 3.2 9H5" stroke="currentColor" strokeWidth="1.2" strokeLinecap="round" />
-        </svg>
+        <IconCopy size={13} strokeWidth={1.8} />
       )}
     </Button>
   );
@@ -707,12 +724,7 @@ function ForkMessageButton({ onFork, disabled }: { onFork: () => void; disabled?
         onFork();
       }}
     >
-      <svg width="14" height="14" viewBox="0 0 14 14" fill="none" aria-hidden="true">
-        <circle cx="3.6" cy="2.8" r="1.25" stroke="currentColor" strokeWidth="1.1" />
-        <circle cx="10.4" cy="2.8" r="1.25" stroke="currentColor" strokeWidth="1.1" />
-        <circle cx="3.6" cy="11.2" r="1.25" stroke="currentColor" strokeWidth="1.1" />
-        <path d="M3.6 4.05v5.9M10.4 4.05c0 2.6-6.8 1.4-6.8 4.35" stroke="currentColor" strokeWidth="1.15" strokeLinecap="round" />
-      </svg>
+      <IconGitBranch size={13} strokeWidth={1.8} />
     </Button>
   );
 }
@@ -730,9 +742,7 @@ function RevertMessageButton({ onRevert, disabled }: { onRevert: () => void; dis
         onRevert();
       }}
     >
-      <svg width="14" height="14" viewBox="0 0 14 14" fill="none" aria-hidden="true">
-        <path d="M5.4 3.2 2.6 6l2.8 2.8M2.8 6h5.6a3 3 0 0 1 3 3v2" stroke="currentColor" strokeWidth="1.2" strokeLinecap="round" strokeLinejoin="round" />
-      </svg>
+      <IconUndo size={13} strokeWidth={1.85} />
     </Button>
   );
 }

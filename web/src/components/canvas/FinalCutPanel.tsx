@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { useTranslation } from 'react-i18next';
+import { IconFilm } from '../Icons';
 import {
   addDraftToAssets,
   exportCanvasVideo,
@@ -211,10 +212,7 @@ export default function FinalCutPanel({
     return (
       <div className="final-cut-empty">
         <div className="final-cut-empty-icon" aria-hidden="true">
-          <svg width="26" height="26" viewBox="0 0 24 24" fill="none">
-            <rect x="3" y="5" width="18" height="14" rx="2.5" stroke="currentColor" strokeWidth="1.5" />
-            <path d="M10 9.5v5l4.5-2.5L10 9.5Z" fill="currentColor" />
-          </svg>
+          <IconFilm size={24} strokeWidth={1.6} />
         </div>
         <p className="final-cut-empty-title">{t('finalCut.emptyTitle')}</p>
         <p className="final-cut-empty-desc">{t('finalCut.emptyDesc')}</p>

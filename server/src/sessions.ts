@@ -14,6 +14,7 @@ export interface StoredMessage {
   thinkingDurationMs?: number;
   status?: string;
   toolCalls?: unknown[];
+  trace?: unknown[];
   tasks?: unknown[];
   actionCards?: unknown[];
   stages?: unknown[];

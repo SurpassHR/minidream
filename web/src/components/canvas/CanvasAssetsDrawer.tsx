@@ -3,6 +3,7 @@ import { useTranslation } from 'react-i18next';
 import { fetchDrafts, type DraftRecord } from '../../api';
 import { resolveMediaKind } from '../../mediaKind';
 import Button from '../Button';
+import { IconClose, IconRefresh } from '../Icons';
 import type { AssetDragPayload } from './canvasTypes';
 
 export const CANVAS_ASSET_MIME = 'application/x-minidream-asset';
@@ -66,9 +67,7 @@ export default function CanvasAssetsDrawer({
             title={t('canvas.drawer.refresh')}
             aria-label={t('canvas.drawer.refresh')}
           >
-            <svg width="13" height="13" viewBox="0 0 18 18" fill="none">
-              <path d="M14.2 7.2A5.6 5.6 0 1 0 14.4 11m-.2-3.8V3.5m0 3.7h-3.7" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" />
-            </svg>
+            <IconRefresh size={13} strokeWidth={1.9} />
           </Button>
           <Button
             type="button"
@@ -77,9 +76,7 @@ export default function CanvasAssetsDrawer({
             onClick={onClose}
             aria-label={t('canvas.drawer.close')}
           >
-            <svg width="13" height="13" viewBox="0 0 16 16" fill="none">
-              <path d="M4 4l8 8M12 4l-8 8" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" />
-            </svg>
+            <IconClose size={13} strokeWidth={1.9} />
           </Button>
         </div>
       </div>

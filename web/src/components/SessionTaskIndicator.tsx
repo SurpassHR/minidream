@@ -3,6 +3,7 @@ import { useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import i18n from '../i18n';
 import type { TaskItem } from '../api';
+import { IconListChecks } from './Icons';
 
 function taskStatusLabel(task: TaskItem): string {
   if (task.status === 'queued') return i18n.t('sessionTasks.queued');
@@ -92,13 +93,7 @@ export default function SessionTaskIndicator({
       >
         <span className={`session-task-icon-wrap${active.length > 0 ? ' active' : ''}`}>
           {/* 任务清单图标：进行中时由进度环圈住 */}
-          <svg className="session-task-icon" viewBox="0 0 20 20" width="18" height="18" fill="none">
-            <path d="M6.2 4.4h9.3" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" />
-            <path d="M6.2 9.9h9.3" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" />
-            <path d="M6.2 15.4h6.1" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" />
-            <path d="m2.9 4.4 1.1 1 2-2.1" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" />
-            <path d="m2.9 9.9 1.1 1 2-2.1" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" />
-          </svg>
+          <IconListChecks className="session-task-icon" size={16} strokeWidth={1.85} />
           {activeTask && (
             <svg className="session-task-ring" viewBox="0 0 20 20" width="22" height="22">
               <circle className="session-task-ring-bg" cx="10" cy="10" r={RING_RADIUS} />

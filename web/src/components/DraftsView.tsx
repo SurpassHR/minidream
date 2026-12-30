@@ -7,6 +7,7 @@ import ImageLightbox, { type LightboxImage } from './ImageLightbox';
 import MediaCard from './MediaCard';
 import { type MediaTypeFilter } from './MediaFilterBar';
 import LibraryHeader from './LibraryHeader';
+import { IconCheck, IconUpload } from './Icons';
 
 export default function DraftsView() {
   const { t } = useTranslation();
@@ -113,16 +114,12 @@ export default function DraftsView() {
                   >
                     {inAssets ? (
                       <>
-                        <svg width="13" height="13" viewBox="0 0 14 14" fill="none" aria-hidden="true">
-                          <path d="m2.5 7.2 3 3 6-6.4" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" />
-                        </svg>
+                        <IconCheck size={13} strokeWidth={2.1} />
                         {t('drafts.addedToAssets')}
                       </>
                     ) : (
                       <>
-                        <svg width="13" height="13" viewBox="0 0 14 14" fill="none" aria-hidden="true">
-                          <path d="M7 11.5V2.5M3.5 6 7 2.5 10.5 6" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" />
-                        </svg>
+                        <IconUpload size={13} strokeWidth={1.9} />
                         {t('drafts.addToAssets')}
                       </>
                     )}

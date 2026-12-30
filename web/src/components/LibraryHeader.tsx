@@ -1,5 +1,6 @@
 import Button from './Button';
 import MediaFilterBar, { type MediaTypeFilter } from './MediaFilterBar';
+import { IconRefresh } from './Icons';
 
 export default function LibraryHeader({
   kicker,
@@ -47,9 +48,7 @@ export default function LibraryHeader({
           title={refreshLabel}
           aria-label={refreshLabel}
         >
-          <svg width="15" height="15" viewBox="0 0 16 16" fill="none" aria-hidden="true">
-            <path d="M13.5 8a5.5 5.5 0 1 1-1.6-3.9M13.5 2.5V6H10" stroke="currentColor" strokeWidth="1.35" strokeLinecap="round" strokeLinejoin="round" />
-          </svg>
+          <IconRefresh size={15} strokeWidth={1.8} />
         </Button>
       </div>
     </header>

@@ -87,6 +87,7 @@ import { formatFormSummary, normalizeFormSubmission, resolveLoraOverrides } from
 import { ErrorLogStore, type ErrorLogSource } from './error-log.js';
 import { DEFAULT_AGENT_SYSTEM_PROMPT, resolveAgentSystemPrompt } from './agent/system-prompt.js';
 import { listAgentModels, runAgentStream, buildAgentInput, generateConversationTitle, toolCallFingerprint, runCanvasPromptOptimizer, type AgentStreamEvent } from './agent/bridge.js';
+import { applyTraceEvent, compactTraceForStorage, type TraceItem } from './agent/trace.js';
 import {
   SessionError,
   appendAssistantVersion,
@@ -639,6 +640,11 @@ export const mcpServer: McpServerInstance = createDirectorMCPServer(
   },
 );
 
+function responseBlockOrder(block: RenderedResponseBlock): number {
+  if (typeof block.order === 'number') return block.order;
+  return block.type === 'thinking' || block.id === '__thinking__' ? -1 : Number.MAX_SAFE_INTEGER;
+}
+
 /** 按回复策略隐藏任务对象中的 prompt，避免从活动面板或产物元数据旁路泄漏。 */
 function taskForResponse(task: TaskItem, policy: PluginResponsePolicy): TaskItem {
   if (pluginResponseAllows(policy, 'prompt')) return task;
@@ -831,6 +837,7 @@ app.post('/api/sessions/:id/messages/last', (req, res) => {
       thinkingDurationMs: typeof body.thinkingDurationMs === 'number' ? body.thinkingDurationMs : undefined,
       status: typeof body.status === 'string' ? body.status : undefined,
       toolCalls: Array.isArray(body.toolCalls) ? body.toolCalls : undefined,
+      trace: Array.isArray(body.trace) ? body.trace : undefined,
       tasks: Array.isArray(body.tasks) ? body.tasks : undefined,
       actionCards: Array.isArray(body.actionCards) ? body.actionCards : undefined,
       stages: Array.isArray(body.stages) ? body.stages : undefined,
@@ -2255,7 +2262,6 @@ app.post('/api/chat', async (req, res) => {
   if (isStream) {
 
     let fullThinking = '';
-    let pendingThinking = '';
     let fullText = '';
     const fullToolCalls: Array<Record<string, unknown>> = [];
     let responsePolicy: PluginResponsePolicy = { ...DEFAULT_PLUGIN_RESPONSE_POLICY };
@@ -2266,6 +2272,7 @@ app.post('/api/chat', async (req, res) => {
     let responseRoute: WorkflowRoute | undefined;
     let pendingGeneration: { tool: NonNullable<AgentStreamEvent['tool']>; record: Record<string, unknown> } | null = null;
     const seenToolCalls = new Set<string>();
+    let sessionTrace: TraceItem[] = [];
     const fullRoutes: WorkflowRoute[] = [];
     const generationPrompts: string[] = [];
     const responseBlocks = new Map<string, RenderedResponseBlock>();
@@ -2287,32 +2294,21 @@ app.post('/api/chat', async (req, res) => {
     const sendEvent = (type: string, data: Record<string, unknown> = {}) => {
       publishEvent(type, data);
     };
-    const flushThinking = () => {
-      if (!pendingThinking) return;
-      if (responseProtocol && !responseProtocol.thinking.enabled) {
-        pendingThinking = '';
-        return;
-      }
-      fullThinking += pendingThinking;
-      if (responseProtocol) {
-        if (responseProtocol.thinking.enabled) {
-          const block: RenderedResponseBlock = {
-            id: '__thinking__',
-            type: 'thinking',
-            content: fullThinking,
-            container: responseProtocol.thinking.container,
-            format: responseProtocol.thinking.format,
-            defaultOpen: responseProtocol.thinking.defaultOpen,
-            language: responseProtocol.thinking.language,
-            timing: 'always',
-          };
-          responseBlocks.set(block.id, block);
-          sendEvent('agent:response_block', { block });
-        }
-      } else if (pluginResponseAllows(responsePolicy, 'thinking')) {
-        sendEvent('agent:thinking', { delta: pendingThinking });
-      }
-      pendingThinking = '';
+    const emitThinkingBlock = () => {
+      if (!fullThinking || !responseProtocol || !responseProtocol.thinking.enabled) return;
+      const block: RenderedResponseBlock = {
+        id: '__thinking__',
+        order: -1,
+        type: 'thinking',
+        content: fullThinking,
+        container: responseProtocol.thinking.container,
+        format: responseProtocol.thinking.format,
+        defaultOpen: responseProtocol.thinking.defaultOpen,
+        language: responseProtocol.thinking.language,
+        timing: 'always',
+      };
+      responseBlocks.set(block.id, block);
+      sendEvent('agent:response_block', { block });
     };
     const contextFor = (
       spec: WorkflowSpec,
@@ -2408,9 +2404,15 @@ app.post('/api/chat', async (req, res) => {
       if (responseProtocol) {
         sendEvent('agent:response_protocol', { active: true });
       }
-      flushThinking();
+      emitThinkingBlock();
       const args = filterPluginGenerationArgs(generation.tool.args, responsePolicy);
       generation.record.args = args;
+      sessionTrace = applyTraceEvent(sessionTrace, {
+        type: 'tool:call',
+        callId: generation.tool.id,
+        name: generation.tool.name,
+        args,
+      });
       sendEvent('tool:call', {
         callId: generation.tool.id,
         name: generation.tool.name,
@@ -2447,16 +2449,20 @@ app.post('/api/chat', async (req, res) => {
       if (runFinalized || !agentDone || (!agentController.signal.aborted && activeTaskCount > 0)) return;
       runFinalized = true;
       const canceled = agentController.signal.aborted;
+      sessionTrace = applyTraceEvent(sessionTrace, { type: 'agent:end', canceled });
       const stages = canceled ? [{ type: 'error', logs: ['对话已终止'] }] : undefined;
       const finalAssistant: StoredMessage = {
         role: 'assistant',
         content: fullText || (canceled ? '对话已终止。' : ''),
         thinking: fullThinking || undefined,
         toolCalls: fullToolCalls.length ? fullToolCalls : undefined,
+        trace: sessionTrace.length ? compactTraceForStorage(sessionTrace) : undefined,
         tasks: sessionTasks.size ? [...sessionTasks.values()] : undefined,
         routes: fullRoutes.length ? fullRoutes : undefined,
         generationPrompts: generationPrompts.length ? generationPrompts : undefined,
-        responseBlocks: responseBlocks.size ? [...responseBlocks.values()] : undefined,
+        responseBlocks: responseBlocks.size
+          ? [...responseBlocks.values()].sort((a, b) => responseBlockOrder(a) - responseBlockOrder(b))
+          : undefined,
         responseProtocolActive: responseProtocol ? true : undefined,
         responsePolicy: responsePolicyActive ? responsePolicy : undefined,
         stages,
@@ -2580,9 +2586,26 @@ app.post('/api/chat', async (req, res) => {
           if (evt.type === 'status') {
             sendEvent('agent:status', { status: evt.status });
           } else if (evt.type === 'thinking') {
-            pendingThinking += evt.delta || '';
+            const delta = evt.delta || '';
+            if (delta) {
+              fullThinking += delta;
+              if (responseProtocol) {
+                if (responseProtocol.thinking.enabled) {
+                  sessionTrace = applyTraceEvent(sessionTrace, { type: 'agent:thinking', delta });
+                  emitThinkingBlock();
+                  sendEvent('agent:thinking', { delta });
+                }
+              } else if (pluginResponseAllows(responsePolicy, 'thinking')) {
+                sessionTrace = applyTraceEvent(sessionTrace, { type: 'agent:thinking', delta });
+                sendEvent('agent:thinking', { delta });
+              }
+            }
           } else if (evt.type === 'text') {
-            fullText += evt.delta || '';
+            const delta = evt.delta || '';
+            fullText += delta;
+            if (delta) {
+              sessionTrace = applyTraceEvent(sessionTrace, { type: 'agent:text', delta });
+            }
             sendEvent('agent:text', { delta: evt.delta });
           } else if (evt.type === 'tool_call') {
             const tool = evt.tool;
@@ -2603,6 +2626,12 @@ app.post('/api/chat', async (req, res) => {
               responsePolicyActive = true;
               activityRegistry.setSessionResponsePolicy(sid, responsePolicy);
             } else {
+              sessionTrace = applyTraceEvent(sessionTrace, {
+                type: 'tool:call',
+                callId: tool.id,
+                name: tool.name,
+                args: tool.args,
+              });
               sendEvent('tool:call', {
                 callId: tool.id,
                 name: tool.name,
@@ -2653,6 +2682,12 @@ app.post('/api/chat', async (req, res) => {
 
             const generationRequestedId = pendingGeneration?.tool.args.workflowId;
             presentGenerationCall(resolvedRoute, typeof generationRequestedId === 'string' ? generationRequestedId : undefined);
+            sessionTrace = applyTraceEvent(sessionTrace, {
+              type: 'tool:result',
+              callId: evt.result?.id,
+              name: evt.result?.name,
+              result: evt.result?.content,
+            });
             sendEvent('tool:result', {
               callId: evt.result?.id,
               name: evt.result?.name,
@@ -2742,13 +2777,14 @@ app.post('/api/chat', async (req, res) => {
       const pending = pendingGeneration as { tool: NonNullable<AgentStreamEvent['tool']> } | null;
       const pendingWorkflowId = pending?.tool.args.workflowId;
       presentGenerationCall(undefined, typeof pendingWorkflowId === 'string' ? pendingWorkflowId : undefined);
-      flushThinking();
+      emitThinkingBlock();
       agentDone = true;
       // Agent 正文回复已结束。生成任务可能仍在进行，SSE 流保持打开以推送任务进度；
       // 前端据此停止对话气泡内的打字光标（agent:end 要等所有任务完成才发出，太晚）。
       if (responseProtocol && responseSpec && responseArgs) {
         emitResponseBlocks('always', contextFor(responseSpec, responseArgs, responseRoute, undefined, 'submitted'));
       }
+      sessionTrace = applyTraceEvent(sessionTrace, { type: 'agent:reply_done' });
       sendEvent('agent:reply_done', { sessionId: sid });
       cleanupAndEnd();
     }

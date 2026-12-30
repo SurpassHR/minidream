@@ -4377,7 +4377,7 @@
   pointer-events: none;
   z-index: 1;
   background: linear-gradient(108deg, rgba(204, 221, 255, 0.9), rgba(204, 221, 255, 0.4));
-  animation: task-loading-breath 3.2s linear 3;
+  animation: task-loading-breath 3.2s linear infinite;
 }
 
 @keyframes task-loading-breath {
