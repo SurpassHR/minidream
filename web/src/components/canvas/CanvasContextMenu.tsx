@@ -1,5 +1,7 @@
 import { useTranslation } from 'react-i18next';
+import type { CanvasCustomNodePlugin } from '../../api';
 import type { CanvasNode } from './canvasTypes';
+import { localizeText } from './customNodes';
 
 export interface CanvasMenuAction {
   id: string;
@@ -23,8 +25,10 @@ interface CanvasContextMenuProps {
   nodeHasParams?: boolean;
   canUndo?: boolean;
   canRedo?: boolean;
+  customPlugins?: CanvasCustomNodePlugin[];
   onOpenQuickAdd: () => void;
   onAddGenerator: () => void;
+  onAddCustomNode?: (pluginId: string) => void;
   onAddText: () => void;
   onToggleAssets: () => void;
   onSelectAll: () => void;
@@ -34,6 +38,7 @@ interface CanvasContextMenuProps {
   onRedo: () => void;
   onPreviewNode: (node: CanvasNode) => void;
   onReferenceToGenerator: (node: CanvasNode) => void;
+  onAddNodeToContext?: (node: CanvasNode) => void;
   onGenerateNode: (nodeId: string) => void;
   onGenerateNodes: (nodeIds: string[]) => void;
   onCancelGenerateNode: (nodeId: string) => void;
@@ -50,7 +55,7 @@ const MENU_W = 216;
 const ESTIMATED_H = 300;
 
 export default function CanvasContextMenu(props: CanvasContextMenuProps) {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
   const { x, y, viewWidth, viewHeight, kind, node, onClose } = props;
 
   const actions: CanvasMenuAction[] = [];
@@ -59,6 +64,11 @@ export default function CanvasContextMenu(props: CanvasContextMenuProps) {
     actions.push(
       { id: 'quick-add', label: t('canvas.contextMenu.addNodeSearch'), shortcut: '⇧A', onSelect: props.onOpenQuickAdd },
       { id: 'add-gen', label: t('canvas.contextMenu.addGenerator'), shortcut: 'G', onSelect: props.onAddGenerator },
+      ...(props.customPlugins ?? []).map(plugin => ({
+        id: `add-custom-${plugin.id}`,
+        label: localizeText(plugin.title, i18n.language, plugin.id),
+        onSelect: () => props.onAddCustomNode?.(plugin.id),
+      })),
       { id: 'add-text', label: t('canvas.contextMenu.addText'), shortcut: 'T', onSelect: props.onAddText },
       { id: 'assets', label: t('canvas.contextMenu.toggleAssets'), shortcut: 'A', onSelect: props.onToggleAssets },
       { id: 'select-all', label: t('canvas.contextMenu.selectAll'), shortcut: '⌘A', separatorBefore: true, onSelect: props.onSelectAll },
@@ -70,11 +80,25 @@ export default function CanvasContextMenu(props: CanvasContextMenuProps) {
   } else if (kind === 'node' && node) {
     const selectedNodesForMenu = props.selectedNodes?.length ? props.selectedNodes : [node];
     const selectedGenerators = selectedNodesForMenu.filter((item): item is CanvasNode & { kind: 'generator' } => item.kind === 'generator');
-    if (node.kind === 'image' || node.kind === 'video') {
+    if ((node.kind === 'image' || node.kind === 'video') && !node.pendingTaskId) {
       actions.push(
         { id: 'preview', label: t('canvas.contextMenu.preview'), onSelect: () => props.onPreviewNode(node) },
         { id: 'ref-gen', label: t('canvas.selection.referenceToGen'), onSelect: () => props.onReferenceToGenerator(node) },
       );
+    } else if (node.kind === 'custom' && node.result?.url) {
+      actions.push(
+        { id: 'preview', label: t('canvas.contextMenu.preview'), onSelect: () => props.onPreviewNode(node) },
+        { id: 'ref-gen', label: t('canvas.selection.referenceToGen'), onSelect: () => props.onReferenceToGenerator(node) },
+      );
+    }
+    if (node.kind === 'custom') {
+      const running = node.status === 'running';
+      actions.push({
+        id: 'custom-run',
+        label: running ? t('canvas.custom.running') : t('canvas.custom.run'),
+        disabled: running,
+        onSelect: () => props.onGenerateNode(node.id),
+      });
     } else if (node.kind === 'generator') {
       const multipleGenerators = selectedGenerators.length > 1;
       const runnableIds = selectedGenerators
@@ -102,6 +126,19 @@ export default function CanvasContextMenu(props: CanvasContextMenuProps) {
           onSelect: () => props.onToggleNodeParams(node.id),
         });
       }
+    }
+
+    const canAddToContext = (
+      ((node.kind === 'image' || node.kind === 'video') && !node.pendingTaskId && Boolean(node.url)) ||
+      (node.kind === 'custom' && Boolean(node.result?.url))
+    );
+    if (props.onAddNodeToContext && canAddToContext) {
+      actions.push({
+        id: 'add-to-context',
+        label: t('canvas.contextMenu.addToContext'),
+        separatorBefore: actions.length > 0,
+        onSelect: () => props.onAddNodeToContext?.(node),
+      });
     }
 
     actions.push(

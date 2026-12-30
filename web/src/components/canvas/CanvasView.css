@@ -131,6 +131,16 @@
   box-shadow: 0 0 0 3px var(--brand-soft-strong), 0 14px 36px rgba(47, 113, 227, 0.22);
 }
 
+.canvas-node.is-error {
+  border-color: rgba(239, 68, 68, 0.65);
+  box-shadow: 0 0 0 2px rgba(239, 68, 68, 0.14), 0 8px 24px rgba(15, 15, 20, 0.06);
+}
+
+.canvas-node.is-error .canvas-node-badge {
+  background: rgba(239, 68, 68, 0.12);
+  color: #b91c1c;
+}
+
 .canvas-node-head {
   display: flex;
   align-items: center;
@@ -210,7 +220,8 @@
   display: flex;
   flex-direction: column;
   min-height: 0;
-  overflow: hidden;
+  /* 输入端口位于节点左缘外侧，不能让 body 把外半截裁掉；滚动交给内部内容区。 */
+  overflow: visible;
 }
 
 .canvas-node.is-generator {
@@ -233,6 +244,149 @@
   height: 100%;
   object-fit: cover;
   background: transparent;
+}
+
+.canvas-media-pending {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: rgba(15, 23, 42, 0.16);
+}
+
+.canvas-media-pending-hint {
+  position: absolute;
+  z-index: 0;
+  padding: 4px 10px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.72);
+  color: var(--text-secondary);
+  font-size: 11px;
+  font-weight: 520;
+}
+
+.canvas-media-pending-preview {
+  position: absolute;
+  inset: 0;
+  z-index: 1;
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  background: rgba(15, 23, 42, 0.28);
+}
+
+/* ---------- custom plugin node ---------- */
+.canvas-node.is-custom {
+  min-height: 260px;
+  max-height: 560px;
+}
+
+.canvas-node.is-custom .canvas-node-body {
+  display: flex;
+  flex-direction: column;
+  overflow: visible;
+}
+
+.canvas-custom-body {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  flex: 1;
+  min-height: 0;
+  padding: 10px 12px 12px;
+  font-size: 12px;
+}
+
+.canvas-custom-input-row {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 30px;
+  padding: 4px 8px;
+  border: 1px dashed var(--border-strong);
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--graph-canvas) 70%, transparent);
+}
+
+.canvas-custom-input-row.is-connected {
+  border-style: solid;
+  border-color: color-mix(in srgb, var(--brand) 38%, var(--border));
+  background: color-mix(in srgb, var(--brand-soft) 55%, var(--shell-surface));
+}
+
+.canvas-custom-input-row.is-active {
+  border-style: solid;
+  border-color: var(--brand);
+  background: var(--brand-soft);
+}
+
+.canvas-custom-input-row .canvas-slot-port {
+  left: -18px;
+}
+
+.canvas-custom-field-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.canvas-custom-field-row.is-boolean {
+  justify-content: flex-start;
+}
+
+.canvas-custom-field-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+  flex-shrink: 0;
+  font-size: 11px;
+  font-weight: 520;
+  color: var(--text-secondary);
+  white-space: nowrap;
+}
+
+.canvas-custom-field-input {
+  flex: 1;
+  min-width: 0;
+  padding: 5px 8px;
+  border: 1px solid var(--border-subtle);
+  border-radius: 7px;
+  background: var(--raised-bg);
+  color: var(--text-primary);
+  font: inherit;
+}
+
+.canvas-custom-field-input.is-number {
+  flex: 0 0 92px;
+}
+
+.canvas-custom-preview {
+  position: relative;
+  flex: 1;
+  min-height: 92px;
+  border-radius: 10px;
+  overflow: hidden;
+  background: var(--surface-2, rgba(127, 127, 127, 0.08));
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.canvas-custom-preview img,
+.canvas-custom-preview .canvas-video-el {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+.canvas-custom-empty {
+  padding: 12px;
+  text-align: center;
+  font-size: 11px;
+  color: var(--text-tertiary);
 }
 
 /* ---------- text note node ---------- */
@@ -321,7 +475,7 @@
   gap: 8px;
   height: auto;
   padding: 10px;
-  overflow: hidden;
+  overflow: visible;
   user-select: text;
 }
 
@@ -1116,6 +1270,7 @@ select.canvas-gen-param-input {
 
 /* ---------- marquee selection ---------- */
 .canvas-marquee {
+  display: none;
   position: absolute;
   top: 0;
   left: 0;
@@ -1123,7 +1278,7 @@ select.canvas-gen-param-input {
   background: var(--brand-soft);
   border-radius: 4px;
   pointer-events: none;
-  will-change: transform;
+  will-change: transform, width, height;
   z-index: 25;
 }
 

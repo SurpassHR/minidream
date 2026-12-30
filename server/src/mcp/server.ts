@@ -86,7 +86,7 @@ export interface CanvasMcpBridge {
     edgeIds: string[],
     sessionId?: string,
   ): Promise<{ canvas: CanvasDocument; removed: string[] }>;
-  runNode(id: string, nodeId: string, sessionId?: string): Promise<{ taskId: string; status: string; warnings?: CanvasGateWarning[] }>;
+  runNode(id: string, nodeId: string, sessionId?: string): Promise<Record<string, unknown> & { status: string; warnings?: CanvasGateWarning[] }>;
   imageView?(id: string, nodeId: string): Promise<CanvasImageViewResult>;
   videoInfo?(id: string, nodeId: string): Promise<CanvasVideoInfo>;
   videoFrame?(id: string, nodeId: string, options?: CanvasVideoFrameOptions): Promise<CanvasVideoFrameResult>;
@@ -361,14 +361,14 @@ const MCP_TOOLS: McpToolDescriptor[] = [
   },
   {
     name: 'canvas.add_nodes',
-    description: '在画布上新增 text（剧本/笔记）或 generator（生成器）节点；支持按 stage（script/asset/scene/video）自动分列排布。generator 节点的 LoRA 覆盖写入 paramValues.lora_overrides（也可直接在节点对象上传 lora_overrides，服务端会归一化到 paramValues）',
+    description: '在画布上新增 text（剧本/笔记）、generator（生成器）或 custom（插件自定义节点，如 video-frame 抽帧）节点；支持按 stage（script/asset/scene/video）自动分列排布。custom 节点从 custom_nodes/<目录>/manifest.json 自动发现，通过 pluginId 指定插件、params 传字段值。generator 节点的 LoRA 覆盖写入 paramValues.lora_overrides（也可直接在节点对象上传 lora_overrides，服务端会归一化到 paramValues）',
     inputSchema: {
       type: 'object',
       properties: {
         canvasId: { type: 'string', description: '画布 ID，缺省为 default' },
         nodes: {
           type: 'array',
-          description: '要创建的节点数组，每项支持 kind(text|generator)、title、stage(script|asset|scene|video)、content/tone 或 workflowId/prompt/textInputs/paramValues/paramValues.lora_overrides(或顶层 lora_overrides)/ratio',
+          description: '要创建的节点数组，每项支持 kind(text|generator|custom)、title、stage(script|asset|scene|video)、content/tone、pluginId/params(custom 插件字段，如 video-frame 的 params.frame：0 起，-1 为最后一帧) 或 workflowId/prompt/textInputs/paramValues/paramValues.lora_overrides(或顶层 lora_overrides)/ratio',
           items: { type: 'object' },
         },
       },
@@ -433,12 +433,12 @@ const MCP_TOOLS: McpToolDescriptor[] = [
   },
   {
     name: 'canvas.run_node',
-    description: '触发画布上某个 generator 节点提交到统一任务队列执行，完成后会自动在画布上生成真实 image/video 结果节点并建立 output 连线。执行时会读取节点 paramValues（含 lora_overrides）并与网关预设合并后提交',
+    description: '触发画布上某个 generator 或 custom 节点执行：generator 提交到统一任务队列并在完成后生成真实 image/video 结果节点；custom 节点按插件清单执行（如 video-frame 从已连接的 video 输入按 params.frame 抽帧，产出 image 并原地显示、可继续作为图像参考连接到生成器）',
     inputSchema: {
       type: 'object',
       properties: {
         canvasId: { type: 'string', description: '画布 ID，缺省为 default' },
-        nodeId: { type: 'string', description: '要执行的 generator 节点 ID' },
+        nodeId: { type: 'string', description: '要执行的 generator 或 custom 节点 ID' },
       },
       required: ['nodeId'],
     },
@@ -469,13 +469,13 @@ const MCP_TOOLS: McpToolDescriptor[] = [
   },
   {
     name: 'canvas.video_frame',
-    description: '从画布视频节点的任意一帧抽帧并作为图片返回（可直接用于视觉检查画面/动作/连续性）。支持按帧索引 frame（0 起）或时间 time（秒）指定，不传默认第 0 帧。结果同时包含视频元信息与抽帧元信息',
+    description: '从画布视频节点的任意一帧抽帧并作为图片返回（可直接用于视觉检查画面/动作/连续性）。支持按帧索引 frame（0 起，-1 表示最后一帧）或时间 time（秒）指定，不传默认第 0 帧。结果同时包含视频元信息与抽帧元信息',
     inputSchema: {
       type: 'object',
       properties: {
         canvasId: { type: 'string', description: '画布 ID，缺省为当前会话绑定画布' },
         nodeId: { type: 'string', description: '视频节点 ID' },
-        frame: { type: 'integer', description: '目标帧索引，从 0 开始；与 time 二选一，frame 优先' },
+        frame: { type: 'integer', description: '目标帧索引，从 0 开始，-1 表示最后一帧；与 time 二选一，frame 优先' },
         time: { type: 'number', description: '目标时间点（秒）；与 frame 二选一' },
         format: { type: 'string', enum: ['jpeg', 'png'], description: '输出图片格式，默认 jpeg' },
         maxDimension: { type: 'integer', description: '输出图片最大边长，默认 960' },
@@ -1032,10 +1032,10 @@ export function createMcpServer(options: McpServerOptions): McpServerInstance {
         const nodeId = typeof args.nodeId === 'string' ? args.nodeId.trim() : '';
         if (!nodeId) return { content: [{ type: 'text', text: '错误: nodeId 为必填参数' }], isError: true };
         if (args.frame !== undefined && (typeof args.frame !== 'number' || !Number.isInteger(args.frame))) {
-          return { content: [{ type: 'text', text: '错误: frame 必须是非负整数' }], isError: true };
+          return { content: [{ type: 'text', text: '错误: frame 必须是非负整数或 -1' }], isError: true };
         }
-        if (args.frame !== undefined && args.frame < 0) {
-          return { content: [{ type: 'text', text: '错误: frame 必须是非负整数' }], isError: true };
+        if (args.frame !== undefined && args.frame < 0 && args.frame !== -1) {
+          return { content: [{ type: 'text', text: '错误: frame 必须是非负整数或 -1（最后一帧）' }], isError: true };
         }
         if (args.time !== undefined && (typeof args.time !== 'number' || !Number.isFinite(args.time) || args.time < 0)) {
           return { content: [{ type: 'text', text: '错误: time 必须是非负秒数' }], isError: true };

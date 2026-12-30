@@ -736,6 +736,12 @@ export class TaskQueue extends EventEmitter {
       if (t.stages[2]) t.stages[2].status = 'active';
     });
 
+    this.updateTask(task.id, t => {
+      t.generationParams = { ...cleaned, ...(loraOverrides ? { lora_overrides: loraOverrides } : {}) };
+      if (t.stages[1]) t.stages[1].status = 'completed';
+      if (t.stages[2]) t.stages[2].status = 'active';
+    });
+
     // 3. 创建网关任务
     const created = await createGatewayTask({
       workflowId: spec.id,
@@ -745,6 +751,9 @@ export class TaskQueue extends EventEmitter {
       signal,
     });
     this.currentGatewayTaskId = created.id;
+    this.updateTask(task.id, t => {
+      t.gatewayTaskId = created.id;
+    });
     console.log(`[task:${task.id}] 网关任务已创建 gatewayTaskId=${created.id} status=${created.status}`);
 
     if (signal.aborted) {

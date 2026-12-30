@@ -3,6 +3,7 @@ import { useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import i18n from '../i18n';
 import type { TaskItem } from '../api';
+import TaskPreview from './TaskPreview';
 import { IconListChecks } from './Icons';
 
 function taskStatusLabel(task: TaskItem): string {
@@ -165,6 +166,12 @@ export default function SessionTaskIndicator({
                         style={{ width: `${percent}%` }}
                       />
                     </div>
+                    {isActive && task.status === 'running' && (
+                      <TaskPreview taskId={task.id} className="session-task-preview" alt="" />
+                    )}
+                    {!isActive && task.error && (
+                      <div className="session-task-error" title={task.error}>{task.error}</div>
+                    )}
                   </li>
                 );
               })}

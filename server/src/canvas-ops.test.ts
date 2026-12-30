@@ -4,8 +4,11 @@ import {
   addCanvasNodes,
   appendTaskOutputsToCanvas,
   connectCanvasNodes,
+  createPendingOutputNode,
   deleteCanvasNodes,
   formatCanvasContextForAgent,
+  mergeCanvasRuntimeFields,
+  removePendingOutputNode,
   summarizeCanvasForLlm,
   updateCanvasNodes,
   type AnyCanvasEdge,
@@ -40,7 +43,7 @@ describe('canvas-ops', () => {
 
     expect(() =>
       connectCanvasNodes(nodes, [], [{ sourceId: 'gen-1', targetId: 'gen-2' }]),
-    ).toThrow(/只能将已生成的 image\/video 节点连接到生成器节点/);
+    ).toThrow(/禁止将 generator 节点.*直接作为参考源/);
 
     const r1 = connectCanvasNodes(nodes, [], [
       { sourceId: 'img-1', targetId: 'gen-2', targetInputId: 'ref1' },
@@ -54,6 +57,100 @@ describe('canvas-ops', () => {
     ]);
     expect(r2.edges).toHaveLength(1);
     expect(r2.edges[0]!.sourceId).toBe('img-2');
+  });
+
+  it('adds custom plugin nodes and validates their inputs and produced image output', () => {
+    const added = addCanvasNodes([], [{ kind: 'custom', pluginId: 'video-frame', title: '末帧截取', params: { frame: -1 } }]);
+    expect(added.created).toHaveLength(1);
+    const custom = added.created[0]!;
+    expect(custom.kind).toBe('custom');
+    expect(custom.pluginId).toBe('video-frame');
+    expect(custom.params.frame).toBe(-1);
+
+    const nodes: AnyCanvasNode[] = [
+      ...added.nodes,
+      { id: 'vid-1', kind: 'video', title: '镜头视频', x: 0, y: 0, width: 280, height: 210, zIndex: 2, url: '/api/drafts/v/file' },
+      { id: 'img-1', kind: 'image', title: '图片', x: 0, y: 300, width: 280, height: 210, zIndex: 3, url: '/api/drafts/i/file' },
+      { id: 'gen-1', kind: 'generator', title: '生成器', x: 500, y: 0, width: 320, height: 360, zIndex: 4 },
+    ];
+
+    const videoEdge = connectCanvasNodes(nodes, [], [{ sourceId: 'vid-1', targetId: custom.id }]);
+    expect(videoEdge.edges).toHaveLength(1);
+    expect(videoEdge.edges[0]).toMatchObject({ sourceId: 'vid-1', targetId: custom.id, targetInputId: 'video' });
+    expect(() =>
+      connectCanvasNodes(nodes, [], [{ sourceId: 'img-1', targetId: custom.id }]),
+    ).toThrow(/仅接受 video 类型素材/);
+
+    const updated = updateCanvasNodes(nodes, [{ id: custom.id, params: { frame: 12 } }]);
+    expect(updated.nodes.find(n => n.id === custom.id)?.params.frame).toBe(12);
+
+    expect(() =>
+      connectCanvasNodes(nodes, [], [{ sourceId: custom.id, targetId: 'gen-1' }]),
+    ).toThrow(/尚未产出结果/);
+    const produced = nodes.map(n => (n.id === custom.id ? { ...n, result: { url: '/api/drafts/frame/file' } } : n));
+    const toGenerator = connectCanvasNodes(produced, [], [{ sourceId: custom.id, targetId: 'gen-1' }]);
+    expect(toGenerator.edges).toHaveLength(1);
+    expect(toGenerator.edges[0]).toMatchObject({ sourceId: custom.id, targetId: 'gen-1' });
+  });
+
+  it('creates a pending output node while running, fills it on completion, and removes it on failure', () => {
+    const nodes: AnyCanvasNode[] = [
+      { id: 'gen-1', kind: 'generator', title: '视频生成器', x: 100, y: 100, width: 320, height: 360, zIndex: 1, status: 'running', progress: 40, mode: 'video', ratio: '9:16' },
+    ];
+    const task: TaskItem = {
+      id: 'task-pending',
+      type: 'video_generation',
+      status: 'completed',
+      workflowId: 'mmh3-ref2v',
+      prompt: 'sit and stand',
+      stages: [],
+      outputs: [{ kind: 'video', url: '/api/drafts/clip/file', filename: 'clip.mp4' }],
+      createdAt: 1000,
+      updatedAt: 2000,
+    };
+
+    const pending = createPendingOutputNode(nodes, [], 'gen-1', {
+      taskId: task.id,
+      kind: 'video',
+      prompt: 'sit and stand',
+    });
+    expect(pending.nodeId).toBeDefined();
+    const pendingNode = pending.nodes.find(n => n.id === pending.nodeId)!;
+    expect(pendingNode).toMatchObject({ kind: 'video', pendingTaskId: 'task-pending', url: '' });
+    expect(pending.edges).toHaveLength(1);
+    expect(pending.edges[0]).toMatchObject({ sourceId: 'gen-1', targetId: pending.nodeId, kind: 'output' });
+
+    const filled = appendTaskOutputsToCanvas(pending.nodes, pending.edges, 'gen-1', task);
+    expect(filled.spawnedIds).toEqual([pending.nodeId]);
+    const filledNode = filled.nodes.find(n => n.id === pending.nodeId)!;
+    expect(filledNode).toMatchObject({
+      kind: 'video',
+      url: '/api/drafts/clip/file',
+      selected: true,
+    });
+    expect(filledNode.pendingTaskId).toBeUndefined();
+    expect(filled.edges.filter(e => e.kind === 'output')).toHaveLength(1);
+    expect(filled.nodes.find(n => n.id === 'gen-1')).toMatchObject({ status: 'done', progress: 100 });
+
+    const removed = removePendingOutputNode(pending.nodes, pending.edges, task.id);
+    expect(removed.removed).toEqual([pending.nodeId]);
+    expect(removed.nodes.some(n => n.id === pending.nodeId)).toBe(false);
+    expect(removed.edges).toHaveLength(0);
+  });
+
+  it('preserves server runtime status/error/result when a stale client saves the whole canvas', () => {
+    const existing: AnyCanvasNode[] = [
+      { id: 'gen-1', kind: 'generator', title: 'G', x: 0, y: 0, width: 320, height: 360, zIndex: 1, status: 'idle', progress: 0, error: '网关失败' },
+      { id: 'custom-1', kind: 'custom', pluginId: 'video-frame', title: '抽帧', x: 0, y: 0, width: 320, height: 280, zIndex: 2, status: 'done', result: { url: '/api/drafts/frame/file' } },
+    ];
+    const incoming: AnyCanvasNode[] = [
+      { ...existing[0]!, status: 'queued', progress: 5, error: undefined },
+      { ...existing[1]!, status: 'idle', result: undefined, error: 'stale' },
+    ];
+    const merged = mergeCanvasRuntimeFields(existing, incoming);
+    expect(merged[0]).toMatchObject({ status: 'idle', progress: 0, error: '网关失败' });
+    expect(merged[1]).toMatchObject({ status: 'done', result: { url: '/api/drafts/frame/file' } });
+    expect(merged[1]!.error).toBeUndefined();
   });
 
   it('updates and deletes nodes with cascading edge removal', () => {

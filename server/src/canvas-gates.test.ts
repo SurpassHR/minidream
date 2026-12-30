@@ -101,6 +101,27 @@ describe('canvas-gates', () => {
       validateCanvasConnectLinks(nodes, edges, [{ sourceId: 'vid-1', targetId: 'gen-vid', targetInputId: 'images' }], SPECS),
     ).toThrow(/仅接受 image 类型素材/);
 
+    const frame: AnyCanvasNode = {
+      id: 'custom-1', kind: 'custom', pluginId: 'video-frame', title: '末帧抽帧', params: { frame: -1 }, x: 1200, y: 0, width: 300, height: 220, zIndex: 7,
+    };
+    const frameNodes = [...nodes, frame];
+    const toFrame = validateCanvasConnectLinks(frameNodes, edges, [
+      { sourceId: 'vid-1', targetId: 'custom-1' },
+    ], SPECS);
+    expect(toFrame.links[0]).toMatchObject({ targetInputId: 'video', append: false });
+    expect(() =>
+      validateCanvasConnectLinks(frameNodes, edges, [{ sourceId: 'img-1', targetId: 'custom-1' }], SPECS),
+    ).toThrow(/仅接受 video 类型素材/);
+
+    const producedFrame = { ...frame, result: { url: '/api/drafts/frame-1/file' } };
+    const frameToGen = validateCanvasConnectLinks(
+      [...nodes, producedFrame],
+      edges,
+      [{ sourceId: 'custom-1', targetId: 'gen-vid', targetInputId: 'images' }],
+      SPECS,
+    );
+    expect(frameToGen.links[0]).toMatchObject({ targetInputId: 'images', append: true });
+
     const ok = validateCanvasConnectLinks(nodes, edges, [
       { sourceId: 'img-1', targetId: 'gen-vid', targetInputId: 'images' },
       { sourceId: 'img-2', targetId: 'gen-vid', targetInputId: 'images' },

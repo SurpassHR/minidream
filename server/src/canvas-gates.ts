@@ -1,5 +1,7 @@
 import type { CanvasDocument, ShortVideoStage } from './canvas-store.js';
 import type { AnyCanvasEdge, AnyCanvasNode, ConnectCanvasInput } from './canvas-ops.js';
+import { canvasNodeHasOutput, canvasNodeOutputKind } from './canvas-ops.js';
+import { getCustomNodeManifest } from './canvas-nodes.js';
 import type { WorkflowInput, WorkflowSpec } from './workflow.js';
 import { buildWorkflowInputForm, normalizeFormSubmission, validateWorkflowForm } from './workflow-form.js';
 
@@ -88,7 +90,7 @@ function buildOutputMaps(nodes: AnyCanvasNode[], edges: AnyCanvasEdge[]) {
 function isMediaRefEdgeForNode(edge: AnyCanvasEdge, nodeId: string, nodeMap: Map<string, AnyCanvasNode>): boolean {
   if (edge.kind !== 'reference' || edge.targetId !== nodeId) return false;
   const src = nodeMap.get(edge.sourceId);
-  return Boolean(src && (src.kind === 'image' || src.kind === 'video'));
+  return Boolean(src && canvasNodeOutputKind(src) && (src.kind !== 'custom' || canvasNodeHasOutput(src)));
 }
 
 function findSpecForNode(node: AnyCanvasNode, specs: WorkflowSpec[]): WorkflowSpec | undefined {
@@ -160,7 +162,7 @@ export function auditCanvasGates(doc: CanvasDocument, specs: WorkflowSpec[] = []
     const families = new Map<string, string[]>();
     for (const edge of refEdges) {
       const src = nodeMap.get(edge.sourceId);
-      if (!src || src.kind !== 'image') continue;
+      if (!src || (src.kind !== 'image' && src.kind !== 'custom')) continue;
       const wfId = src.generation?.workflowId ?? sourceGeneratorByOutput.get(src.id)?.workflowId;
       const fam = modelFamilyOf(wfId);
       if (!fam) continue;
@@ -271,11 +273,50 @@ export function validateCanvasConnectLinks(
         `禁止将尚未产出的 generator 节点「${source.title || source.id}」（status=${String(source.status ?? 'idle')}）连为参考源；请先运行该节点生成真实素材后再连线`,
       );
     }
-    if (source.kind !== 'image' && source.kind !== 'video') {
-      throw new Error(`只能将已生成的 image/video 节点连接到生成器节点；「${source.title || source.id}」当前类型为 ${source.kind}`);
+    const sourceKind = canvasNodeOutputKind(source);
+    if (!sourceKind) {
+      throw new Error(`只能将已产出的 image/video/custom 节点连接到 generator 或 custom 节点；「${source.title || source.id}」当前类型为 ${source.kind}`);
+    }
+    if (source.kind === 'custom' && !canvasNodeHasOutput(source)) {
+      throw new Error(`自定义节点「${source.title || source.id}」尚未产出结果，请先运行该节点后再连线`);
+    }
+    if (target.kind === 'custom') {
+      const manifest = getCustomNodeManifest(typeof target.pluginId === 'string' ? target.pluginId : undefined);
+      if (!manifest) {
+        throw new Error(`自定义节点「${target.title || target.id}」类型未知: ${String(target.pluginId ?? '')}`);
+      }
+      const rawInputId = typeof link.targetInputId === 'string' ? link.targetInputId.trim() : '';
+      const slot = rawInputId
+        ? manifest.inputs.find(input => input.id === rawInputId)
+        : manifest.inputs.length === 1 ? manifest.inputs[0] : undefined;
+      if (!slot) {
+        const list = manifest.inputs.map(input => `${input.id} (${input.kind})`).join('、') || '无';
+        throw new Error(`自定义节点「${target.title || target.id}」不存在输入槽位 "${rawInputId}"；合法槽位：${list}`);
+      }
+      if (slot.kind !== sourceKind) {
+        throw new Error(`槽位 "${slot.id}" 仅接受 ${slot.kind} 类型素材，但「${source.title || source.id}」为 ${sourceKind}`);
+      }
+      if (!slot.multiple) {
+        for (let i = simulatedEdges.length - 1; i >= 0; i--) {
+          const edge = simulatedEdges[i]!;
+          if (edge.kind === 'reference' && edge.targetId === target.id && edge.targetInputId === slot.id) {
+            simulatedEdges.splice(i, 1);
+          }
+        }
+      }
+      simulatedEdges.push({
+        id: `sim-${simulatedEdges.length}`,
+        sourceId: source.id,
+        targetId: target.id,
+        targetInputId: slot.id,
+        kind: 'reference',
+      });
+      affectedTargets.add(target.id);
+      normalizedLinks.push({ ...link, targetInputId: slot.id, append: Boolean(slot.multiple) });
+      continue;
     }
     if (target.kind !== 'generator') {
-      throw new Error(`目标节点「${target.title || target.id}」必须是 generator 类型（当前为 ${target.kind}）`);
+      throw new Error(`目标节点「${target.title || target.id}」必须是 generator 或 custom 类型（当前为 ${target.kind}）`);
     }
 
     let nextLink: ConnectCanvasInput = { ...link };
@@ -309,9 +350,9 @@ export function validateCanvasConnectLinks(
         }
       }
 
-      if (source.kind !== slot.kind) {
+      if (sourceKind !== slot.kind) {
         throw new Error(
-          `槽位 "${slot.id}" 仅接受 ${slot.kind} 类型素材，但「${source.title || source.id}」为 ${source.kind}`,
+          `槽位 "${slot.id}" 仅接受 ${slot.kind} 类型素材，但「${source.title || source.id}」为 ${sourceKind}`,
         );
       }
 

@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
+import type { SessionAsset } from '../../sessionAssets';
 import type { WorkflowSpec } from '../../api';
 import CanvasView from './CanvasView';
 
@@ -18,6 +19,7 @@ interface CanvasWorkspaceProps {
   onRenameTab: (id: string, title: string) => void;
   onCanvasSynced?: (summary: { id: string; title: string; updatedAt: number; nodeCount: number }) => void;
   onCanvasDeleted?: (id: string) => void;
+  onAddNodeToContext?: (asset: SessionAsset) => void;
 }
 
 export default function CanvasWorkspace({
@@ -30,6 +32,7 @@ export default function CanvasWorkspace({
   onRenameTab,
   onCanvasSynced,
   onCanvasDeleted,
+  onAddNodeToContext,
 }: CanvasWorkspaceProps) {
   const { t } = useTranslation();
   const [editingId, setEditingId] = useState<string | null>(null);
@@ -164,6 +167,7 @@ export default function CanvasWorkspace({
                 isActive={isActive}
                 onCanvasSynced={onCanvasSynced}
                 onCanvasDeleted={onCanvasDeleted}
+                onAddNodeToContext={onAddNodeToContext}
               />
             </div>
           );

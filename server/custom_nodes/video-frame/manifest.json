@@ -1,0 +1,37 @@
+{
+  "id": "video-frame",
+  "title": { "zh": "视频抽帧", "en": "Frame Extract" },
+  "description": {
+    "zh": "从输入视频按帧号抽取一帧图像（0 起，-1 表示最后一帧）",
+    "en": "Extract a still image from an input video by frame index (0-based, -1 = last frame)"
+  },
+  "icon": "frame",
+  "category": "video",
+  "inputs": [
+    {
+      "id": "video",
+      "kind": "video",
+      "label": { "zh": "输入视频", "en": "Input video" },
+      "required": true,
+      "multiple": false
+    }
+  ],
+  "fields": [
+    {
+      "id": "frame",
+      "type": "number",
+      "label": { "zh": "帧数", "en": "Frame" },
+      "description": { "zh": "0 起；-1 = 最后一帧", "en": "0-based; -1 = last frame" },
+      "default": 0,
+      "integer": true,
+      "min": -1,
+      "step": 1
+    }
+  ],
+  "output": {
+    "kind": "image",
+    "label": { "zh": "输出图像", "en": "Output image" }
+  },
+  "actionLabel": { "zh": "抽取此帧", "en": "Extract frame" },
+  "runningLabel": { "zh": "抽帧中…", "en": "Extracting…" }
+}

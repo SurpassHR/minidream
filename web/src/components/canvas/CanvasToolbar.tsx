@@ -1,6 +1,8 @@
 import { useRef } from 'react';
 import { useTranslation } from 'react-i18next';
 import Button from '../Button';
+import type { CanvasCustomNodePlugin } from '../../api';
+import { localizeText } from './customNodes';
 import {
   IconHand,
   IconImages,
@@ -17,6 +19,8 @@ interface CanvasToolbarProps {
   tool: CanvasTool;
   onChangeTool: (tool: CanvasTool) => void;
   onAddText: () => void;
+  customPlugins?: CanvasCustomNodePlugin[];
+  onAddCustomNode?: (pluginId: string) => void;
   onAddGenerator: () => void;
   assetsOpen: boolean;
   onToggleAssets: () => void;
@@ -33,6 +37,8 @@ export default function CanvasToolbar({
   tool,
   onChangeTool,
   onAddText,
+  customPlugins = [],
+  onAddCustomNode,
   onAddGenerator,
   assetsOpen,
   onToggleAssets,
@@ -44,7 +50,7 @@ export default function CanvasToolbar({
   onResetDemo,
   embedded = false,
 }: CanvasToolbarProps) {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
   const fileInputRef = useRef<HTMLInputElement>(null);
 
   return (
@@ -95,6 +101,28 @@ export default function CanvasToolbar({
         <IconType size={14} strokeWidth={1.9} />
         <span>{t('canvas.toolbar.addText')}</span>
       </Button>
+      {customPlugins.map(plugin => {
+        const title = localizeText(plugin.title, i18n.language, plugin.id);
+        return (
+          <Button
+            key={plugin.id}
+            type="button"
+            variant="ghost"
+            size="sm"
+            className="canvas-tool-pill"
+            onClick={() => onAddCustomNode?.(plugin.id)}
+            title={localizeText(plugin.description, i18n.language, title)}
+          >
+            <svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+              <rect x="2.2" y="2.2" width="5" height="5" rx="1.2" stroke="currentColor" strokeWidth="1.4" />
+              <rect x="8.8" y="2.2" width="5" height="5" rx="1.2" stroke="currentColor" strokeWidth="1.4" />
+              <rect x="2.2" y="8.8" width="5" height="5" rx="1.2" stroke="currentColor" strokeWidth="1.4" />
+              <rect x="8.8" y="8.8" width="5" height="5" rx="1.2" stroke="currentColor" strokeWidth="1.4" />
+            </svg>
+            <span>{title}</span>
+          </Button>
+        );
+      })}
       <Button
         type="button"
         variant="ghost"

@@ -109,11 +109,11 @@ description: 导演工作台项目 Skill：解析创作意图、从模型网关�
 - `canvas.create`：新建独立工作流画布（传 `title`、可选 `kind: "short-video"`、`stage: "script"`），自动绑定会话并在生成页右侧展开分屏。
 - `canvas.set_stage`：显式切换画布当前所处创作阶段（`concept` / `script` / `asset` / `video` / `assembly`），实时同步右侧分屏阶段栏。
 - `canvas.list` / `canvas.get`：列出画布或读取指定画布的精简结构（含 `workflow` 阶段、节点 `stage`、`selected` 采用标记、提示词、状态、连线）。
-- `canvas.add_nodes` / `canvas.update_nodes` / `canvas.delete_nodes`：在画布上增删改 `text`（剧本/笔记）与 `generator`（文生图/场景/视频）节点，并支持在 `canvas.update_nodes` 中修改 `image`/`video` 节点的 `selected` 采用标记（同一 `ASSET-x` 保持唯一）。支持 `stage: "script" | "asset" | "scene" | "video"` 自动分列排布；generator 节点的 LoRA 覆盖写入 `paramValues.lora_overrides`（节点顶层 `lora_overrides` 也会归一化落库）。
-- `canvas.connect` / `canvas.disconnect`：将**真实已生成的 `image`/`video` 节点**连接到下游 `generator` 参考槽位（或断开连线）。`targetInputId` 必须逐字使用 `workflow.form` 返回的真实槽位 id；`file_list` 多图槽位（如 `images`）每条连线都传同一个槽位 id，顺序即连接顺序，**严禁自造 `images_1`/`images_2` 等后缀**，也禁止把任何 `generator` 节点连为参考源（平台会硬性拒绝并列出合法槽位/产出节点）。
-- `canvas.run_node`：触发指定 `generator` 节点执行（自动校验 `<Picture N>` 与连线一致、槽位必填与 `workflow.form` 合法性，并合并 `paramValues.lora_overrides` 与网关预设），完成后自动在画布产出真实 `image`/`video` 结果节点并推送实时 SSE 更新。
-- `canvas.image_view`：查看画布 `image` 节点的实际画面（返回元信息与图片本体；资产→视频前的视觉复核与 A/B 选片必用）。
+- `canvas.add_nodes` / `canvas.update_nodes` / `canvas.delete_nodes`：在画布上增删改 `text`（剧本/笔记）、`generator`（文生图/场景/视频）与 `custom`（`server/custom_nodes/<目录>` 插件节点，例如 `pluginId: "video-frame"` 视频抽帧）节点，并支持在 `canvas.update_nodes` 中修改 `image`/`video` 节点的 `selected` 采用标记（同一 `ASSET-x` 保持唯一）及 `custom` 节点的 `params`（如 `video-frame` 的 `params.frame`：0 起，`-1` 表示最后一帧）。支持 `stage: "script" | "asset" | "scene" | "video"` 自动分列排布；generator 节点的 LoRA 覆盖写入 `paramValues.lora_overrides`（节点顶层 `lora_overrides` 也会归一化落库）。
+- `canvas.connect` / `canvas.disconnect`：将**真实已产出的 `image`/`video`/`custom` 节点**连接到下游 `generator` 参考槽位或 `custom` 插件输入（或断开连线）；例如 `video` 节点可连到 `video-frame` 的 `video` 输入，`custom` 节点产出后可作为 `image`/`video` 参考源连入 `generator`。`targetInputId` 必须逐字使用 `workflow.form` 返回的真实槽位 id（custom 节点使用插件 `manifest.json` 的输入 id）；`file_list` 多图槽位（如 `images`）每条连线都传同一个槽位 id，顺序即连接顺序，**严禁自造 `images_1`/`images_2` 等后缀**，也禁止把任何 `generator` 节点连为参考源（平台会硬性拒绝并列出合法槽位/产出节点）。
+- `canvas.run_node`：触发指定 `generator` 或 `custom` 节点执行：`generator` 自动校验 `<Picture N>` 与连线一致、槽位必填与 `workflow.form` 合法性，并合并 `paramValues.lora_overrides` 与网关预设，完成后自动在画布产出真实 `image`/`video` 结果节点；`custom` 按插件清单执行并在节点 `result` 返回输出（例如 `video-frame` 抽帧产出可复用的 `image` 节点结果）。
+- `canvas.image_view`：查看画布 `image`（或产出 `image` 的 `custom`）节点的实际画面（返回元信息与图片本体；资产→视频前的视觉复核与 A/B 选片必用）。
 - `canvas.video_info`：获取画布视频节点的元信息（帧数 `frameCount`、帧率 `fps`、时长 `duration`、分辨率、是否有音轨）；检查视频质量或剪辑节奏前可先调用。
-- `canvas.video_frame`：从画布视频节点抽取任意帧（`frame` 帧索引从 0 开始，或 `time` 秒；默认第 0 帧），返回抽帧元信息与图片本体；可用于直接目视检查视频画面/动作/连续性。
+- `canvas.video_frame`：从画布视频节点抽取任意帧（`frame` 帧索引从 0 开始、`-1` 表示最后一帧，或 `time` 秒；默认第 0 帧），返回抽帧元信息与图片本体；可用于直接目视检查视频画面/动作/连续性。需要在画布上持久化为可复用图像节点时，建 `custom` 节点 `pluginId: "video-frame"` 并连接视频输入后调用 `canvas.run_node`。
 - `gateway.status` / `gateway.models.refresh`：查看网关连接状态或刷新模型目录。
 - 状态和产物会由工作台事件流推送，不要反复轮询，除非工具列表明确提供状态查询且确有必要。

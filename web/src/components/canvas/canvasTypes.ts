@@ -40,6 +40,8 @@ export interface CanvasNodeBase {
 export interface ImageCanvasNode extends CanvasNodeBase {
   kind: 'image';
   url: string;
+  /** 正在执行的任务 id：该节点为生成中的预览占位节点 */
+  pendingTaskId?: string;
   naturalWidth?: number;
   naturalHeight?: number;
   assetId?: string;
@@ -50,6 +52,8 @@ export interface ImageCanvasNode extends CanvasNodeBase {
 export interface VideoCanvasNode extends CanvasNodeBase {
   kind: 'video';
   url: string;
+  /** 正在执行的任务 id：该节点为生成中的预览占位节点 */
+  pendingTaskId?: string;
   naturalWidth?: number;
   naturalHeight?: number;
   assetId?: string;
@@ -61,6 +65,21 @@ export interface TextCanvasNode extends CanvasNodeBase {
   kind: 'text';
   content: string;
   tone: TextNoteTone;
+}
+
+export interface CustomCanvasNode extends CanvasNodeBase {
+  kind: 'custom';
+  pluginId: string;
+  params: Record<string, unknown>;
+  status?: 'idle' | 'running' | 'done' | 'error';
+  error?: string;
+  result?: {
+    url: string;
+    assetId?: string;
+    naturalWidth?: number;
+    naturalHeight?: number;
+    meta?: Record<string, unknown>;
+  };
 }
 
 export interface GeneratorCanvasNode extends CanvasNodeBase {
@@ -84,6 +103,7 @@ export type CanvasNode =
   | ImageCanvasNode
   | VideoCanvasNode
   | TextCanvasNode
+  | CustomCanvasNode
   | GeneratorCanvasNode;
 
 export interface CanvasEdge {

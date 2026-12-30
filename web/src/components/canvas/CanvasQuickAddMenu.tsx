@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import type { ProviderRecord, WorkflowSpec } from '../../api';
+import type { CanvasCustomNodePlugin, ProviderRecord, WorkflowSpec } from '../../api';
+import { localizeText } from './customNodes';
 import { isVideoWorkflow } from './canvasWorkflowSchema';
 
 interface QuickAddItem {
@@ -19,8 +20,10 @@ interface CanvasQuickAddMenuProps {
   viewHeight: number;
   providers: ProviderRecord[];
   workflowsByProvider: Record<string, WorkflowSpec[]>;
+  customPlugins?: CanvasCustomNodePlugin[];
   onAddWorkflow: (providerId: string, workflowId: string) => void;
   onAddGenerator: () => void;
+  onAddCustomNode?: (pluginId: string) => void;
   onAddText: () => void;
   onToggleAssets: () => void;
   onClose: () => void;
@@ -35,13 +38,15 @@ export default function CanvasQuickAddMenu({
   viewHeight,
   providers,
   workflowsByProvider,
+  customPlugins = [],
   onAddWorkflow,
   onAddGenerator,
+  onAddCustomNode,
   onAddText,
   onToggleAssets,
   onClose,
 }: CanvasQuickAddMenuProps) {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
   const inputRef = useRef<HTMLInputElement>(null);
   const [query, setQuery] = useState('');
   const [activeIndex, setActiveIndex] = useState(0);
@@ -85,6 +90,18 @@ export default function CanvasQuickAddMenu({
           onClose();
         },
       },
+      ...customPlugins.map(plugin => ({
+        id: `custom:${plugin.id}`,
+        group: 'basic' as const,
+        badge: 'P',
+        title: localizeText(plugin.title, i18n.language, plugin.id),
+        subtitle: plugin.id,
+        searchText: `${plugin.id} ${localizeText(plugin.title, i18n.language)} ${localizeText(plugin.description, i18n.language)} custom node 自定义节点`.toLowerCase(),
+        run: () => {
+          onAddCustomNode?.(plugin.id);
+          onClose();
+        },
+      })),
       {
         id: 'basic:text',
         group: 'basic',
@@ -112,7 +129,7 @@ export default function CanvasQuickAddMenu({
     );
 
     return list;
-  }, [providers, workflowsByProvider, onAddWorkflow, onAddGenerator, onAddText, onToggleAssets, onClose, t]);
+  }, [providers, workflowsByProvider, customPlugins, onAddWorkflow, onAddGenerator, onAddCustomNode, onAddText, onToggleAssets, onClose, t, i18n.language]);
 
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();

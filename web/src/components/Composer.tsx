@@ -24,6 +24,7 @@ function readStoredWorkflowId(): string {
 export interface ComposerHandle {
   focus: () => void;
   restoreAssets: (assets: SessionAsset[], text: string) => void;
+  addAsset: (asset: SessionAsset) => void;
 }
 
 export interface ComposerSubmitOpts {
@@ -201,6 +202,30 @@ const Composer = forwardRef<ComposerHandle, {
           existingUrls.add(asset.url);
         }
         return next ?? prev;
+      });
+    },
+    addAsset: (asset: SessionAsset) => {
+      if (!asset.url) return;
+      const allAssets = [...sessionAssets, ...uploadedAssetsRef.current];
+      const existing = allAssets.find(item => item.url === asset.url && item.kind === asset.kind);
+      const named: SessionAsset = existing ?? {
+        ...asset,
+        name: asset.name || nextSessionAssetName(asset.kind, allAssets),
+      };
+      if (!existing) {
+        uploadedAssetsRef.current = [...uploadedAssetsRef.current, named];
+        onAssetUploaded?.(named);
+      }
+      const textarea = taRef.current;
+      const currentText = textarea?.value ?? value;
+      const caret = textarea?.selectionStart ?? currentText.length;
+      const inserted = insertAssetMention(currentText, caret, named.name);
+      onChange(inserted.text);
+      requestAnimationFrame(() => {
+        const ta = taRef.current;
+        if (!ta) return;
+        ta.focus();
+        ta.setSelectionRange(inserted.caret, inserted.caret);
       });
     },
   }));

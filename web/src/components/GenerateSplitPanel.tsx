@@ -34,6 +34,7 @@ interface GenerateSplitPanelProps {
   onOpenFullCanvas: (canvasId: string) => void;
   onCanvasSynced?: (summary: { id: string; title: string; updatedAt: number; nodeCount: number }) => void;
   onCanvasDeleted?: (id: string) => void;
+  onAddNodeToContext?: (asset: SessionAsset) => void;
   onAdvanceStage: (nextStage: ShortVideoStage) => void;
 }
 
@@ -52,6 +53,7 @@ export default function GenerateSplitPanel({
   onOpenFullCanvas,
   onCanvasSynced,
   onCanvasDeleted,
+  onAddNodeToContext,
   onAdvanceStage,
 }: GenerateSplitPanelProps) {
   const { t } = useTranslation();
@@ -223,6 +225,7 @@ export default function GenerateSplitPanel({
                 onCanvasStateChange={handleCanvasStateChange}
                 onCanvasSynced={onCanvasSynced}
                 onCanvasDeleted={onCanvasDeleted}
+                onAddNodeToContext={onAddNodeToContext}
               />
             </div>
           </div>

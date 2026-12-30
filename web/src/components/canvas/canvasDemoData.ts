@@ -209,6 +209,10 @@ export function normalizeCanvasNodes(
 ): CanvasNode[] {
   const resetTransient = Boolean(options.resetTransient);
   return rawNodes.map(node => {
+    if (node.kind === 'custom') {
+      if (!resetTransient || node.status !== 'running') return node;
+      return { ...node, status: node.result?.url ? ('done' as const) : ('idle' as const), error: undefined };
+    }
     if (node.kind !== 'generator') return node;
     const legacy = node as Partial<typeof node>;
     const isTransient = node.status === 'queued' || node.status === 'running';

@@ -1,14 +1,17 @@
 import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import type { ProviderRecord, WorkflowParam, WorkflowSpec } from '../../api';
+import type { CanvasCustomNodePlugin, ProviderRecord, WorkflowParam, WorkflowSpec } from '../../api';
 import Button from '../Button';
 import { VideoPreview } from '../VideoPreview';
+import TaskPreview from '../TaskPreview';
 import type {
   CanvasNode,
+  CustomCanvasNode,
   GeneratorCanvasNode,
   ResizeCorner,
   TextNoteTone,
 } from './canvasTypes';
+import { localizeText } from './customNodes';
 import { extractWorkflowSchema, isVideoWorkflow, matchesMediaSlotId, resolveLoraOverrides } from './canvasWorkflowSchema';
 
 const FALLBACK_MODELS = [
@@ -38,6 +41,7 @@ interface CanvasNodeCardProps {
   providers: ProviderRecord[];
   workflowSpec?: WorkflowSpec;
   providerWorkflows: WorkflowSpec[];
+  customPlugin?: CanvasCustomNodePlugin;
   loadingWorkflows?: boolean;
   optimizingInputIds?: string[];
   onNodePointerDown: (e: React.PointerEvent<HTMLElement>, nodeId: string) => void;
@@ -101,6 +105,7 @@ function CanvasNodeCard({
   providers,
   workflowSpec,
   providerWorkflows,
+  customPlugin,
   loadingWorkflows,
   optimizingInputIds,
   onNodePointerDown,
@@ -123,11 +128,11 @@ function CanvasNodeCard({
   canSelectTake = false,
   onSelectTake,
 }: CanvasNodeCardProps) {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
   const articleRef = useRef<HTMLElement>(null);
 
   useEffect(() => {
-    if (node.kind !== 'generator' || !onNodeAutoHeight) return;
+    if ((node.kind !== 'generator' && node.kind !== 'custom') || !onNodeAutoHeight) return;
     const el = articleRef.current;
     if (!el) return;
     const report = () => {
@@ -142,7 +147,8 @@ function CanvasNodeCard({
     return () => ro.disconnect();
   }, [node.kind, node.id, node.height, onNodeAutoHeight]);
 
-  const hasOutputPort = node.kind === 'image' || node.kind === 'video' || node.kind === 'generator';
+  const customHasOutput = node.kind === 'custom' && Boolean(customPlugin) && Boolean(node.result?.url);
+  const hasOutputPort = node.kind === 'image' || node.kind === 'video' || node.kind === 'generator' || customHasOutput;
 
   const renderKindIcon = () => {
     switch (node.kind) {
@@ -167,6 +173,21 @@ function CanvasNodeCard({
             <path d="M3 3.5h10M8 3.5v9M5.8 12.5h4.4" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" />
           </svg>
         );
+      case 'custom':
+        return customPlugin?.icon === 'frame' ? (
+          <svg width="12" height="12" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+            <rect x="2" y="2.5" width="12" height="11" rx="2" stroke="currentColor" strokeWidth="1.4" />
+            <path d="M5.2 2.5v11M10.8 2.5v11M2 6h12M2 10h12" stroke="currentColor" strokeWidth="1.1" />
+            <rect x="6.8" y="6.8" width="2.4" height="2.4" rx="0.5" fill="currentColor" />
+          </svg>
+        ) : (
+          <svg width="12" height="12" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+            <rect x="2.2" y="2.2" width="5" height="5" rx="1.2" stroke="currentColor" strokeWidth="1.4" />
+            <rect x="8.8" y="2.2" width="5" height="5" rx="1.2" stroke="currentColor" strokeWidth="1.4" />
+            <rect x="2.2" y="8.8" width="5" height="5" rx="1.2" stroke="currentColor" strokeWidth="1.4" />
+            <rect x="8.8" y="8.8" width="5" height="5" rx="1.2" stroke="currentColor" strokeWidth="1.4" />
+          </svg>
+        );
       case 'generator':
         return (
           <svg width="12" height="12" viewBox="0 0 16 16" fill="none" aria-hidden="true">
@@ -178,6 +199,7 @@ function CanvasNodeCard({
 
   const renderBadge = () => {
     if (node.kind === 'image' || node.kind === 'video') {
+      if (node.pendingTaskId) return t('canvas.gen.generating');
       const w = node.naturalWidth ?? Math.round(node.width);
       const h = node.naturalHeight ?? Math.round(node.height);
       return `${w}×${h}`;
@@ -185,8 +207,19 @@ function CanvasNodeCard({
     if (node.kind === 'generator') {
       if (node.status === 'queued') return t('canvas.gen.statusQueued');
       if (node.status === 'running') return `${Math.round(node.progress)}%`;
+      if (node.error) return t('canvas.gen.failed');
       if (node.status === 'done') return t('canvas.gen.statusDone');
       return t('canvas.gen.statusIdle');
+    }
+    if (node.kind === 'custom') {
+      if (node.status === 'running') {
+        return localizeText(customPlugin?.runningLabel, i18n.language, t('canvas.custom.running'));
+      }
+      if (node.result?.naturalWidth && node.result?.naturalHeight) {
+        return `${node.result.naturalWidth}×${node.result.naturalHeight}`;
+      }
+      if (node.error) return t('canvas.custom.failed');
+      return t('canvas.custom.idle');
     }
     return t('canvas.kind.text');
   };
@@ -201,6 +234,7 @@ function CanvasNodeCard({
         'canvas-node',
         `is-${node.kind}`,
         node.kind === 'text' ? `tone-${node.tone}` : '',
+        ((node.kind === 'generator' || node.kind === 'custom') && node.error && node.status !== 'running') ? 'is-error' : '',
         selected ? 'is-selected' : '',
         isConnectionTarget ? 'is-connect-target' : '',
         isConnectionSource ? 'is-connect-source' : '',
@@ -209,7 +243,7 @@ function CanvasNodeCard({
         left: node.x,
         top: node.y,
         width: node.width,
-        ...(node.kind === 'generator' ? {} : { height: node.height }),
+        ...((node.kind === 'generator' || node.kind === 'custom') ? {} : { height: node.height }),
         zIndex: selected ? node.zIndex + 2000 : node.zIndex,
       }}
       onPointerDown={e => onNodePointerDown(e, node.id)}
@@ -253,7 +287,7 @@ function CanvasNodeCard({
             ))}
           </div>
         )}
-        {(node.kind === 'image' || node.kind === 'video') && canSelectTake && onSelectTake && (
+        {(node.kind === 'image' || node.kind === 'video') && !node.pendingTaskId && canSelectTake && onSelectTake && (
           <button
             type="button"
             className={`canvas-take-btn${node.selected ? ' is-selected-take' : ''}`}
@@ -268,7 +302,7 @@ function CanvasNodeCard({
             {node.selected ? t('canvas.take.selected') : t('canvas.take.select')}
           </button>
         )}
-        {(node.kind === 'image' || node.kind === 'video') && (
+        {(((node.kind === 'image' || node.kind === 'video') && !node.pendingTaskId) || (node.kind === 'custom' && Boolean(node.result?.url))) && (
           <button
             type="button"
             className="canvas-node-preview-btn"
@@ -290,47 +324,55 @@ function CanvasNodeCard({
 
       <div className="canvas-node-body">
         {node.kind === 'image' && (
-          <div
-            className="canvas-media-frame"
-            onDoubleClick={e => {
-              e.stopPropagation();
-              onPreview(node);
-            }}
-            title={t('canvas.media.doubleClickPreview')}
-          >
-            <img
-              src={node.url}
-              alt={node.title}
-              draggable={false}
-              onLoad={e => {
-                const img = e.currentTarget;
-                if (img.naturalWidth > 0 && img.naturalHeight > 0 && !node.naturalWidth) {
-                  onMediaNaturalSize(node.id, img.naturalWidth, img.naturalHeight);
-                }
+          node.pendingTaskId ? (
+            <PendingMediaPreview taskId={node.pendingTaskId} />
+          ) : (
+            <div
+              className="canvas-media-frame"
+              onDoubleClick={e => {
+                e.stopPropagation();
+                onPreview(node);
               }}
-            />
-          </div>
+              title={t('canvas.media.doubleClickPreview')}
+            >
+              <img
+                src={node.url}
+                alt={node.title}
+                draggable={false}
+                onLoad={e => {
+                  const img = e.currentTarget;
+                  if (img.naturalWidth > 0 && img.naturalHeight > 0 && !node.naturalWidth) {
+                    onMediaNaturalSize(node.id, img.naturalWidth, img.naturalHeight);
+                  }
+                }}
+              />
+            </div>
+          )
         )}
 
         {node.kind === 'video' && (
-          <div
-            className="canvas-media-frame"
-            onDoubleClick={e => {
-              e.stopPropagation();
-              onPreview(node);
-            }}
-            title={t('canvas.media.doubleClickPreview')}
-          >
-            <VideoPreview
-              src={node.url}
-              className="canvas-video-el"
-              onMediaRatio={(w, h) => {
-                if (!node.naturalWidth) {
-                  onMediaNaturalSize(node.id, w, h);
-                }
+          node.pendingTaskId ? (
+            <PendingMediaPreview taskId={node.pendingTaskId} />
+          ) : (
+            <div
+              className="canvas-media-frame"
+              onDoubleClick={e => {
+                e.stopPropagation();
+                onPreview(node);
               }}
-            />
-          </div>
+              title={t('canvas.media.doubleClickPreview')}
+            >
+              <VideoPreview
+                src={node.url}
+                className="canvas-video-el"
+                onMediaRatio={(w, h) => {
+                  if (!node.naturalWidth) {
+                    onMediaNaturalSize(node.id, w, h);
+                  }
+                }}
+              />
+            </div>
+          )
         )}
 
         {node.kind === 'text' && (
@@ -342,6 +384,20 @@ function CanvasNodeCard({
             onPointerDown={e => { if (e.button !== 1) e.stopPropagation(); }}
             onWheel={e => e.stopPropagation()}
             onKeyDown={e => e.stopPropagation()}
+          />
+        )}
+
+        {node.kind === 'custom' && customPlugin && (
+          <CustomNodeBody
+            node={node}
+            plugin={customPlugin}
+            references={references}
+            hoveredInputId={isConnectionTarget ? hoveredInputId : null}
+            onUpdate={patch => onUpdateNode(node.id, patch, false)}
+            onCompleteConnectSlot={(e, inputId) => onCompleteConnectSlot(e, node.id, inputId)}
+            onHoverConnectSlot={inputId => onHoverConnectSlot(node.id, inputId)}
+            onUnlinkEdge={onUnlinkEdge}
+            onGenerate={() => onGenerate(node.id)}
           />
         )}
 
@@ -390,6 +446,271 @@ function CanvasNodeCard({
         />
       ))}
     </article>
+  );
+}
+
+function PendingMediaPreview({ taskId }: { taskId: string }) {
+  const { t } = useTranslation();
+  return (
+    <div className="canvas-media-frame canvas-media-pending" title={t('canvas.gen.generating')}>
+      <span className="canvas-media-pending-hint">{t('canvas.gen.generating')}</span>
+      <TaskPreview taskId={taskId} className="canvas-media-pending-preview" alt="" />
+    </div>
+  );
+}
+
+function CustomFieldRow({
+  field,
+  value,
+  language,
+  disabled,
+  onChange,
+}: {
+  field: CanvasCustomNodePlugin['fields'][number];
+  value: unknown;
+  language: string;
+  disabled: boolean;
+  onChange: (value: unknown) => void;
+}) {
+  const [text, setText] = useState(value === undefined || value === null ? '' : String(value));
+
+  useEffect(() => {
+    setText(value === undefined || value === null ? '' : String(value));
+  }, [value]);
+
+  const label = localizeText(field.label, language, field.id);
+  const description = localizeText(field.description, language);
+
+  if (field.type === 'boolean') {
+    return (
+      <label className="canvas-custom-field-row is-boolean" title={description || label}>
+        <input
+          type="checkbox"
+          checked={value === true}
+          disabled={disabled}
+          onChange={e => onChange(e.target.checked)}
+        />
+        <span className="canvas-custom-field-label">{label}</span>
+      </label>
+    );
+  }
+
+  if (field.type === 'select') {
+    const options = (field.options ?? []).map(option =>
+      typeof option === 'string'
+        ? { value: option, label: option }
+        : { value: option.value, label: localizeText(option.label, language, option.value) },
+    );
+    const current = value === undefined || value === null ? String(field.default ?? '') : String(value);
+    return (
+      <label className="canvas-custom-field-row" title={description || label}>
+        <span className="canvas-custom-field-label">{label}</span>
+        <select
+          className="canvas-custom-field-input"
+          value={current}
+          disabled={disabled}
+          onChange={e => onChange(e.target.value)}
+        >
+          {current && !options.some(option => option.value === current) && (
+            <option value={current}>{current}</option>
+          )}
+          {options.map(option => (
+            <option key={option.value} value={option.value}>{option.label}</option>
+          ))}
+        </select>
+      </label>
+    );
+  }
+
+  if (field.type === 'number') {
+    return (
+      <label className="canvas-custom-field-row" title={description || label}>
+        <span className="canvas-custom-field-label">{label}</span>
+        <input
+          type="number"
+          className="canvas-custom-field-input is-number"
+          step={field.step ?? (field.integer ? 1 : 'any')}
+          min={field.min}
+          max={field.max}
+          disabled={disabled}
+          value={text}
+          placeholder={localizeText(field.placeholder, language)}
+          onChange={e => {
+            const next = e.target.value;
+            setText(next);
+            if (next.trim() === '') return;
+            const parsed = Number(next);
+            if (Number.isFinite(parsed)) onChange(field.integer ? Math.trunc(parsed) : parsed);
+          }}
+          onBlur={() => {
+            const parsed = Number(text);
+            if (text.trim() === '' || !Number.isFinite(parsed)) {
+              setText(value === undefined || value === null ? String(field.default ?? '') : String(value));
+            } else {
+              const normalized = field.integer ? Math.trunc(parsed) : parsed;
+              setText(String(normalized));
+              onChange(normalized);
+            }
+          }}
+        />
+      </label>
+    );
+  }
+
+  return (
+    <label className="canvas-custom-field-row is-text" title={description || label}>
+      <span className="canvas-custom-field-label">{label}</span>
+      <input
+        type="text"
+        className="canvas-custom-field-input"
+        disabled={disabled}
+        placeholder={localizeText(field.placeholder, language)}
+        value={text}
+        onChange={e => {
+          setText(e.target.value);
+          onChange(e.target.value);
+        }}
+      />
+    </label>
+  );
+}
+
+function CustomNodeBody({
+  node,
+  plugin,
+  references,
+  hoveredInputId,
+  onUpdate,
+  onCompleteConnectSlot,
+  onHoverConnectSlot,
+  onUnlinkEdge,
+  onGenerate,
+}: {
+  node: CustomCanvasNode;
+  plugin: CanvasCustomNodePlugin;
+  references: ConnectedReferenceItem[];
+  hoveredInputId?: string | null;
+  onUpdate: (patch: Partial<CustomCanvasNode>) => void;
+  onCompleteConnectSlot: (e: React.PointerEvent<HTMLElement>, inputId: string) => void;
+  onHoverConnectSlot: (inputId: string | null) => void;
+  onUnlinkEdge: (edgeId: string) => void;
+  onGenerate: () => void;
+}) {
+  const { t, i18n } = useTranslation();
+  const language = i18n.language;
+  const running = node.status === 'running';
+  const resultUrl = typeof node.result?.url === 'string' ? node.result.url : '';
+  const description = localizeText(plugin.description, language);
+
+  const updateParam = (fieldId: string, value: unknown) => {
+    onUpdate({ params: { ...(node.params ?? {}), [fieldId]: value } });
+  };
+
+  return (
+    <div
+      className="canvas-custom-body"
+      onPointerDown={e => { if (e.button !== 1) e.stopPropagation(); }}
+      onWheel={e => e.stopPropagation()}
+      onKeyDown={e => e.stopPropagation()}
+    >
+      {plugin.inputs.map(input => {
+        const matchedRefs = references.filter(
+          ref => ref.targetInputId === input.id || (plugin.inputs.length === 1 && !ref.targetInputId),
+        );
+        const active = hoveredInputId === input.id || (plugin.inputs.length === 1 && Boolean(hoveredInputId));
+        const label = localizeText(input.label, language, input.id);
+        return (
+          <div
+            key={input.id}
+            className={`canvas-custom-input-row${active ? ' is-active' : ''}${matchedRefs.length > 0 ? ' is-connected' : ''}`}
+            onPointerEnter={() => onHoverConnectSlot(input.id)}
+            onPointerLeave={() => onHoverConnectSlot(null)}
+            onPointerUp={e => onCompleteConnectSlot(e, input.id)}
+          >
+            <button
+              type="button"
+              className={`canvas-slot-port${active ? ' is-active' : ''}${matchedRefs.length > 0 ? ' is-linked' : ''}`}
+              aria-label={t('canvas.port.inputAria')}
+              title={`${label} (${input.kind})`}
+              onPointerDown={e => { if (e.button !== 1) e.stopPropagation(); }}
+              onPointerUp={e => onCompleteConnectSlot(e, input.id)}
+            />
+            <span className="canvas-custom-field-label">
+              {label}
+              {input.required && <em className="canvas-gen-slot-req">*</em>}
+              <small className="canvas-gen-slot-kind">
+                {input.kind === 'video' ? t('canvas.kind.video') : t('canvas.kind.image')}
+              </small>
+            </span>
+            {matchedRefs.length > 0 ? (
+              <span className="canvas-gen-ref-chips">
+                {matchedRefs.map(ref => (
+                  <span key={ref.edgeId} className="canvas-gen-ref-chip" title={ref.node.title}>
+                    <span className="canvas-gen-ref-label">{ref.node.title}</span>
+                    <button
+                      type="button"
+                      className="canvas-gen-ref-remove"
+                      aria-label={t('canvas.gen.unlinkRef')}
+                      onClick={() => onUnlinkEdge(ref.edgeId)}
+                    >
+                      ×
+                    </button>
+                  </span>
+                ))}
+              </span>
+            ) : (
+              <span className="canvas-gen-slot-hint">{t('canvas.custom.dropHint')}</span>
+            )}
+          </div>
+        );
+      })}
+
+      {plugin.fields.map(field => (
+        <CustomFieldRow
+          key={field.id}
+          field={field}
+          value={(node.params ?? {})[field.id] ?? field.default}
+          language={language}
+          disabled={running}
+          onChange={value => updateParam(field.id, value)}
+        />
+      ))}
+
+      <div className="canvas-custom-preview">
+        {resultUrl ? (
+          plugin.output.kind === 'video' ? (
+            <VideoPreview src={resultUrl} className="canvas-video-el" />
+          ) : (
+            <img src={resultUrl} alt={node.title} draggable={false} />
+          )
+        ) : (
+          <span className="canvas-custom-empty">
+            {description || t('canvas.custom.emptyHint')}
+          </span>
+        )}
+      </div>
+
+      {node.error && !running && (
+        <div className="canvas-gen-error" role="alert" title={node.error}>
+          {node.error}
+        </div>
+      )}
+
+      <div className="canvas-gen-footer">
+        <Button
+          type="button"
+          variant="primary"
+          size="sm"
+          block
+          disabled={running}
+          onClick={onGenerate}
+        >
+          {running
+            ? localizeText(plugin.runningLabel, language, t('canvas.custom.running'))
+            : localizeText(plugin.actionLabel, language, t('canvas.custom.run'))}
+        </Button>
+      </div>
+    </div>
   );
 }
 
@@ -903,6 +1224,52 @@ function PromptTextareaWithActions({
   );
 }
 
+function NumericParamInput({
+  value,
+  integer = false,
+  min,
+  max,
+  step,
+  onChange,
+}: {
+  value: unknown;
+  integer?: boolean;
+  min?: number;
+  max?: number;
+  step?: number | string;
+  onChange: (value: unknown) => void;
+}) {
+  const [text, setText] = useState(value === undefined || value === null ? '' : String(value));
+
+  useEffect(() => {
+    setText(value === undefined || value === null ? '' : String(value));
+  }, [value]);
+
+  return (
+    <input
+      type="number"
+      className="canvas-gen-param-input"
+      min={min}
+      max={max}
+      step={step ?? (integer ? 1 : 'any')}
+      value={text}
+      onChange={e => {
+        const raw = e.target.value;
+        setText(raw);
+        if (raw.trim() === '') return;
+        const parsed = integer ? Number.parseInt(raw, 10) : Number.parseFloat(raw);
+        if (Number.isFinite(parsed)) onChange(parsed);
+      }}
+      onBlur={() => {
+        const raw = text.trim();
+        if (raw === '' || !Number.isFinite(Number(raw))) {
+          setText(value === undefined || value === null ? '' : String(value));
+        }
+      }}
+    />
+  );
+}
+
 function GeneratorParamRow({
   param,
   value,
@@ -987,11 +1354,12 @@ function GeneratorParamRow({
       <div className="canvas-gen-param-row" title={param.description || param.label}>
         <span className="canvas-gen-param-label">{param.label}</span>
         <div className="canvas-gen-seed-wrap">
-          <input
-            type="number"
-            className="canvas-gen-param-input"
-            value={typeof value === 'number' ? value : Number(value ?? 0)}
-            onChange={e => onChange(e.target.value === '' ? 0 : Number(e.target.value))}
+          <NumericParamInput
+            value={value}
+            integer
+            min={param.min}
+            max={param.max}
+            onChange={onChange}
           />
           <button
             type="button"
@@ -1011,19 +1379,13 @@ function GeneratorParamRow({
     return (
       <div className="canvas-gen-param-row" title={param.description || param.label}>
         <span className="canvas-gen-param-label">{param.label}</span>
-        <input
-          type="number"
-          className="canvas-gen-param-input"
+        <NumericParamInput
+          value={value}
+          integer={param.type === 'INT'}
           min={param.min}
           max={param.max}
           step={param.step ?? (param.type === 'FLOAT' ? 0.1 : 1)}
-          value={typeof value === 'number' ? value : Number(value ?? 0)}
-          onChange={e => {
-            const raw = e.target.value;
-            if (raw === '') return;
-            const parsed = param.type === 'INT' ? parseInt(raw, 10) : parseFloat(raw);
-            if (Number.isFinite(parsed)) onChange(parsed);
-          }}
+          onChange={onChange}
         />
       </div>
     );

@@ -98,6 +98,7 @@ export interface TaskItem {
   type: 'image_generation' | 'video_generation';
   status: 'queued' | 'running' | 'completed' | 'failed' | 'canceled' | 'interrupted';
   workflowId: string;
+  gatewayTaskId?: string;
   prompt: string;
   images?: string[];
   videos?: string[];
@@ -1528,13 +1529,25 @@ export async function saveCanvas(
     edges: unknown[];
     viewport: CanvasViewportData;
     workflow?: CanvasWorkflowMeta | null;
+    baseUpdatedAt?: number;
   },
-): Promise<{ ok: boolean; canvas: CanvasDocument }> {
-  return http(`/api/canvases/${encodeURIComponent(id)}`, {
+): Promise<{ ok: boolean; canvas: CanvasDocument; conflict?: boolean }> {
+  const res = await fetch(`/api/canvases/${encodeURIComponent(id)}`, {
     method: 'PUT',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(payload),
   });
+  if (res.status === 409) {
+    const body = await res.json().catch(() => ({})) as { canvas?: CanvasDocument };
+    if (body.canvas) {
+      return { ok: false, conflict: true, canvas: body.canvas };
+    }
+  }
+  if (!res.ok) {
+    const detail = await res.text().catch(() => '');
+    throw new Error(`HTTP ${res.status}: ${detail || res.statusText}`);
+  }
+  return res.json() as Promise<{ ok: boolean; canvas: CanvasDocument }>;
 }
 
 export async function updateCanvasWorkflow(
@@ -1648,8 +1661,12 @@ export function openCanvasEvents(
   canvasId: string,
   onEvent: (event: CanvasStreamEvent) => void,
   onError?: () => void,
+  onOpen?: () => void,
 ): () => void {
   const es = new EventSource(`/api/canvases/${encodeURIComponent(canvasId)}/events`);
+  es.onopen = () => {
+    onOpen?.();
+  };
   es.addEventListener('canvas', event => {
     try {
       const data = JSON.parse((event as MessageEvent).data) as CanvasStreamEvent;
@@ -1749,13 +1766,79 @@ export async function submitCanvasGeneration(
 }
 
 /** 由服务端把任务绑定到画布节点执行，并负责状态/产物回写，不依赖页面是否仍打开 */
+export interface CanvasCustomNodePlugin {
+  id: string;
+  title: string | Record<string, string>;
+  description?: string | Record<string, string>;
+  icon?: string;
+  category?: string;
+  inputs: Array<{
+    id: string;
+    kind: 'image' | 'video';
+    label: string | Record<string, string>;
+    required?: boolean;
+    multiple?: boolean;
+  }>;
+  fields: Array<{
+    id: string;
+    type: 'number' | 'text' | 'select' | 'boolean';
+    label: string | Record<string, string>;
+    description?: string | Record<string, string>;
+    default?: unknown;
+    min?: number;
+    max?: number;
+    step?: number;
+    integer?: boolean;
+    options?: Array<string | { value: string; label?: string | Record<string, string> }>;
+    placeholder?: string | Record<string, string>;
+  }>;
+  output: {
+    kind: 'image' | 'video';
+    label?: string | Record<string, string>;
+  };
+  actionLabel?: string | Record<string, string>;
+  runningLabel?: string | Record<string, string>;
+}
+
+export async function fetchCanvasNodePlugins(): Promise<CanvasCustomNodePlugin[]> {
+  const res = await http<{ plugins: CanvasCustomNodePlugin[] }>('/api/canvas-node-plugins');
+  return Array.isArray(res.plugins) ? res.plugins : [];
+}
+
+export interface CanvasNodeRunResult {
+  ok: boolean;
+  canvasId: string;
+  nodeId: string;
+  taskId?: string;
+  status: string;
+  error?: string;
+  url?: string;
+  frame?: number;
+  width?: number;
+  height?: number;
+  assetId?: string;
+  result?: {
+    url: string;
+    assetId?: string;
+    naturalWidth?: number;
+    naturalHeight?: number;
+    meta?: Record<string, unknown>;
+  };
+  canvas?: CanvasDocument;
+}
+
 export async function runCanvasNode(
   canvasId: string,
   nodeId: string,
-): Promise<{ ok: boolean; canvasId: string; nodeId: string; taskId: string; status: string }> {
+  input: { params?: Record<string, unknown>; inputs?: Record<string, string>; sessionId?: string } = {},
+): Promise<CanvasNodeRunResult> {
   return http(
     `/api/canvases/${encodeURIComponent(canvasId)}/nodes/${encodeURIComponent(nodeId)}/run`,
-    { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' },
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(input),
+    },
   );
 }
 

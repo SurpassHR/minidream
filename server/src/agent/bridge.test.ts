@@ -347,6 +347,7 @@ describe('Agent Bridge', () => {
     expect(child.kill).toHaveBeenCalledWith('SIGTERM');
     expect(events.filter(event => event.type === 'end')).toHaveLength(1);
     expect(result.exitCode).toBe(143);
+    expect(events.some(event => event.type === 'error')).toBe(false);
   });
 
   it('Agent 结束后清理本轮临时 MCP 配置', async () => {

@@ -327,6 +327,41 @@ export async function streamGatewayTaskEvents(
   }
 }
 
+/** 获取网关任务最新 latent 预览帧；没有预览时返回 null（网关 404）。 */
+export async function fetchGatewayTaskPreview(
+  id: string,
+): Promise<{ data: Buffer; mimeType: string } | null> {
+  const url = `${currentConfig.baseUrl}/api/v1/tasks/${encodeURIComponent(id)}/preview?t=${Date.now()}`;
+  let res: Response;
+  try {
+    res = await fetch(url, {
+      headers: {
+        ...authHeaders(),
+        'Cache-Control': 'no-cache',
+      },
+      signal: AbortSignal.timeout(10_000),
+    });
+  } catch (e) {
+    throw new GatewayError(`获取任务预览失败：${(e as Error).message}`);
+  }
+  if (res.status === 404) return null;
+  if (!res.ok) {
+    const text = await res.text().catch(() => '');
+    throw new GatewayError(`获取任务预览失败（${res.status}）：${extractError(text, res.status)}`, res.status);
+  }
+  const data = Buffer.from(await res.arrayBuffer());
+  if (data.length === 0) return null;
+  const rawMime = (res.headers.get('content-type') ?? '').split(';')[0]?.trim().toLowerCase();
+  const mimeType = rawMime === 'image/png'
+    ? 'image/png'
+    : rawMime === 'image/webp'
+      ? 'image/webp'
+      : rawMime === 'image/jpeg' || rawMime === 'image/jpg'
+        ? 'image/jpeg'
+        : 'image/jpeg';
+  return { data, mimeType };
+}
+
 /** 下载网关产物（output.url 或 filename），返回二进制与 mime。 */
 export async function downloadGatewayFile(
   output: { url?: string; filename?: string; mime?: string },

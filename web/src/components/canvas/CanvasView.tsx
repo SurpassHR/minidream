@@ -4,12 +4,15 @@ import { useTranslation } from 'react-i18next';
 import {
   cancelTask,
   fetchCanvas,
+  fetchCanvasNodePlugins,
   fetchProviders,
   fetchWorkflows,
   openCanvasEvents,
   optimizeCanvasPrompt,
   runCanvasNode,
   saveCanvas,
+  type CanvasCustomNodePlugin,
+  type CanvasDocument,
   type CanvasWorkflowMeta,
   type ProviderRecord,
   type ShortVideoStage,
@@ -56,10 +59,19 @@ import {
   type CanvasTool,
   type CanvasViewport,
   type ConnectingState,
+  type CustomCanvasNode,
   type GeneratorCanvasNode,
   type ResizeCorner,
   type SnapGuide,
 } from './canvasTypes';
+import {
+  customPluginMap,
+  defaultCustomParams,
+  localizeText,
+  nodeHasMediaOutput,
+  nodeMediaKind,
+} from './customNodes';
+import type { SessionAsset } from '../../sessionAssets';
 import {
   defaultParamValues,
   extractWorkflowSchema,
@@ -84,6 +96,7 @@ interface CanvasViewProps {
   onCanvasStateChange?: (state: { nodes: CanvasNode[]; edges: CanvasEdge[]; workflow?: CanvasWorkflowMeta }) => void;
   onCanvasSynced?: (summary: { id: string; title: string; updatedAt: number; nodeCount: number }) => void;
   onCanvasDeleted?: (id: string) => void;
+  onAddNodeToContext?: (asset: SessionAsset) => void;
 }
 
 const MAX_HISTORY = 60;
@@ -162,6 +175,16 @@ function isEditableTarget(target: EventTarget | null): boolean {
 
 function createId(prefix: string): string {
   return `${prefix}-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 7)}`;
+}
+
+function edgeForSlotExists(
+  edges: CanvasEdge[],
+  inputId: string,
+  singleInputFallback: boolean,
+): boolean {
+  return edges.some(edge =>
+    edge.kind === 'reference' && (edge.targetInputId === inputId || (singleInputFallback && !edge.targetInputId)),
+  );
 }
 
 function nextZIndex(nodes: CanvasNode[]): number {
@@ -245,8 +268,9 @@ export default function CanvasView({
   onCanvasStateChange,
   onCanvasSynced,
   onCanvasDeleted,
+  onAddNodeToContext,
 }: CanvasViewProps) {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
   const initialRef = useRef<ReturnType<typeof loadCanvasDemoState> | null>(null);
   if (!initialRef.current) {
     initialRef.current =
@@ -279,6 +303,10 @@ export default function CanvasView({
   const [viewSize, setViewSize] = useState({ width: 1200, height: 760 });
   const [statusHint, setStatusHint] = useState<string | null>(null);
   const [providers, setProviders] = useState<ProviderRecord[]>([]);
+  const [customPlugins, setCustomPlugins] = useState<CanvasCustomNodePlugin[]>([]);
+  const customPluginsById = useMemo(() => customPluginMap(customPlugins), [customPlugins]);
+  const customPluginsByIdRef = useRef(customPluginsById);
+  customPluginsByIdRef.current = customPluginsById;
   const [workflowsByProvider, setWorkflowsByProvider] = useState<Record<string, WorkflowSpec[]>>(() => {
     const init: Record<string, WorkflowSpec[]> = {};
     if (workflows.length > 0) init.default = workflows;
@@ -290,6 +318,7 @@ export default function CanvasView({
   const [workflowMeta, setWorkflowMeta] = useState<CanvasWorkflowMeta | undefined>(undefined);
   const hydratedFromServerRef = useRef(false);
   const lastSavedUpdatedAtRef = useRef(0);
+  const saveChainRef = useRef<Promise<void>>(Promise.resolve());
   const skipNextSaveRef = useRef(false);
   const autoFittedInitialNodesRef = useRef(false);
   const canvasTitleRef = useRef(canvasTitle);
@@ -403,9 +432,14 @@ export default function CanvasView({
     }
   }, []);
 
-  // Load enabled ComfyUI providers on mount
+  // Load enabled providers and custom node plugins on mount
   useEffect(() => {
     let active = true;
+    fetchCanvasNodePlugins()
+      .then(plugins => {
+        if (active) setCustomPlugins(plugins);
+      })
+      .catch(() => undefined);
     fetchProviders()
       .then(result => {
         if (!active) return;
@@ -515,40 +549,59 @@ export default function CanvasView({
 
   // Subscribe to real-time SSE canvas updates (from Director Agent / backend tasks)
   useEffect(() => {
+    const applyServerDoc = (doc: CanvasDocument) => {
+      if (doc.updatedAt <= lastSavedUpdatedAtRef.current) return;
+      const hadNoNodes = nodesRef.current.length === 0;
+      lastSavedUpdatedAtRef.current = doc.updatedAt;
+      skipNextSaveRef.current = true;
+      const nextNodes = doc.nodes as CanvasNode[];
+      setNodes(nextNodes);
+      setEdges(doc.edges as CanvasEdge[]);
+      setWorkflowMeta(doc.workflow);
+      setSyncState('saved');
+      if (hadNoNodes && nextNodes.length > 0 && !autoFittedInitialNodesRef.current) {
+        autoFittedInitialNodesRef.current = true;
+        window.requestAnimationFrame(() => {
+          const el = viewportRef.current;
+          if (el && el.clientWidth > 0 && el.clientHeight > 0) {
+            setViewport(fitBoundsViewport(nextNodes, el.clientWidth, el.clientHeight, embedded ? 40 : 72));
+          }
+        });
+      }
+      onCanvasSyncedRef.current?.({
+        id: doc.id,
+        title: doc.title,
+        updatedAt: doc.updatedAt,
+        nodeCount: doc.nodes.length,
+      });
+    };
+    const refreshFromServer = () => {
+      if (!hydratedFromServerRef.current) return;
+      fetchCanvas(canvasId)
+        .then(result => {
+          if (result?.canvas) applyServerDoc(result.canvas);
+        })
+        .catch(() => undefined);
+    };
+    const onVisibilityChange = () => {
+      if (document.visibilityState === 'visible') refreshFromServer();
+    };
     const unsub = openCanvasEvents(canvasId, event => {
       if (event.type === 'canvas:updated') {
-        const doc = event.canvas;
-        if (doc.updatedAt <= lastSavedUpdatedAtRef.current) return;
-        const hadNoNodes = nodesRef.current.length === 0;
-        lastSavedUpdatedAtRef.current = doc.updatedAt;
-        skipNextSaveRef.current = true;
-        const nextNodes = doc.nodes as CanvasNode[];
-        setNodes(nextNodes);
-        setEdges(doc.edges as CanvasEdge[]);
-        setWorkflowMeta(doc.workflow);
-        setSyncState('saved');
-        if (hadNoNodes && nextNodes.length > 0 && !autoFittedInitialNodesRef.current) {
-          autoFittedInitialNodesRef.current = true;
-          window.requestAnimationFrame(() => {
-            const el = viewportRef.current;
-            if (el && el.clientWidth > 0 && el.clientHeight > 0) {
-              setViewport(fitBoundsViewport(nextNodes, el.clientWidth, el.clientHeight, embedded ? 40 : 72));
-            }
-          });
-        }
-        onCanvasSyncedRef.current?.({
-          id: doc.id,
-          title: doc.title,
-          updatedAt: doc.updatedAt,
-          nodeCount: doc.nodes.length,
-        });
+        applyServerDoc(event.canvas);
       } else if (event.type === 'canvas:renamed') {
         lastSavedUpdatedAtRef.current = Math.max(lastSavedUpdatedAtRef.current, event.updatedAt);
       } else if (event.type === 'canvas:deleted') {
         onCanvasDeletedRef.current?.(event.id);
       }
-    });
-    return unsub;
+    }, undefined, refreshFromServer);
+    window.addEventListener('focus', refreshFromServer);
+    document.addEventListener('visibilitychange', onVisibilityChange);
+    return () => {
+      window.removeEventListener('focus', refreshFromServer);
+      document.removeEventListener('visibilitychange', onVisibilityChange);
+      unsub();
+    };
   }, [canvasId]);
 
   useEffect(() => {
@@ -570,13 +623,32 @@ export default function CanvasView({
       }
       if (!hydratedFromServerRef.current) return;
       setSyncState('saving');
-      saveCanvas(canvasId, {
-        title: canvasTitleRef.current || canvasId,
-        nodes: normalizeCanvasNodes(nodes),
-        edges,
-        viewport,
-      })
-        .then(res => {
+      const payloadNodes = normalizeCanvasNodes(nodes);
+      saveChainRef.current = saveChainRef.current.then(async () => {
+        try {
+          const res = await saveCanvas(canvasId, {
+            title: canvasTitleRef.current || canvasId,
+            nodes: payloadNodes,
+            edges,
+            viewport,
+            baseUpdatedAt: lastSavedUpdatedAtRef.current,
+          });
+          if (res.conflict) {
+            const doc = res.canvas;
+            lastSavedUpdatedAtRef.current = doc.updatedAt;
+            skipNextSaveRef.current = true;
+            setNodes(normalizeCanvasNodes(doc.nodes as CanvasNode[]));
+            setEdges(doc.edges as CanvasEdge[]);
+            setWorkflowMeta(doc.workflow);
+            setSyncState('saved');
+            onCanvasSyncedRef.current?.({
+              id: doc.id,
+              title: doc.title,
+              updatedAt: doc.updatedAt,
+              nodeCount: doc.nodes.length,
+            });
+            return;
+          }
           lastSavedUpdatedAtRef.current = res.canvas.updatedAt;
           setSyncState('saved');
           onCanvasSyncedRef.current?.({
@@ -585,8 +657,10 @@ export default function CanvasView({
             updatedAt: res.canvas.updatedAt,
             nodeCount: res.canvas.nodes.length,
           });
-        })
-        .catch(() => setSyncState('local'));
+        } catch {
+          setSyncState('local');
+        }
+      });
     }, 600);
     return () => window.clearTimeout(timer);
   }, [canvasId, nodes, edges, viewport]);
@@ -665,6 +739,46 @@ export default function CanvasView({
     setSelectedEdgeId(null);
   }, [getViewportCenterWorld, pushHistory, t]);
 
+  const addCustomNode = useCallback((pluginId: string, at?: CanvasPoint, refNodeId?: string) => {
+    const plugin = customPluginsByIdRef.current.get(pluginId);
+    if (!plugin) {
+      showToast(t('canvas.custom.pluginMissing', { id: pluginId }));
+      return;
+    }
+    const refNode = refNodeId ? nodesRef.current.find(n => n.id === refNodeId) : undefined;
+    const center = at ?? (refNode
+      ? { x: refNode.x + refNode.width + 176, y: refNode.y + refNode.height / 2 }
+      : getViewportCenterWorld());
+    pushHistory();
+    const id = createId('custom');
+    const node: CustomCanvasNode = {
+      id,
+      kind: 'custom',
+      pluginId: plugin.id,
+      title: localizeText(plugin.title, i18n.language, plugin.id),
+      x: Math.round(center.x - 160),
+      y: Math.round(center.y - 140),
+      width: 320,
+      height: 280,
+      zIndex: nextZIndex(nodesRef.current),
+      params: defaultCustomParams(plugin),
+      status: 'idle',
+    };
+    setNodes(prev => [...prev, node]);
+    if (refNode) {
+      const refKind = nodeMediaKind(refNode, customPluginsByIdRef.current);
+      const slot = plugin.inputs.find(input => input.kind === refKind);
+      if (slot && refKind) {
+        setEdges(prev => [
+          ...prev,
+          { id: createId('edge'), sourceId: refNode.id, targetId: id, targetInputId: slot.id, kind: 'reference' },
+        ]);
+      }
+    }
+    setSelectedIds(new Set([id]));
+    setSelectedEdgeId(null);
+  }, [getViewportCenterWorld, i18n.language, pushHistory, showToast, t]);
+
   const addGeneratorNode = useCallback((at?: CanvasPoint, refNodeId?: string) => {
     const center = at ?? getViewportCenterWorld();
     pushHistory();
@@ -701,8 +815,8 @@ export default function CanvasView({
     setNodes(prev => [...prev, node]);
     if (refNodeId) {
       const refNode = nodesRef.current.find(n => n.id === refNodeId);
-      const refKind = refNode?.kind === 'video' ? 'video' : 'image';
-      const compatibleSlot = schema.mediaInputs.find(input => input.kind === refKind);
+      const refKind = nodeMediaKind(refNode, customPluginsByIdRef.current);
+      const compatibleSlot = refKind ? schema.mediaInputs.find(input => input.kind === refKind) : undefined;
       if (compatibleSlot) {
         setEdges(prev => [
           ...prev,
@@ -777,7 +891,7 @@ export default function CanvasView({
     setNodes(prev => {
       let changed = false;
       const next = prev.map(n => {
-        if (n.id !== nodeId || n.kind !== 'generator') return n;
+        if (n.id !== nodeId || (n.kind !== 'generator' && n.kind !== 'custom')) return n;
         const bounded = Math.min(GENERATOR_NODE_MAX_HEIGHT, Math.max(260, height));
         if (Math.abs(n.height - bounded) <= 1) return n;
         changed = true;
@@ -899,7 +1013,11 @@ export default function CanvasView({
         x: n.x + 32,
         y: n.y + 32,
         zIndex: z++,
-        ...(n.kind === 'generator' ? { status: 'idle' as const, progress: 0 } : {}),
+        ...(n.kind === 'generator'
+          ? { status: 'idle' as const, progress: 0 }
+          : n.kind === 'custom'
+            ? { status: n.status === 'running' ? ('idle' as const) : n.status, error: undefined }
+            : {}),
       } as CanvasNode;
     });
     const copiedEdges: CanvasEdge[] = edgesRef.current
@@ -1285,9 +1403,46 @@ export default function CanvasView({
     const targetNode = nodesRef.current.find(n => n.id === targetId);
     setConnecting(null);
 
-    if (!sourceNode || !targetNode || sourceNode.id === targetNode.id || targetNode.kind !== 'generator') {
+    if (!sourceNode || !targetNode || sourceNode.id === targetNode.id) {
       return;
     }
+
+    if (targetNode.kind === 'custom') {
+      const plugin = customPluginsByIdRef.current.get(targetNode.pluginId);
+      if (!plugin) {
+        showToast(t('canvas.custom.pluginMissing', { id: targetNode.pluginId }));
+        return;
+      }
+      if (!nodeHasMediaOutput(sourceNode, customPluginsByIdRef.current)) {
+        showToast(t('canvas.custom.sourceNotReady'));
+        return;
+      }
+      const sourceKind = nodeMediaKind(sourceNode, customPluginsByIdRef.current);
+      const slot = inputId
+        ? plugin.inputs.find(input => input.id === inputId)
+        : plugin.inputs.find(input => input.kind === sourceKind);
+      if (!slot || !sourceKind || slot.kind !== sourceKind) {
+        showToast(t('canvas.toast.incompatibleInput'));
+        return;
+      }
+      pushHistory();
+      setEdges(prev => {
+        const filtered = slot.multiple
+          ? prev
+          : prev.filter(edge => !(edge.kind === 'reference' && edge.targetId === targetNode.id && edge.targetInputId === slot.id));
+        const exists = filtered.some(
+          edge => edge.kind === 'reference' && edge.sourceId === sourceNode.id && edge.targetId === targetNode.id && edge.targetInputId === slot.id,
+        );
+        if (exists) return filtered;
+        return [
+          ...filtered,
+          { id: createId('edge'), sourceId: sourceNode.id, targetId: targetNode.id, targetInputId: slot.id, kind: 'reference' },
+        ];
+      });
+      showToast(t('canvas.toast.connected'));
+      return;
+    }
+    if (targetNode.kind !== 'generator') return;
 
     const spec = resolveWorkflowSpec(targetNode.providerId, targetNode.workflowId);
     const schema = extractWorkflowSchema(spec);
@@ -1296,7 +1451,15 @@ export default function CanvasView({
       return;
     }
 
-    const sourceKind = sourceNode.kind === 'video' ? 'video' : 'image';
+    if (!nodeHasMediaOutput(sourceNode, customPluginsByIdRef.current)) {
+      showToast(t('canvas.custom.sourceNotReady'));
+      return;
+    }
+    const sourceKind = nodeMediaKind(sourceNode, customPluginsByIdRef.current);
+    if (!sourceKind) {
+      showToast(t('canvas.toast.incompatibleInput'));
+      return;
+    }
     let targetSlot = inputId ? schema.mediaInputs.find(item => item.id === inputId) : undefined;
     if (targetSlot) {
       if (targetSlot.kind !== sourceKind) {
@@ -1725,6 +1888,32 @@ export default function CanvasView({
     showToast(t('canvas.toast.promptCopied'));
   }, [showToast, t]);
 
+  const handleAddNodeToContext = useCallback((node: CanvasNode) => {
+    if (!onAddNodeToContext) return;
+    let asset: SessionAsset | undefined;
+    if ((node.kind === 'image' || node.kind === 'video') && !node.pendingTaskId && node.url) {
+      asset = {
+        kind: node.kind,
+        url: node.url,
+        name: '',
+        filename: node.title,
+      };
+    } else if (node.kind === 'custom' && node.result?.url) {
+      const plugin = customPluginsByIdRef.current.get(node.pluginId);
+      if (plugin?.output.kind === 'image' || plugin?.output.kind === 'video') {
+        asset = {
+          kind: plugin.output.kind,
+          url: node.result.url,
+          name: '',
+          filename: node.title,
+        };
+      }
+    }
+    if (!asset) return;
+    onAddNodeToContext(asset);
+    showToast(t('canvas.toast.addedToContext'));
+  }, [onAddNodeToContext, showToast, t]);
+
   const handleOptimizePrompt = useCallback((
     nodeId: string,
     inputId: string,
@@ -1750,11 +1939,12 @@ export default function CanvasView({
       .filter(e => e.targetId === nodeId && e.kind === 'reference')
       .map(edge => {
         const src = nodeMap.get(edge.sourceId);
-        if (!src || (src.kind !== 'image' && src.kind !== 'video')) return null;
+        const srcKind = nodeMediaKind(src, customPluginsByIdRef.current);
+        if (!src || !srcKind || !nodeHasMediaOutput(src, customPluginsByIdRef.current)) return null;
         const slot = edge.targetInputId
           ? schema.mediaInputs.find(item => item.id === edge.targetInputId)
           : undefined;
-        return { title: src.title, kind: src.kind, slotLabel: slot?.label };
+        return { title: src.title, kind: srcKind, slotLabel: slot?.label };
       })
       .filter((item): item is { title: string; kind: 'image' | 'video'; slotLabel: string | undefined } => Boolean(item));
 
@@ -1803,8 +1993,19 @@ export default function CanvasView({
 
   const handlePreview = useCallback((node: CanvasNode) => {
     if (node.kind === 'image') {
+      if (!node.url) return;
       setLightboxImage({ url: node.url, alt: node.title, generation: node.generation });
+    } else if (node.kind === 'custom') {
+      const plugin = customPluginsByIdRef.current.get(node.pluginId);
+      const url = typeof node.result?.url === 'string' ? node.result.url : '';
+      if (!url || !plugin) return;
+      if (plugin.output.kind === 'video') {
+        setLightboxVideo({ src: url, name: node.title });
+      } else {
+        setLightboxImage({ url, alt: node.title });
+      }
     } else if (node.kind === 'video') {
+      if (!node.url) return;
       setLightboxVideo({ src: node.url, name: node.title, generation: node.generation });
     }
   }, []);
@@ -1862,7 +2063,93 @@ export default function CanvasView({
 
   const handleGenerate = useCallback((nodeId: string) => {
     const target = nodesRef.current.find(n => n.id === nodeId);
-    if (!target || target.kind !== 'generator') return;
+    if (!target) return;
+    if (target.kind === 'custom') {
+      if (target.status === 'running') return;
+      const plugin = customPluginsByIdRef.current.get(target.pluginId);
+      if (!plugin) {
+        showToast(t('canvas.custom.pluginMissing', { id: target.pluginId }));
+        return;
+      }
+      const incoming = edgesRef.current.filter(edge => edge.targetId === nodeId && edge.kind === 'reference');
+      const inputIds: Record<string, string> = {};
+      for (const edge of incoming) {
+        const slotId = edge.targetInputId || (plugin.inputs.length === 1 ? plugin.inputs[0]!.id : '');
+        if (slotId && !inputIds[slotId]) inputIds[slotId] = edge.sourceId;
+      }
+      const missingInput = plugin.inputs.find(input => {
+        if (!input.required) return false;
+        return !edgeForSlotExists(incoming, input.id, plugin.inputs.length === 1);
+      });
+      if (missingInput) {
+        showToast(t('canvas.toast.missingRequiredInput', {
+          label: localizeText(missingInput.label, i18n.language, missingInput.id),
+        }));
+        return;
+      }
+      const params = target.params ?? {};
+      setNodes(prev =>
+        prev.map(n =>
+          n.id === nodeId && n.kind === 'custom'
+            ? { ...n, status: 'running' as const, error: undefined }
+            : n,
+        ),
+      );
+      void (async () => {
+        try {
+          const response = await runCanvasNode(canvasId, nodeId, { params, inputs: inputIds });
+          const output = response.result ?? (response.url
+            ? {
+                url: response.url,
+                assetId: response.assetId,
+                naturalWidth: response.width,
+                naturalHeight: response.height,
+              }
+            : undefined);
+          if (!output?.url) throw new Error(t('canvas.custom.noOutput'));
+          const naturalWidth = output.naturalWidth;
+          const naturalHeight = output.naturalHeight;
+          setNodes(prev =>
+            prev.map(n => {
+              if (n.id !== nodeId || n.kind !== 'custom') return n;
+              const next: CustomCanvasNode = {
+                ...n,
+                params,
+                result: {
+                  url: output.url,
+                  ...(output.assetId ? { assetId: output.assetId } : {}),
+                  ...(naturalWidth && naturalHeight ? { naturalWidth, naturalHeight } : {}),
+                  ...(output.meta ? { meta: output.meta } : {}),
+                },
+                status: 'done',
+                error: undefined,
+              };
+              if (plugin.output.kind === 'image' && naturalWidth && naturalHeight) {
+                const ratio = naturalWidth / Math.max(1, naturalHeight);
+                const mediaW = ratio >= 1 ? 320 : Math.max(140, Math.round(360 * ratio));
+                const mediaH = ratio >= 1 ? Math.max(100, Math.round(mediaW / ratio)) : 360;
+                next.width = mediaW;
+                next.height = mediaH + NODE_HEADER_HEIGHT;
+              }
+              return next;
+            }),
+          );
+          showToast(t('canvas.custom.success', { title: target.title }));
+        } catch (error) {
+          const message = error instanceof Error ? error.message : String(error);
+          setNodes(prev =>
+            prev.map(n =>
+              n.id === nodeId && n.kind === 'custom'
+                ? { ...n, status: 'idle' as const, error: message }
+                : n,
+            ),
+          );
+          showToast(t('canvas.custom.failedWith', { error: message }));
+        }
+      })();
+      return;
+    }
+    if (target.kind !== 'generator') return;
     if (genTimersRef.current.has(nodeId) || taskUnsubsRef.current.has(nodeId)) return;
 
     const spec = resolveWorkflowSpec(target.providerId, target.workflowId);
@@ -1900,13 +2187,27 @@ export default function CanvasView({
 
       void (async () => {
         try {
-          const { taskId, status } = await runCanvasNode(canvasId, nodeId);
+          const response = await runCanvasNode(canvasId, nodeId);
           setNodes(prev =>
-            prev.map(n =>
-              n.id === nodeId && n.kind === 'generator'
-                ? { ...n, activeTaskId: taskId, status: status === 'running' ? 'running' : 'queued', progress: 5 }
-                : n,
-            ),
+            prev.map(n => {
+              if (n.id !== nodeId || n.kind !== 'generator') return n;
+              if (n.error) return n;
+              if (response.status === 'failed' || response.status === 'canceled') {
+                return {
+                  ...n,
+                  status: 'idle' as const,
+                  progress: 0,
+                  activeTaskId: undefined,
+                  error: response.error || (response.status === 'canceled' ? t('canvas.toast.canceled') : t('canvas.gen.failed')),
+                };
+              }
+              return {
+                ...n,
+                activeTaskId: response.taskId ?? n.activeTaskId,
+                status: response.status === 'running' ? 'running' : 'queued',
+                progress: 5,
+              };
+            }),
           );
         } catch (error) {
           const message = error instanceof Error ? error.message : String(error);
@@ -2022,7 +2323,7 @@ export default function CanvasView({
     }, 380);
 
     genTimersRef.current.set(nodeId, timer);
-  }, [canvasId, pushHistory, resolveWorkflowSpec, showToast, t]);
+  }, [canvasId, i18n.language, pushHistory, resolveWorkflowSpec, showToast, t]);
 
   const handleAlign = useCallback((action: AlignAction) => {
     pushHistory();
@@ -2227,6 +2528,15 @@ export default function CanvasView({
                   const row = referenceEdgeSlotRow(edges, target.id, schema, edge);
                   if (row !== null) end = inputSlotPortPosition(target, row);
                 }
+              } else if (edge.kind === 'reference' && target.kind === 'custom') {
+                const plugin = customPluginsById.get(target.pluginId);
+                if (plugin) {
+                  const index = Math.max(0, plugin.inputs.findIndex(input => input.id === edge.targetInputId));
+                  end = {
+                    x: target.x,
+                    y: target.y + NODE_HEADER_HEIGHT + 10 + index * 38 + 15,
+                  };
+                }
               }
               const d = computeEdgePath(start, end);
               const isSelected = selectedEdgeId === edge.id;
@@ -2306,7 +2616,10 @@ export default function CanvasView({
           {nodes.map(node => {
             const pWorkflows = node.kind === 'generator' ? (workflowsByProvider[node.providerId] ?? EMPTY_WORKFLOWS) : EMPTY_WORKFLOWS;
             const wfSpec = node.kind === 'generator' ? pWorkflows.find(wf => wf.id === node.workflowId) : undefined;
-            const isTarget = connecting?.hoveredTargetId === node.id && node.kind === 'generator' && connecting.sourceId !== node.id;
+            const customPlugin = node.kind === 'custom' ? customPluginsById.get(node.pluginId) : undefined;
+            const isTarget = connecting?.hoveredTargetId === node.id
+              && (node.kind === 'generator' || (node.kind === 'custom' && Boolean(customPlugin)))
+              && connecting.sourceId !== node.id;
             return (
               <CanvasNodeCard
                 key={node.id}
@@ -2320,6 +2633,7 @@ export default function CanvasView({
                 providers={providers}
                 workflowSpec={wfSpec}
                 providerWorkflows={pWorkflows}
+                customPlugin={customPlugin}
                 loadingWorkflows={node.kind === 'generator' ? Boolean(loadingProviders[node.providerId]) : false}
                 optimizingInputIds={optimizingByNode[node.id]}
                 onNodePointerDown={handleNodePointerDown}
@@ -2339,14 +2653,14 @@ export default function CanvasView({
                 onGenerate={handleGenerate}
                 onCancelGenerate={handleCancelGenerate}
                 onMediaNaturalSize={handleMediaNaturalSize}
-                canSelectTake={(node.kind === 'image' || node.kind === 'video') && edges.some(e => e.kind === 'output' && e.targetId === node.id)}
+                canSelectTake={(node.kind === 'image' || node.kind === 'video') && !node.pendingTaskId && edges.some(e => e.kind === 'output' && e.targetId === node.id)}
                 onSelectTake={handleSelectTake}
               />
             );
           })}
         </div>
 
-        <div ref={marqueeElRef} className="canvas-marquee" style={{ display: 'none' }} aria-hidden="true" />
+        <div ref={marqueeElRef} className="canvas-marquee" aria-hidden="true" />
 
         <CanvasAssetsDrawer
           open={assetsOpen}
@@ -2367,6 +2681,8 @@ export default function CanvasView({
           tool={effectiveTool}
           onChangeTool={setTool}
           onAddText={() => addTextNode()}
+          customPlugins={customPlugins}
+          onAddCustomNode={pluginId => addCustomNode(pluginId)}
           onAddGenerator={() => addGeneratorNode()}
           assetsOpen={assetsOpen}
           onToggleAssets={() => setAssetsOpen(open => !open)}
@@ -2404,8 +2720,10 @@ export default function CanvasView({
             viewHeight={viewSize.height}
             providers={providers}
             workflowsByProvider={workflowsByProvider}
+            customPlugins={customPlugins}
             onAddWorkflow={(providerId, workflowId) => addWorkflowGeneratorNode(providerId, workflowId, quickAdd.world)}
             onAddGenerator={() => addGeneratorNode(quickAdd.world)}
+            onAddCustomNode={pluginId => addCustomNode(pluginId, quickAdd.world)}
             onAddText={() => addTextNode(quickAdd.world)}
             onToggleAssets={() => setAssetsOpen(open => !open)}
             onClose={() => setQuickAdd(null)}
@@ -2433,11 +2751,13 @@ export default function CanvasView({
               nodeHasParams={nodeHasParams}
               canUndo={history.past.length > 0}
               canRedo={history.future.length > 0}
+              customPlugins={customPlugins}
               onOpenQuickAdd={() => {
                 const world = contextMenu.kind === 'canvas' ? contextMenu.world : getViewportCenterWorld();
                 setQuickAdd({ x: contextMenu.x, y: contextMenu.y, world });
               }}
               onAddGenerator={() => addGeneratorNode(contextMenu.kind === 'canvas' ? contextMenu.world : undefined)}
+              onAddCustomNode={pluginId => addCustomNode(pluginId, contextMenu.kind === 'canvas' ? contextMenu.world : undefined)}
               onAddText={() => addTextNode(contextMenu.kind === 'canvas' ? contextMenu.world : undefined)}
               onToggleAssets={() => setAssetsOpen(open => !open)}
               onSelectAll={() => setSelectedIds(new Set(nodesRef.current.map(n => n.id)))}
@@ -2447,6 +2767,7 @@ export default function CanvasView({
               onRedo={redo}
               onPreviewNode={handlePreview}
               onReferenceToGenerator={handleReferenceToGenerator}
+              onAddNodeToContext={onAddNodeToContext ? handleAddNodeToContext : undefined}
               onGenerateNode={handleGenerate}
               onGenerateNodes={ids => {
                 for (const id of ids) handleGenerate(id);

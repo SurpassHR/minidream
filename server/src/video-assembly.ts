@@ -154,8 +154,10 @@ export async function extractVideoFrame(
   let seekTime: number | undefined;
   if (typeof options.frame === 'number' && Number.isFinite(options.frame)) {
     frameIndex = Math.trunc(options.frame);
-    if (frameIndex < 0 || frameIndex > lastFrame) {
-      throw new Error(`帧索引超出范围：${frameIndex}（有效范围 0 ~ ${lastFrame}）`);
+    if (frameIndex === -1) {
+      frameIndex = lastFrame;
+    } else if (frameIndex < 0 || frameIndex > lastFrame) {
+      throw new Error(`帧索引超出范围：${frameIndex}（有效范围 0 ~ ${lastFrame}，-1 表示最后一帧）`);
     }
   } else if (typeof options.time === 'number' && Number.isFinite(options.time)) {
     if (options.time < 0 || options.time > info.duration + 0.001) {

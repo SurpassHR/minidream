@@ -718,6 +718,7 @@ export async function runAgentStream(
     let stderrBuffer = '';
     let emittedError = false;
     let sawOutput = false;
+    let sawAgentEnd = false;
     const emitTracked = (event: AgentStreamEvent) => {
       if (event.type === 'error') emittedError = true;
       if (event.type === 'text' || event.type === 'thinking' || event.type === 'tool_call' || event.type === 'tool_result') sawOutput = true;
@@ -731,6 +732,7 @@ export async function runAgentStream(
       try {
         const json = JSON.parse(trimmed);
         if (handlePiJsonEvent(json, emitTracked)) {
+          sawAgentEnd = true;
           child.kill('SIGTERM');
         }
       } catch {
@@ -744,21 +746,27 @@ export async function runAgentStream(
       stderrBuffer += d.toString();
     });
 
-    child.on('close', (code) => {
+    child.on('close', (code, signal) => {
       if (settled) return;
       settled = true;
       if (idleTimer) clearTimeout(idleTimer);
       cleanupMcpConfig();
       const stderrText = stderrBuffer.trim();
+      const expectedEndKill = sawAgentEnd && (
+        code === 0 || code === null || code === 143 || signal === 'SIGTERM' || signal === 'SIGKILL'
+      );
       let finalError: string | undefined;
       if (!emittedError && !abortedBySignal) {
         if (idleTimedOut) {
           finalError = timeoutError || 'Agent 响应超时';
           emitEvent({ type: 'error', error: finalError });
-        } else if (code !== 0) {
-          finalError = stderrText || `Agent 进程异常退出（exit code ${String(code)}）`;
+        } else if (code !== 0 && !expectedEndKill) {
+          const exitInfo = code !== null
+            ? `exit code ${String(code)}`
+            : `signal ${signal ?? 'unknown'}`;
+          finalError = stderrText || `Agent 进程异常退出（${exitInfo}）`;
           emitEvent({ type: 'error', error: finalError });
-        } else if (!sawOutput) {
+        } else if (code === 0 && !sawOutput) {
           finalError = stderrText ? `Agent 未返回有效内容：${stderrText}` : 'Agent 未返回有效内容';
           emitEvent({ type: 'error', error: finalError });
         }
@@ -766,7 +774,7 @@ export async function runAgentStream(
       emitEvent({ type: 'end' });
       resolve({
         exitCode: code,
-        error: finalError ?? (code !== 0 && stderrText ? stderrText : undefined),
+        error: finalError ?? (code !== 0 && stderrText && !expectedEndKill ? stderrText : undefined),
       });
     });
 

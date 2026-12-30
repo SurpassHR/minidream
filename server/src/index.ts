@@ -1,6 +1,6 @@
 import express from 'express';
 import path from 'node:path';
-import { createReadStream, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
@@ -9,6 +9,7 @@ import { generateData, mockReply } from './mock.js';
 import {
   checkGatewayHealth,
   configureGateway,
+  fetchGatewayTaskPreview,
   type GatewayConfig,
 } from './gateway.js';
 import {
@@ -39,14 +40,27 @@ import {
 import {
   addCanvasNodes,
   appendTaskOutputsToCanvas,
+  canvasNodeHasOutput,
+  canvasNodeOutputKind,
   connectCanvasNodes,
+  createPendingOutputNode,
   deleteCanvasNodes,
   disconnectCanvasEdges,
   formatCanvasContextForAgent,
+  mergeCanvasRuntimeFields,
+  removePendingOutputNode,
   updateCanvasNodes,
   type AnyCanvasEdge,
   type AnyCanvasNode,
 } from './canvas-ops.js';
+import {
+  executeCustomNodePlugin,
+  getCustomNodeManifest,
+  listCustomNodeManifests,
+  localizeServerText,
+  sanitizeCustomNodeParams,
+  type CustomNodeMediaInput,
+} from './canvas-nodes.js';
 import {
   auditCanvasGates,
   validateCanvasConnectLinks,
@@ -244,10 +258,25 @@ async function uploadChatMedia(
   return result;
 }
 
+function resolveCanvasNodeUrl(node: AnyCanvasNode): string {
+  if (typeof node.url === 'string' && node.url) return node.url;
+  if (typeof node.result?.url === 'string' && node.result.url) return node.result.url;
+  const output = node.outputs && typeof node.outputs === 'object'
+    ? (Object.values(node.outputs)[0] as { url?: unknown } | undefined)
+    : undefined;
+  if (output && typeof output.url === 'string') return output.url;
+  return '';
+}
+
 function resolveCanvasMediaFilePath(node: AnyCanvasNode): string | undefined {
-  const url = typeof node.url === 'string' ? node.url : '';
-  if (typeof node.assetId === 'string' && node.assetId.trim()) {
-    const filePath = draftStore.filePath(node.assetId.trim());
+  const url = resolveCanvasNodeUrl(node);
+  const assetId = typeof node.assetId === 'string' && node.assetId.trim()
+    ? node.assetId.trim()
+    : typeof node.result?.assetId === 'string' && node.result.assetId.trim()
+      ? node.result.assetId.trim()
+      : '';
+  if (assetId) {
+    const filePath = draftStore.filePath(assetId);
     if (filePath && existsSync(filePath)) return filePath;
   }
   const draftMatch = /^\/api\/drafts\/([\w-]+)\/file$/.exec(url);
@@ -276,7 +305,9 @@ function resolveCanvasVideoNode(canvasId: string, nodeId: string): {
   if (!doc) throw new Error(`画布不存在: ${canvasId}`);
   const node = (doc.nodes as AnyCanvasNode[]).find(item => item.id === nodeId);
   if (!node) throw new Error(`找不到节点: ${nodeId}`);
-  if (node.kind !== 'video') throw new Error(`节点「${node.title || node.id}」不是视频节点（当前类型: ${node.kind}）`);
+  if (node.kind !== 'video' && !(node.kind === 'custom' && canvasNodeOutputKind(node) === 'video')) {
+    throw new Error(`节点「${node.title || node.id}」不是视频节点（当前类型: ${node.kind}）`);
+  }
   const filePath = resolveCanvasMediaFilePath(node);
   if (!filePath) throw new Error(`找不到视频节点「${node.title || node.id}」对应的本地视频文件`);
   return { doc, node, filePath };
@@ -287,9 +318,12 @@ async function getCanvasImageView(canvasId: string, nodeId: string) {
   if (!doc) throw new Error(`画布不存在: ${canvasId}`);
   const node = (doc.nodes as AnyCanvasNode[]).find(n => n.id === nodeId);
   if (!node) throw new Error(`找不到节点: ${nodeId}`);
-  if (node.kind !== 'image') throw new Error(`节点「${node.title || node.id}」不是图片节点（当前类型: ${node.kind}）`);
+  const nodeOutputKind = node.kind === 'custom' ? canvasNodeOutputKind(node) : node.kind;
+  if (nodeOutputKind !== 'image') {
+    throw new Error(`节点「${node.title || node.id}」不是图片节点（当前类型: ${node.kind}）`);
+  }
 
-  const url = typeof node.url === 'string' ? node.url : '';
+  const url = resolveCanvasNodeUrl(node);
   let data: Buffer;
   let mimeType = 'image/png';
   if (url.startsWith('data:')) {
@@ -319,7 +353,11 @@ async function getCanvasImageView(canvasId: string, nodeId: string) {
       selected: node.selected === true,
       ...(node.stage ? { stage: node.stage } : {}),
       ...(node.generation?.workflowId ? { workflowId: node.generation.workflowId } : {}),
-      ...(node.naturalWidth && node.naturalHeight ? { width: node.naturalWidth, height: node.naturalHeight } : {}),
+      ...(node.naturalWidth && node.naturalHeight
+        ? { width: node.naturalWidth, height: node.naturalHeight }
+        : node.result?.naturalWidth && node.result?.naturalHeight
+          ? { width: node.result.naturalWidth, height: node.result.naturalHeight }
+          : {}),
       ...(url && !url.startsWith('data:') ? { url } : {}),
       mimeType,
     },
@@ -330,6 +368,170 @@ async function getCanvasImageView(canvasId: string, nodeId: string) {
   };
 }
 
+interface CustomNodeRunOptions {
+  params?: Record<string, unknown>;
+  inputs?: Record<string, string>;
+  sessionId?: string;
+}
+
+async function runCustomCanvasNode(
+  canvasId: string,
+  nodeId: string,
+  options: CustomNodeRunOptions = {},
+): Promise<Record<string, unknown>> {
+  const doc = canvasStore.get(canvasId);
+  if (!doc) throw new Error(`画布不存在: ${canvasId}`);
+  const nodes = doc.nodes as AnyCanvasNode[];
+  const edges = doc.edges as AnyCanvasEdge[];
+  const node = nodes.find(item => item.id === nodeId);
+  if (!node || node.kind !== 'custom') throw new Error(`找不到自定义节点: ${nodeId}`);
+  const manifest = getCustomNodeManifest(typeof node.pluginId === 'string' ? node.pluginId : undefined);
+  if (!manifest) throw new Error(`自定义节点「${node.title || node.id}」类型未知: ${String(node.pluginId ?? '')}`);
+  const nodeMap = new Map(nodes.map(item => [item.id, item]));
+  const sourceIdsBySlot = new Map<string, string[]>();
+  const recordSource = (slotId: string, sourceId: string) => {
+    const list = sourceIdsBySlot.get(slotId) ?? [];
+    if (!list.includes(sourceId)) list.push(sourceId);
+    sourceIdsBySlot.set(slotId, list);
+  };
+  for (const edge of edges) {
+    if (edge.kind !== 'reference' || edge.targetId !== nodeId) continue;
+    const slotId = edge.targetInputId || manifest.inputs[0]?.id;
+    if (slotId) recordSource(slotId, edge.sourceId);
+  }
+  for (const [slotId, sourceId] of Object.entries(options.inputs ?? {})) {
+    if (typeof sourceId !== 'string' || !sourceId.trim()) continue;
+    sourceIdsBySlot.set(slotId, [sourceId.trim()]);
+  }
+
+  const inputs: Record<string, CustomNodeMediaInput[]> = {};
+  for (const slot of manifest.inputs) {
+    const items: CustomNodeMediaInput[] = [];
+    for (const sourceId of sourceIdsBySlot.get(slot.id) ?? []) {
+      const source = nodeMap.get(sourceId);
+      if (!source) continue;
+      const sourceKind = canvasNodeOutputKind(source);
+      if (!sourceKind) throw new Error(`节点「${source.title || source.id}」不能提供 ${slot.kind} 输入`);
+      if (source.kind === 'custom' && !canvasNodeHasOutput(source)) {
+        throw new Error(`自定义节点「${source.title || source.id}」尚未产出结果，请先运行它`);
+      }
+      if (sourceKind !== slot.kind) {
+        throw new Error(`槽位「${localizeServerText(slot.label, slot.id)}」仅接受 ${slot.kind} 类型素材，但「${source.title || source.id}」为 ${sourceKind}`);
+      }
+      const filePath = resolveCanvasMediaFilePath(source);
+      items.push({
+        node: source,
+        kind: sourceKind,
+        ...(filePath ? { filePath } : {}),
+        ...(resolveCanvasNodeUrl(source) ? { url: resolveCanvasNodeUrl(source) } : {}),
+        title: String(source.title || source.id),
+      });
+      if (!slot.multiple) break;
+    }
+    if (slot.required && items.length === 0) {
+      throw new Error(`节点「${node.title || node.id}」缺少必填输入「${localizeServerText(slot.label, slot.id)}」，请先连接对应素材`);
+    }
+    inputs[slot.id] = items;
+  }
+
+  const params = sanitizeCustomNodeParams(
+    manifest,
+    options.params ?? (node.params && typeof node.params === 'object' ? node.params : undefined),
+    node.params && typeof node.params === 'object' ? node.params : undefined,
+  );
+  const runningNodes = nodes.map(item =>
+    item.id === nodeId ? { ...item, params, status: 'running', error: undefined } : item,
+  );
+  const runningCanvas = saveAndBroadcastCanvas(doc, runningNodes, edges);
+  const runningNode = (runningCanvas.nodes as AnyCanvasNode[]).find(item => item.id === nodeId) ?? { ...node, params };
+
+  try {
+    const executed = await executeCustomNodePlugin(manifest, {
+      pluginId: manifest.id,
+      node: runningNode,
+      params,
+      inputs,
+      extractVideoFrame,
+      saveImage: async (input) => {
+        const draft = await draftStore.saveFromBuffer({
+          kind: 'image',
+          sourceName: input.sourceName,
+          mime: input.mime,
+          data: input.data,
+          generation: {
+            workflowId: `custom:${manifest.id}`,
+            prompt: input.prompt || localizeServerText(manifest.title, manifest.id),
+            params: input.params,
+            createdAt: Date.now(),
+          },
+        });
+        return { url: `/api/drafts/${draft.id}/file`, assetId: draft.id };
+      },
+    });
+    if (!executed?.result || typeof executed.result.url !== 'string' || !executed.result.url) {
+      throw new Error(`自定义节点「${manifest.id}」未返回有效输出`);
+    }
+    const latest = canvasStore.get(canvasId) ?? runningCanvas;
+    const finalParams = executed.params
+      ? sanitizeCustomNodeParams(manifest, executed.params, params)
+      : params;
+    const result = executed.result;
+    const naturalWidth = typeof result.naturalWidth === 'number' && result.naturalWidth > 0 ? Math.round(result.naturalWidth) : undefined;
+    const naturalHeight = typeof result.naturalHeight === 'number' && result.naturalHeight > 0 ? Math.round(result.naturalHeight) : undefined;
+    let width: number | undefined;
+    let height: number | undefined;
+    if (manifest.output.kind === 'image' && naturalWidth && naturalHeight) {
+      const ratio = naturalWidth / Math.max(1, naturalHeight);
+      width = ratio >= 1 ? 320 : Math.max(140, Math.round(360 * ratio));
+      height = (ratio >= 1 ? Math.max(100, Math.round(width / ratio)) : 360) + 32;
+    }
+    const nextNodes = (latest.nodes as AnyCanvasNode[]).map(item =>
+      item.id === nodeId
+        ? {
+            ...item,
+            params: finalParams,
+            result: {
+              ...result,
+              ...(naturalWidth && naturalHeight ? { naturalWidth, naturalHeight } : {}),
+            },
+            ...(width && height ? { width, height } : {}),
+            status: 'done',
+            error: undefined,
+          }
+        : item,
+    );
+    const saved = saveAndBroadcastCanvas(latest, nextNodes, latest.edges);
+    attachCanvasToSession(options.sessionId, saved);
+    return {
+      ok: true,
+      taskId: '',
+      status: 'completed',
+      canvasId: saved.id,
+      nodeId,
+      url: result.url,
+      assetId: result.assetId,
+      width: naturalWidth,
+      height: naturalHeight,
+      result: { ...result, ...(naturalWidth && naturalHeight ? { naturalWidth, naturalHeight } : {}) },
+      ...(typeof executed.meta?.frame === 'number' ? { frame: executed.meta.frame } : {}),
+      canvas: saved,
+    };
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    const latest = canvasStore.get(canvasId) ?? runningCanvas;
+    const failedNodes = (latest.nodes as AnyCanvasNode[]).map(item =>
+      item.id === nodeId ? { ...item, status: 'idle', error: message } : item,
+    );
+    const saved = saveAndBroadcastCanvas(latest, failedNodes, latest.edges);
+    attachCanvasToSession(options.sessionId, saved);
+    throw error;
+  }
+}
+
+app.get('/api/canvas-node-plugins', (_req, res) => {
+  res.json({ plugins: listCustomNodeManifests() });
+});
+
 async function getCanvasVideoInfo(canvasId: string, nodeId: string) {
   const { doc, node, filePath } = resolveCanvasVideoNode(canvasId, nodeId);
   const info = await probeVideoClip(filePath);
@@ -337,7 +539,7 @@ async function getCanvasVideoInfo(canvasId: string, nodeId: string) {
     canvasId: doc.id,
     nodeId: node.id,
     title: node.title,
-    ...(typeof node.url === 'string' && !node.url.startsWith('data:') ? { url: node.url } : {}),
+    ...(resolveCanvasNodeUrl(node) && !resolveCanvasNodeUrl(node).startsWith('data:') ? { url: resolveCanvasNodeUrl(node) } : {}),
     ...info,
   };
 }
@@ -354,7 +556,7 @@ async function getCanvasVideoFrame(
       canvasId: doc.id,
       nodeId: node.id,
       title: node.title,
-      ...(typeof node.url === 'string' && !node.url.startsWith('data:') ? { url: node.url } : {}),
+      ...(resolveCanvasNodeUrl(node) && !resolveCanvasNodeUrl(node).startsWith('data:') ? { url: resolveCanvasNodeUrl(node) } : {}),
       ...extracted.info,
     },
     frame: {
@@ -616,19 +818,42 @@ async function runCanvasNodeTask(
     else mediaInputs[slotId] = item;
   }
 
-  const task = await submitCanvasNodeTask({
-    workflowId,
-    prompt: typeof genNode.prompt === 'string' ? genNode.prompt : '',
-    textInputs: genNode.textInputs && typeof genNode.textInputs === 'object' ? genNode.textInputs : undefined,
-    params: genNode.paramValues && typeof genNode.paramValues === 'object' ? genNode.paramValues : undefined,
-    ratio: typeof genNode.ratio === 'string' ? genNode.ratio : undefined,
-    mediaInputs,
-  });
+  let task: TaskItem;
+  try {
+    task = await submitCanvasNodeTask({
+      workflowId,
+      prompt: typeof genNode.prompt === 'string' ? genNode.prompt : '',
+      textInputs: genNode.textInputs && typeof genNode.textInputs === 'object' ? genNode.textInputs : undefined,
+      params: genNode.paramValues && typeof genNode.paramValues === 'object' ? genNode.paramValues : undefined,
+      ratio: typeof genNode.ratio === 'string' ? genNode.ratio : undefined,
+      mediaInputs,
+    });
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    const failedNodes = nodes.map(n =>
+      n.id === nodeId
+        ? { ...n, status: 'idle', progress: 0, activeTaskId: undefined, error: message }
+        : n,
+    );
+    const failedCanvas = saveAndBroadcastCanvas(doc, failedNodes, edges);
+    attachCanvasToSession(sessionId, failedCanvas);
+    throw error;
+  }
 
-  const runningNodes = nodes.map(n =>
+  const spec = specs.find(item => item.id === workflowId);
+  const outputKind: 'image' | 'video' =
+    genNode.mode === 'video' || spec?.kind === 'video' || spec?.outputs?.some(output => output.kind === 'video')
+      ? 'video'
+      : 'image';
+  const pending = createPendingOutputNode(nodes, edges, nodeId, {
+    taskId: task.id,
+    kind: outputKind,
+    prompt: typeof genNode.prompt === 'string' ? genNode.prompt : undefined,
+  });
+  const runningNodes = pending.nodes.map(n =>
     n.id === nodeId ? { ...n, status: 'queued', progress: 5, activeTaskId: task.id, error: undefined } : n,
   );
-  const saved = saveAndBroadcastCanvas(doc, runningNodes, edges);
+  const saved = saveAndBroadcastCanvas(doc, runningNodes, pending.edges);
   attachCanvasToSession(sessionId, saved);
 
   let settled = false;
@@ -669,17 +894,27 @@ async function runCanvasNodeTask(
       );
       saveAndBroadcastCanvas(latest, appended.nodes, appended.edges);
     } else if (event === 'failed') {
-      const failedNodes = (latest.nodes as AnyCanvasNode[]).map(n =>
+      const removed = removePendingOutputNode(
+        latest.nodes as AnyCanvasNode[],
+        latest.edges as AnyCanvasEdge[],
+        updatedTask.id,
+      );
+      const failedNodes = removed.nodes.map(n =>
         n.id === nodeId
           ? { ...n, status: 'idle', progress: 0, activeTaskId: undefined, error: updatedTask.error || '生成失败' }
           : n,
       );
-      saveAndBroadcastCanvas(latest, failedNodes, latest.edges);
+      saveAndBroadcastCanvas(latest, failedNodes, removed.edges);
     } else {
-      const canceledNodes = (latest.nodes as AnyCanvasNode[]).map(n =>
+      const removed = removePendingOutputNode(
+        latest.nodes as AnyCanvasNode[],
+        latest.edges as AnyCanvasEdge[],
+        updatedTask.id,
+      );
+      const canceledNodes = removed.nodes.map(n =>
         n.id === nodeId ? { ...n, status: 'idle', progress: 0, activeTaskId: undefined } : n,
       );
-      saveAndBroadcastCanvas(latest, canceledNodes, latest.edges);
+      saveAndBroadcastCanvas(latest, canceledNodes, removed.edges);
     }
   };
   unsubscribe = taskQueue.subscribeTask(task.id, (event, updatedTask) => {
@@ -695,15 +930,29 @@ async function runCanvasNodeTask(
   return {
     taskId: task.id,
     status: task.status,
+    ...(task.error ? { error: task.error } : {}),
     ...(warnings.length ? { warnings } : {}),
   };
 }
 
 app.post('/api/canvases/:id/nodes/:nodeId/run', async (req, res) => {
-  const sessionId = typeof (req.body as { sessionId?: unknown } | undefined)?.sessionId === 'string'
-    ? (req.body as { sessionId: string }).sessionId.trim() || undefined
-    : undefined;
+  const body = (req.body ?? {}) as Record<string, unknown>;
+  const sessionId = typeof body.sessionId === 'string' ? body.sessionId.trim() || undefined : undefined;
   try {
+    const doc = canvasStore.get(req.params.id);
+    if (!doc) throw new Error(`画布不存在: ${req.params.id}`);
+    const node = (doc.nodes as AnyCanvasNode[]).find(item => item.id === req.params.nodeId);
+    if (node?.kind === 'custom') {
+      const params = body.params && typeof body.params === 'object' ? body.params as Record<string, unknown> : undefined;
+      const inputs = body.inputs && typeof body.inputs === 'object' ? body.inputs as Record<string, string> : undefined;
+      const result = await runCustomCanvasNode(req.params.id, req.params.nodeId, {
+        ...(params ? { params } : {}),
+        ...(inputs ? { inputs } : {}),
+        ...(sessionId ? { sessionId } : {}),
+      });
+      res.json(result);
+      return;
+    }
     const result = await runCanvasNodeTask(req.params.id, req.params.nodeId, sessionId);
     res.json({ ok: true, canvasId: req.params.id, nodeId: req.params.nodeId, ...result });
   } catch (error) {
@@ -806,7 +1055,20 @@ export const mcpServer: McpServerInstance = createDirectorMCPServer(
         attachCanvasToSession(sessionId, canvas);
         return { canvas, removed: res.removed };
       },
-      runNode: async (id, nodeId, sessionId) => runCanvasNodeTask(id, nodeId, sessionId),
+      runNode: async (id, nodeId, sessionId) => {
+        const doc = canvasStore.get(id);
+        const node = (doc?.nodes as AnyCanvasNode[] | undefined)?.find(item => item.id === nodeId);
+        if (node?.kind === 'custom') {
+          return (await runCustomCanvasNode(id, nodeId, { sessionId })) as Record<string, unknown> & {
+            status: string;
+            warnings?: CanvasGateWarning[];
+          };
+        }
+        return (await runCanvasNodeTask(id, nodeId, sessionId)) as unknown as Record<string, unknown> & {
+          status: string;
+          warnings?: CanvasGateWarning[];
+        };
+      },
       imageView: async (id, nodeId) => getCanvasImageView(id, nodeId),
       videoInfo: async (id, nodeId) => getCanvasVideoInfo(id, nodeId),
       videoFrame: async (id, nodeId, options) => getCanvasVideoFrame(id, nodeId, options),
@@ -1433,7 +1695,7 @@ app.get('/api/drafts/:id/file', (req, res) => {
   }
   res.setHeader('Content-Type', draftStore.contentType(draft.id) ?? 'application/octet-stream');
   res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
-  createReadStream(file).pipe(res);
+  res.sendFile(file, { acceptRanges: true });
 });
 
 /** 把草稿添加到资产库 */
@@ -1586,6 +1848,32 @@ app.post('/api/tasks/:id/cancel', (req, res) => {
     return;
   }
   res.json({ ok: true, task });
+});
+
+/** 代理网关任务的最新 latent 预览帧（无预览返回 404，不污染错误日志） */
+app.get('/api/tasks/:id/preview', async (req, res) => {
+  const task = taskQueue.getTask(req.params.id);
+  if (!task) {
+    res.status(404).json({ error: 'Task not found' });
+    return;
+  }
+  if (!task.gatewayTaskId || (task.status !== 'queued' && task.status !== 'running')) {
+    res.status(404).json({ error: 'Preview not available' });
+    return;
+  }
+  try {
+    const preview = await fetchGatewayTaskPreview(task.gatewayTaskId);
+    if (!preview) {
+      res.status(404).json({ error: 'Preview not available' });
+      return;
+    }
+    res.setHeader('Content-Type', preview.mimeType);
+    res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
+    res.setHeader('Pragma', 'no-cache');
+    res.send(preview.data);
+  } catch (error) {
+    res.status(502).json({ error: (error as Error).message });
+  }
 });
 
 /** 单个任务的独立 SSE 事件流 */
@@ -1775,8 +2063,8 @@ app.get('/api/canvases/:id/nodes/:nodeId/frame', async (req, res) => {
   try {
     const frameRaw = typeof req.query.frame === 'string' && req.query.frame.trim() ? Number(req.query.frame) : undefined;
     const timeRaw = typeof req.query.time === 'string' && req.query.time.trim() ? Number(req.query.time) : undefined;
-    if (frameRaw !== undefined && (!Number.isFinite(frameRaw) || !Number.isInteger(frameRaw))) {
-      res.status(400).json({ error: 'frame 必须是非负整数' });
+    if (frameRaw !== undefined && (!Number.isFinite(frameRaw) || !Number.isInteger(frameRaw) || (frameRaw < 0 && frameRaw !== -1))) {
+      res.status(400).json({ error: 'frame 必须是 0 及以上的整数，或 -1（表示最后一帧）' });
       return;
     }
     if (timeRaw !== undefined && (!Number.isFinite(timeRaw) || timeRaw < 0)) {
@@ -1860,9 +2148,24 @@ app.put('/api/canvases/:id', (req, res) => {
     return;
   }
   try {
+    const existing = canvasStore.get(req.params.id);
+    const baseUpdatedAt = typeof body?.baseUpdatedAt === 'number' && Number.isFinite(body.baseUpdatedAt)
+      ? body.baseUpdatedAt
+      : undefined;
+    if (existing && baseUpdatedAt !== undefined && existing.updatedAt > baseUpdatedAt) {
+      res.status(409).json({
+        error: '画布已被其他操作更新，请重新同步最新内容',
+        code: 'CANVAS_CONFLICT',
+        canvas: existing,
+      });
+      return;
+    }
+    const mergedNodes = existing
+      ? mergeCanvasRuntimeFields(existing.nodes as AnyCanvasNode[], nodes as AnyCanvasNode[])
+      : nodes;
     const canvas = canvasStore.save(req.params.id, {
       title: typeof body?.title === 'string' ? body.title : undefined,
-      nodes,
+      nodes: mergedNodes,
       edges,
       viewport: { x: viewport.x, y: viewport.y, scale: viewport.scale },
       ...(body?.workflow !== undefined ? { workflow: body.workflow as CanvasWorkflowMeta | null } : {}),
@@ -2691,9 +2994,14 @@ app.post('/api/chat', async (req, res) => {
       runFinalized = true;
       const canceled = agentController.signal.aborted;
       sessionTrace = applyTraceEvent(sessionTrace, { type: 'agent:end', canceled });
+      const failedTaskErrors = [...sessionTasks.values()]
+        .filter(task => task.status === 'failed')
+        .map(task => `${task.workflowId} 生成失败：${task.error || '未知错误'}`);
       const stages = agentError
         ? [{ type: 'error' as const, logs: [agentError] }]
-        : canceled ? [{ type: 'error', logs: ['对话已终止'] }] : undefined;
+        : canceled ? [{ type: 'error', logs: ['对话已终止'] }]
+          : failedTaskErrors.length > 0 ? [{ type: 'error' as const, logs: failedTaskErrors }]
+            : undefined;
       const finalAssistant: StoredMessage = {
         role: 'assistant',
         content: fullText || (canceled ? '对话已终止。' : ''),

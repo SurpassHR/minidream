@@ -82,7 +82,12 @@ describe('video-assembly', () => {
     expect(byTime.data.length).toBeGreaterThan(0);
     expect(byTime.frame).toBeGreaterThanOrEqual(5);
 
+    const lastFrame = await extractVideoFrame(clipSilentLandscape, { frame: -1, maxDimension: 160 });
+    expect(lastFrame.frame).toBe(info.frameCount - 1);
+    expect(lastFrame.data.length).toBeGreaterThan(0);
+
     await expect(extractVideoFrame(clipSilentLandscape, { frame: 9999 })).rejects.toThrow('帧索引超出范围');
+    await expect(extractVideoFrame(clipSilentLandscape, { frame: -2 })).rejects.toThrow('帧索引超出范围');
   });
 
   it('rejects empty clip list', async () => {

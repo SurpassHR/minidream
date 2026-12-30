@@ -55,6 +55,8 @@ export interface TaskItem {
   type: TaskType;
   status: TaskStatus;
   workflowId: string;
+  /** 网关侧任务 id，服务端用于代理 latent preview 等网关接口 */
+  gatewayTaskId?: string;
   /** 模型所属提供商；旧任务缺失时按 default 处理 */
   providerId?: string;
   prompt: string;

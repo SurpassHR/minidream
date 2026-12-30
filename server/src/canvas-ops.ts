@@ -1,9 +1,15 @@
 import type { CanvasDocument } from './canvas-store.js';
 import type { TaskItem } from './tasks/types.js';
+import {
+  defaultCustomNodeParams,
+  getCustomNodeManifest,
+  localizeServerText,
+  sanitizeCustomNodeParams,
+} from './canvas-nodes.js';
 
 export type AnyCanvasNode = Record<string, any> & {
   id: string;
-  kind: 'image' | 'video' | 'text' | 'generator';
+  kind: 'image' | 'video' | 'text' | 'generator' | 'custom';
   x: number;
   y: number;
   width: number;
@@ -37,6 +43,56 @@ function makeId(prefix: string): string {
 
 function nextZ(nodes: AnyCanvasNode[]): number {
   return nodes.reduce((max, n) => Math.max(max, Number(n.zIndex) || 0), 0) + 1;
+}
+
+/** 节点当前可对外提供的媒体类型（image/video）；generator/text/未产出输出的 custom 返回 undefined。 */
+export function canvasNodeOutputKind(node: AnyCanvasNode): 'image' | 'video' | undefined {
+  if (node.kind === 'image') return 'image';
+  if (node.kind === 'video') return 'video';
+  if (node.kind === 'custom') {
+    const manifest = getCustomNodeManifest(typeof node.pluginId === 'string' ? node.pluginId : undefined);
+    return manifest?.output.kind;
+  }
+  return undefined;
+}
+
+export function canvasNodeHasOutput(node: AnyCanvasNode): boolean {
+  if (node.kind === 'image' || node.kind === 'video') return true;
+  if (node.kind === 'custom') return typeof node.result?.url === 'string' && Boolean(node.result.url);
+  return false;
+}
+
+/**
+ * 画布 PUT 由前端整份回写 nodes。generator/custom 的运行状态与产物由服务端任务/插件独占，
+ * 合并时必须保留服务端字段，避免前端旧快照把失败错误或进行中状态覆盖掉。
+ */
+export function mergeCanvasRuntimeFields(
+  existingNodes: AnyCanvasNode[],
+  incomingNodes: AnyCanvasNode[],
+): AnyCanvasNode[] {
+  const existingById = new Map(existingNodes.map(node => [node.id, node]));
+  return incomingNodes.map(node => {
+    const existing = existingById.get(node.id);
+    if (!existing || existing.kind !== node.kind) return node;
+    if (node.kind === 'generator' && existing.kind === 'generator') {
+      return {
+        ...node,
+        status: existing.status,
+        progress: existing.progress,
+        ...(existing.activeTaskId !== undefined ? { activeTaskId: existing.activeTaskId } : { activeTaskId: undefined }),
+        ...(existing.error !== undefined ? { error: existing.error } : { error: undefined }),
+      };
+    }
+    if (node.kind === 'custom' && existing.kind === 'custom') {
+      return {
+        ...node,
+        status: existing.status,
+        ...(existing.error !== undefined ? { error: existing.error } : { error: undefined }),
+        ...(existing.result !== undefined ? { result: existing.result } : { result: undefined }),
+      };
+    }
+    return node;
+  });
 }
 
 export const MAX_GENERATOR_NODE_HEIGHT = 560;
@@ -138,6 +194,19 @@ export function summarizeCanvasForLlm(doc: CanvasDocument): Record<string, unkno
       }
       if (node.generation?.workflowId) base.workflowId = node.generation.workflowId;
       if (node.generation?.prompt) base.promptPreview = String(node.generation.prompt).slice(0, 180);
+    } else if (node.kind === 'custom') {
+      const manifest = getCustomNodeManifest(typeof node.pluginId === 'string' ? node.pluginId : undefined);
+      base.pluginId = node.pluginId;
+      base.pluginTitle = manifest ? localizeServerText(manifest.title) : undefined;
+      base.params = node.params && typeof node.params === 'object' ? node.params : {};
+      base.status = node.status ?? 'idle';
+      if (node.error) base.error = node.error;
+      if (node.result?.naturalWidth && node.result?.naturalHeight) {
+        base.size = `${node.result.naturalWidth}x${node.result.naturalHeight}`;
+      }
+      if (typeof node.result?.url === 'string' && !node.result.url.startsWith('data:')) {
+        base.url = node.result.url;
+      }
     } else if (node.kind === 'generator') {
       base.providerId = node.providerId ?? 'default';
       base.workflowId = node.workflowId ?? node.model;
@@ -185,9 +254,10 @@ export function formatCanvasContextForAgent(doc: CanvasDocument): string {
   ].join('\n');
 }
 
+
 export interface AddCanvasNodeInput {
   id?: string;
-  kind: 'text' | 'generator';
+  kind: 'text' | 'generator' | 'custom';
   title?: string;
   stage?: CanvasStageColumn;
   x?: number;
@@ -205,6 +275,8 @@ export interface AddCanvasNodeInput {
   lora_overrides?: unknown;
   loraOverrides?: unknown;
   ratio?: string;
+  pluginId?: string;
+  params?: Record<string, unknown>;
 }
 
 function loraPatchOf(input: { lora_overrides?: unknown; loraOverrides?: unknown }): unknown {
@@ -242,8 +314,8 @@ export function addCanvasNodes(
   let z = nextZ(nextNodes);
 
   for (const input of inputs) {
-    if (input.kind !== 'text' && input.kind !== 'generator') {
-      throw new Error(`canvas.add_nodes 仅支持 text 或 generator 节点（收到: ${String((input as any).kind)}）`);
+    if (input.kind !== 'text' && input.kind !== 'generator' && input.kind !== 'custom') {
+      throw new Error(`canvas.add_nodes 仅支持 text、generator 或 custom 节点（收到: ${String((input as any).kind)}）`);
     }
     const defaultStage: CanvasStageColumn = input.stage ?? (input.kind === 'text' ? 'script' : 'asset');
     const colX = typeof input.x === 'number' && Number.isFinite(input.x)
@@ -252,9 +324,28 @@ export function addCanvasNodes(
     const colY = typeof input.y === 'number' && Number.isFinite(input.y)
       ? Math.round(input.y)
       : findNextYInColumn(nextNodes, colX, 52, 80, input.kind);
-    const id = input.id?.trim() || makeId(input.kind === 'text' ? 'text' : 'gen');
+    const id = input.id?.trim() || makeId(input.kind === 'text' ? 'text' : input.kind === 'custom' ? 'node' : 'gen');
 
-    if (input.kind === 'text') {
+    if (input.kind === 'custom') {
+      const manifest = getCustomNodeManifest(input.pluginId);
+      if (!manifest) throw new Error(`未知自定义节点: ${String(input.pluginId ?? '')}`);
+      const node: AnyCanvasNode = {
+        id,
+        kind: 'custom',
+        pluginId: manifest.id,
+        title: input.title?.trim() || localizeServerText(manifest.title, manifest.id),
+        stage: defaultStage,
+        x: colX,
+        y: colY,
+        width: input.width ?? 320,
+        height: input.height ?? 280,
+        zIndex: z++,
+        params: defaultCustomNodeParams(manifest, input.params && typeof input.params === 'object' ? input.params : undefined),
+        status: 'idle',
+      };
+      nextNodes.push(node);
+      created.push(node);
+    } else if (input.kind === 'text') {
       const textContent = input.content ?? '';
       const node: AnyCanvasNode = {
         id,
@@ -331,6 +422,7 @@ export interface UpdateCanvasNodeInput {
   loraOverrides?: unknown;
   ratio?: string;
   selected?: boolean;
+  params?: Record<string, unknown>;
 }
 
 export function updateCanvasNodes(
@@ -355,6 +447,13 @@ export function updateCanvasNodes(
       if (patch.tone !== undefined) next.tone = patch.tone;
     } else if (node.kind === 'image' || node.kind === 'video') {
       if (typeof patch.selected === 'boolean') next.selected = patch.selected;
+    } else if (node.kind === 'custom') {
+      if (patch.params && typeof patch.params === 'object') {
+        const manifest = getCustomNodeManifest(node.pluginId);
+        next.params = manifest
+          ? sanitizeCustomNodeParams(manifest, patch.params, node.params && typeof node.params === 'object' ? node.params : undefined)
+          : { ...(node.params ?? {}), ...patch.params };
+      }
     } else if (node.kind === 'generator') {
       if (patch.providerId !== undefined) next.providerId = patch.providerId;
       if (patch.workflowId !== undefined) {
@@ -428,13 +527,54 @@ export function connectCanvasNodes(
     const target = nodeMap.get(link.targetId);
     if (!source) throw new Error(`找不到源节点: ${link.sourceId}`);
     if (!target) throw new Error(`找不到目标节点: ${link.targetId}`);
-    if (source.kind !== 'image' && source.kind !== 'video') {
+    if (source.kind === 'generator') {
       throw new Error(
-        `只能将已生成的 image/video 节点连接到生成器节点；「${source.title}」当前类型为 ${source.kind}，请先运行它生成真实素材后再连线`,
+        `禁止将 generator 节点「${source.title || source.id}」直接作为参考源；请改用已产出的真实媒体节点`,
       );
     }
+    const sourceKind = canvasNodeOutputKind(source);
+    if (!sourceKind) {
+      throw new Error(
+        `只能将已产出的 image/video/custom 节点连接到下游节点；「${source.title}」当前类型为 ${source.kind}`,
+      );
+    }
+    if (source.kind === 'custom' && !canvasNodeHasOutput(source)) {
+      throw new Error(`自定义节点「${source.title || source.id}」尚未产出结果，请先运行该节点后再连线`);
+    }
+    if (target.kind === 'custom') {
+      const manifest = getCustomNodeManifest(typeof target.pluginId === 'string' ? target.pluginId : undefined);
+      if (!manifest) throw new Error(`自定义节点「${target.title || target.id}」类型未知: ${String(target.pluginId ?? '')}`);
+      const rawInputId = typeof link.targetInputId === 'string' ? link.targetInputId.trim() : '';
+      const slot = rawInputId
+        ? manifest.inputs.find(input => input.id === rawInputId)
+        : manifest.inputs.length === 1 ? manifest.inputs[0] : undefined;
+      if (!slot) {
+        const list = manifest.inputs.map(input => `${input.id} (${input.kind})`).join('、') || '无输入';
+        throw new Error(`自定义节点「${target.title || target.id}」不存在输入槽位 "${rawInputId}"；合法槽位：${list}`);
+      }
+      if (slot.kind !== sourceKind) {
+        throw new Error(`槽位 "${slot.id}" 仅接受 ${slot.kind} 类型素材，但「${source.title || source.id}」为 ${sourceKind}`);
+      }
+      if (!slot.multiple) {
+        edges = edges.filter(e => !(e.kind === 'reference' && e.targetId === target.id && e.targetInputId === slot.id));
+      }
+      const exists = edges.some(
+        e => e.kind === 'reference' && e.sourceId === source.id && e.targetId === target.id && e.targetInputId === slot.id,
+      );
+      if (exists) continue;
+      const edge: AnyCanvasEdge = {
+        id: makeId('edge'),
+        sourceId: source.id,
+        targetId: target.id,
+        targetInputId: slot.id,
+        kind: 'reference',
+      };
+      edges.push(edge);
+      connected.push(edge);
+      continue;
+    }
     if (target.kind !== 'generator') {
-      throw new Error(`目标节点「${target.title}」必须是 generator 类型（当前为 ${target.kind}）`);
+      throw new Error(`目标节点「${target.title}」必须是 generator 或 custom 类型（当前为 ${target.kind}）`);
     }
 
     if (link.targetInputId) {
@@ -474,6 +614,96 @@ export function disconnectCanvasEdges(
   return { edges, removed };
 }
 
+function pendingOutputBoxSize(genNode: AnyCanvasNode): { width: number; height: number } {
+  const params: Record<string, unknown> = genNode.paramValues && typeof genNode.paramValues === 'object'
+    ? genNode.paramValues
+    : {};
+  let ratio: number | null = null;
+  const width = Number(params.width);
+  const height = Number(params.height);
+  if (Number.isFinite(width) && width > 0 && Number.isFinite(height) && height > 0) {
+    ratio = width / height;
+  }
+  if (ratio === null) {
+    const candidates = [params.option, params.ratio, params.aspect_ratio, params.size, genNode.ratio]
+      .filter((value): value is string => typeof value === 'string');
+    for (const candidate of candidates) {
+      const match = /(\d+(?:\.\d+)?)\s*[:：xX/]\s*(\d+(?:\.\d+)?)/.exec(candidate);
+      if (!match) continue;
+      const w = Number(match[1]);
+      const h = Number(match[2]);
+      if (Number.isFinite(w) && w > 0 && Number.isFinite(h) && h > 0) {
+        ratio = w / h;
+        break;
+      }
+    }
+  }
+  const safeRatio = ratio ?? 1;
+  if (safeRatio >= 1) {
+    const mediaW = 320;
+    const mediaH = Math.max(100, Math.round(mediaW / safeRatio));
+    return { width: mediaW, height: mediaH + 32 };
+  }
+  const mediaH = 360;
+  const mediaW = Math.max(140, Math.round(mediaH * safeRatio));
+  return { width: mediaW, height: mediaH + 32 };
+}
+
+/** 生成器开始执行时立刻创建占位的图像/视频输出节点，供前端展示实时预览。 */
+export function createPendingOutputNode(
+  nodes: AnyCanvasNode[],
+  edges: AnyCanvasEdge[],
+  generatorNodeId: string,
+  input: { taskId: string; kind: 'image' | 'video'; prompt?: string },
+): { nodes: AnyCanvasNode[]; edges: AnyCanvasEdge[]; nodeId?: string } {
+  const genNode = nodes.find(n => n.id === generatorNodeId);
+  if (!genNode || genNode.kind !== 'generator') return { nodes, edges };
+  const existingOutCount = edges.filter(e => e.sourceId === generatorNodeId && e.kind === 'output').length;
+  const box = pendingOutputBoxSize(genNode);
+  const id = makeId('gen-out');
+  const promptTitle = (input.prompt || '').trim();
+  const node: AnyCanvasNode = {
+    id,
+    kind: input.kind,
+    title: promptTitle
+      ? `${promptTitle.slice(0, 12)} · 生成中`
+      : `${genNode.title || '生成'} · 生成中`,
+    ...(genNode.stage ? { stage: genNode.stage } : {}),
+    x: Math.round((Number(genNode.x) || 0) + (Number(genNode.width) || 320) + 96),
+    y: Math.round((Number(genNode.y) || 0) + existingOutCount * Math.max(260, box.height + 24)),
+    width: box.width,
+    height: box.height,
+    zIndex: nextZ(nodes),
+    url: '',
+    pendingTaskId: input.taskId,
+  };
+  const edge: AnyCanvasEdge = {
+    id: makeId('edge'),
+    sourceId: generatorNodeId,
+    targetId: id,
+    kind: 'output',
+  };
+  return { nodes: [...nodes, node], edges: [...edges, edge], nodeId: id };
+}
+
+/** 任务失败/取消时移除尚未产出结果的预览占位节点。 */
+export function removePendingOutputNode(
+  nodes: AnyCanvasNode[],
+  edges: AnyCanvasEdge[],
+  taskId: string,
+): { nodes: AnyCanvasNode[]; edges: AnyCanvasEdge[]; removed: string[] } {
+  const removed = nodes
+    .filter(n => n.pendingTaskId === taskId && !n.url)
+    .map(n => n.id);
+  if (removed.length === 0) return { nodes, edges, removed: [] };
+  const idSet = new Set(removed);
+  return {
+    nodes: nodes.filter(n => !idSet.has(n.id)),
+    edges: edges.filter(e => !idSet.has(e.sourceId) && !idSet.has(e.targetId)),
+    removed,
+  };
+}
+
 export function appendTaskOutputsToCanvas(
   nodes: AnyCanvasNode[],
   edges: AnyCanvasEdge[],
@@ -486,26 +716,66 @@ export function appendTaskOutputsToCanvas(
   }
 
   const mediaOutputs = (task.outputs ?? []).filter(o => o.kind === 'image' || o.kind === 'video');
-  const existingOutputIds = new Set(
-    edges.filter(e => e.sourceId === generatorNodeId && e.kind === 'output').map(e => e.targetId),
-  );
+  const existingOutputEdges = edges.filter(e => e.sourceId === generatorNodeId && e.kind === 'output');
+  const existingOutputIds = new Set(existingOutputEdges.map(e => e.targetId));
   const existingOutCount = existingOutputIds.size;
+  const placeholder = nodes.find(
+    n => n.pendingTaskId === task.id && (n.kind === 'image' || n.kind === 'video'),
+  );
   let z = nextZ(nodes);
   const spawnedNodes: AnyCanvasNode[] = [];
   const spawnedEdges: AnyCanvasEdge[] = [];
   const spawnedIds: string[] = [];
+  let placeholderReplacement: AnyCanvasNode | undefined;
 
   mediaOutputs.forEach((output, idx) => {
-    const outId = makeId('gen-out');
-    spawnedIds.push(outId);
     const draftMatch = /^\/api\/drafts\/([\w-]+)\/file$/.exec(output.url);
     const box = outputMediaBoxSize({ generation: output.generation }, task);
+    const generation = {
+      taskId: output.generation?.taskId ?? task.id,
+      workflowId: output.generation?.workflowId ?? task.workflowId,
+      prompt: output.generation?.prompt ?? task.prompt,
+      params: {
+        ...(task.generationParams ?? {}),
+        ...(output.generation?.params ?? {}),
+      },
+      ratio: output.generation?.ratio ?? task.ratio,
+      size: output.generation?.size ?? task.size,
+      createdAt: output.generation?.createdAt ?? task.createdAt,
+    };
+    if (idx === 0 && placeholder) {
+      placeholderReplacement = {
+        ...placeholder,
+        kind: output.kind === 'video' ? 'video' : 'image',
+        title: output.filename || placeholder.title || `Output #${existingOutCount}`,
+        url: output.url,
+        ...(draftMatch?.[1] ? { assetId: draftMatch[1] } : {}),
+        width: box.width,
+        height: box.height,
+        selected: true,
+        generation,
+        pendingTaskId: undefined,
+        activeTaskId: undefined,
+      };
+      spawnedIds.push(placeholder.id);
+      if (!existingOutputEdges.some(e => e.targetId === placeholder.id)) {
+        spawnedEdges.push({
+          id: makeId('edge'),
+          sourceId: generatorNodeId,
+          targetId: placeholder.id,
+          kind: 'output',
+        });
+      }
+      return;
+    }
+    const outId = makeId('gen-out');
+    spawnedIds.push(outId);
     spawnedNodes.push({
       id: outId,
       kind: output.kind === 'video' ? 'video' : 'image',
       title: output.filename || `Output #${existingOutCount + idx + 1}`,
       ...(genNode.stage ? { stage: genNode.stage } : {}),
-      selected: idx === 0,
+      selected: mediaOutputs.length === 1 || idx === 0,
       x: Math.round((Number(genNode.x) || 0) + (Number(genNode.width) || 320) + 96),
       y: Math.round((Number(genNode.y) || 0) + (existingOutCount + idx) * Math.max(260, box.height + 24)),
       width: box.width,
@@ -513,18 +783,7 @@ export function appendTaskOutputsToCanvas(
       zIndex: z++,
       url: output.url,
       ...(draftMatch?.[1] ? { assetId: draftMatch[1] } : {}),
-      generation: {
-        taskId: output.generation?.taskId ?? task.id,
-        workflowId: output.generation?.workflowId ?? task.workflowId,
-        prompt: output.generation?.prompt ?? task.prompt,
-        params: {
-          ...(task.generationParams ?? {}),
-          ...(output.generation?.params ?? {}),
-        },
-        ratio: output.generation?.ratio ?? task.ratio,
-        size: output.generation?.size ?? task.size,
-        createdAt: output.generation?.createdAt ?? task.createdAt,
-      },
+      generation,
     });
     spawnedEdges.push({
       id: makeId('edge'),
@@ -535,18 +794,24 @@ export function appendTaskOutputsToCanvas(
   });
 
   const hasNewMedia = mediaOutputs.length > 0;
+  const removePlaceholder = Boolean(placeholder && !placeholderReplacement);
   const nextNodes = [
-    ...nodes.map(n => {
+    ...nodes.flatMap(n => {
       if (n.id === generatorNodeId) {
-        return { ...n, status: 'done', progress: 100, activeTaskId: undefined, error: undefined };
+        return [{ ...n, status: 'done', progress: 100, activeTaskId: undefined, error: undefined }];
       }
-      if (hasNewMedia && existingOutputIds.has(n.id) && (n.kind === 'image' || n.kind === 'video')) {
-        return { ...n, selected: false };
+      if (removePlaceholder && placeholder && n.id === placeholder.id) return [];
+      if (placeholderReplacement && placeholder && n.id === placeholder.id) return [placeholderReplacement];
+      if (hasNewMedia && existingOutputIds.has(n.id) && (n.kind === 'image' || n.kind === 'video') && !(placeholder && n.id === placeholder.id)) {
+        return [{ ...n, selected: false }];
       }
-      return n;
+      return [n];
     }),
     ...spawnedNodes,
   ];
-  const nextEdges = [...edges, ...spawnedEdges];
+  let nextEdges = removePlaceholder && placeholder
+    ? edges.filter(e => e.targetId !== placeholder.id && e.sourceId !== placeholder.id)
+    : edges;
+  nextEdges = [...nextEdges, ...spawnedEdges];
   return { nodes: nextNodes, edges: nextEdges, spawnedIds };
 }

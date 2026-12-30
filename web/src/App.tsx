@@ -58,7 +58,13 @@ import DraftsView from './components/DraftsView';
 import AssetsView from './components/AssetsView';
 import CanvasWorkspace from './components/canvas/CanvasWorkspace';
 import GenerateSplitPanel, { type GenerateSplitTab } from './components/GenerateSplitPanel';
-import { extractSessionAssets, findMentionedSessionAssets, type SessionAsset } from './sessionAssets';
+import {
+  extractSessionAssets,
+  findMentionedSessionAssets,
+  insertAssetMention,
+  nextSessionAssetName,
+  type SessionAsset,
+} from './sessionAssets';
 import { applyTraceEvent } from './agentTrace';
 import './App.css';
 
@@ -1267,6 +1273,22 @@ export default function App() {
     });
   };
 
+  const handleAddNodeToContext = useCallback((asset: SessionAsset) => {
+    if (composerRef.current) {
+      composerRef.current.addAsset(asset);
+      return;
+    }
+    const existing = sessionAssets.find(item => item.url === asset.url && item.kind === asset.kind);
+    const named: SessionAsset = existing ?? {
+      ...asset,
+      name: asset.name || nextSessionAssetName(asset.kind, sessionAssets),
+    };
+    if (!existing) setPendingAssets(prev => [...prev, named]);
+    setInput(prev => insertAssetMention(prev, prev.length, named.name).text);
+    setActiveNav('generate');
+    requestAnimationFrame(() => composerRef.current?.focus());
+  }, [sessionAssets]);
+
   const handleNewChat = async () => {
     // 中止进行中的流，避免其事件写入新建的空会话
     streamAbortRef.current?.abort();
@@ -1749,6 +1771,7 @@ export default function App() {
               onRenameTab={(id, title) => void handleRenameCanvas(id, title)}
               onCanvasSynced={handleCanvasSynced}
               onCanvasDeleted={id => removeCanvasesFromState([id])}
+              onAddNodeToContext={handleAddNodeToContext}
             />
           ) : activeNav === 'generate' ? (
             isEmpty ? (
@@ -1821,6 +1844,7 @@ export default function App() {
                 onOpenFullCanvas={handleOpenFullCanvas}
                 onCanvasSynced={handleCanvasSynced}
                 onCanvasDeleted={id => removeCanvasesFromState([id])}
+                onAddNodeToContext={handleAddNodeToContext}
                 onAdvanceStage={handleAdvanceWorkflowStage}
               />
               <div

@@ -17,6 +17,7 @@ import { MentionText } from '../mentionText';
 import type { SessionAsset } from '../sessionAssets';
 import VideoLightbox from './VideoLightbox';
 import AgentTraceView from './AgentTraceView';
+import TaskPreview from './TaskPreview';
 import {
   IconCheck,
   IconChevronDown,
@@ -242,11 +243,13 @@ function TaskLoadingMedia({
   percent,
   onCancel,
   cancelLabel,
+  taskId,
 }: {
   queued: boolean;
   percent: number;
   onCancel?: () => void;
   cancelLabel?: string;
+  taskId?: string;
 }) {
   return (
     <div className="task-card-media task-card-media-loading">
@@ -260,6 +263,7 @@ function TaskLoadingMedia({
         playsInline
         preload="auto"
       />
+      <TaskPreview taskId={taskId} className="task-loading-preview" alt="" />
       <span className="task-progress-badge">
         {queued ? i18n.t('chat.queuing') : i18n.t('chat.generatingPercent', { percent: Math.round(percent) })}
       </span>
@@ -330,8 +334,10 @@ function TaskMediaRegion({
   let percent = 5;
   let cancelFn: (() => void) | undefined;
   let cancelLabel: string | undefined;
+  let previewTaskId: string | undefined;
   if (activeTask) {
     queued = activeTask.status === 'queued';
+    previewTaskId = activeTask.id;
     const activeStage =
       activeTask.stages.find(s => s.status === 'active') || activeTask.stages[activeTask.stages.length - 1];
     percent = activeStage?.progress ?? (queued ? 0 : 5);
@@ -358,7 +364,13 @@ function TaskMediaRegion({
       {outputs.length > 0 && <GenerationOutputsView outputs={outputs} onOpenImage={onOpenImage} onMediaRatio={(width, height) => setLoadedImageRatio(`${width} / ${height}`)} />}
       {/* 上层：渐变动画覆盖（进行中显示，完成时淡出让位） */}
       {showLoading && (
-        <TaskLoadingMedia queued={queued} percent={percent} onCancel={cancelFn} cancelLabel={cancelLabel} />
+        <TaskLoadingMedia
+          queued={queued}
+          percent={percent}
+          onCancel={cancelFn}
+          cancelLabel={cancelLabel}
+          taskId={previewTaskId}
+        />
       )}
     </div>
   );
