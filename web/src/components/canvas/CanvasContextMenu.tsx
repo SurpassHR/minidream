@@ -70,29 +70,31 @@ export default function CanvasContextMenu(props: CanvasContextMenuProps) {
   } else if (kind === 'node' && node) {
     const selectedNodesForMenu = props.selectedNodes?.length ? props.selectedNodes : [node];
     const selectedGenerators = selectedNodesForMenu.filter((item): item is CanvasNode & { kind: 'generator' } => item.kind === 'generator');
-    if (selectedNodesForMenu.length > 1 && selectedGenerators.length > 0) {
-      const runnableIds = selectedGenerators
-        .filter(item => item.status !== 'queued' && item.status !== 'running')
-        .map(item => item.id);
-      actions.push({
-        id: 'gen-run-selected',
-        label: t('canvas.contextMenu.runSelected', { count: runnableIds.length }),
-        disabled: runnableIds.length === 0,
-        onSelect: () => props.onGenerateNodes(runnableIds),
-      });
-    }
     if (node.kind === 'image' || node.kind === 'video') {
       actions.push(
         { id: 'preview', label: t('canvas.contextMenu.preview'), onSelect: () => props.onPreviewNode(node) },
         { id: 'ref-gen', label: t('canvas.selection.referenceToGen'), onSelect: () => props.onReferenceToGenerator(node) },
       );
     } else if (node.kind === 'generator') {
+      const multipleGenerators = selectedGenerators.length > 1;
+      const runnableIds = selectedGenerators
+        .filter(item => item.status !== 'queued' && item.status !== 'running')
+        .map(item => item.id);
       const running = node.status === 'queued' || node.status === 'running';
-      actions.push({
-        id: 'gen-run',
-        label: running ? t('canvas.gen.cancel') : t('canvas.contextMenu.runNode'),
-        onSelect: () => (running ? props.onCancelGenerateNode(node.id) : props.onGenerateNode(node.id)),
-      });
+      if (multipleGenerators) {
+        actions.push({
+          id: 'gen-run',
+          label: t('canvas.contextMenu.runSelected', { count: runnableIds.length }),
+          disabled: runnableIds.length === 0,
+          onSelect: () => props.onGenerateNodes(runnableIds),
+        });
+      } else {
+        actions.push({
+          id: 'gen-run',
+          label: running ? t('canvas.gen.cancel') : t('canvas.contextMenu.runNode'),
+          onSelect: () => (running ? props.onCancelGenerateNode(node.id) : props.onGenerateNode(node.id)),
+        });
+      }
       if (props.nodeHasParams) {
         actions.push({
           id: 'gen-params',
