@@ -1204,6 +1204,14 @@ export async function sendChatStream(
             sessionId: parsed.sessionId,
             title: parsed.title,
           });
+        } else if (eventType === 'session:canvas_bound') {
+          onEvent({
+            type: 'session:canvas_bound',
+            sessionId: parsed.sessionId,
+            canvasId: parsed.canvasId,
+            title: parsed.title,
+            ...(typeof parsed.stage === 'string' ? { stage: parsed.stage } : {}),
+          });
         } else if (eventType === 'agent:end') {
           onEvent({
             type: 'agent:end',
