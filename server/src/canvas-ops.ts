@@ -41,6 +41,51 @@ function nextZ(nodes: AnyCanvasNode[]): number {
 
 export const MAX_GENERATOR_NODE_HEIGHT = 560;
 
+function outputMediaBoxSize(
+  output: { generation?: { params?: Record<string, unknown>; ratio?: string } },
+  task: TaskItem,
+): { width: number; height: number } {
+  const params: Record<string, unknown> = {
+    ...(task.generationParams ?? {}),
+    ...((output.generation?.params && typeof output.generation.params === 'object') ? output.generation.params : {}),
+  };
+  let ratio: number | null = null;
+  const width = Number(params.width);
+  const height = Number(params.height);
+  if (Number.isFinite(width) && width > 0 && Number.isFinite(height) && height > 0) {
+    ratio = width / height;
+  }
+  if (ratio === null) {
+    const candidates = [
+      params.option,
+      params.ratio,
+      params.aspect_ratio,
+      params.size,
+      output.generation?.ratio,
+      task.ratio,
+    ].filter((value): value is string => typeof value === 'string');
+    for (const candidate of candidates) {
+      const match = /(\d+(?:\.\d+)?)\s*[:：xX/]\s*(\d+(?:\.\d+)?)/.exec(candidate);
+      if (!match) continue;
+      const w = Number(match[1]);
+      const h = Number(match[2]);
+      if (Number.isFinite(w) && w > 0 && Number.isFinite(h) && h > 0) {
+        ratio = w / h;
+        break;
+      }
+    }
+  }
+  if (ratio === null) return { width: 300, height: 220 };
+  if (ratio >= 1) {
+    const mediaW = 320;
+    const mediaH = Math.max(100, Math.round(mediaW / ratio));
+    return { width: mediaW, height: mediaH + 32 };
+  }
+  const mediaH = 360;
+  const mediaW = Math.max(140, Math.round(mediaH * ratio));
+  return { width: mediaW, height: mediaH + 32 };
+}
+
 function findNextYInColumn(
   nodes: AnyCanvasNode[],
   x: number,
@@ -451,6 +496,7 @@ export function appendTaskOutputsToCanvas(
     const outId = makeId('gen-out');
     spawnedIds.push(outId);
     const draftMatch = /^\/api\/drafts\/([\w-]+)\/file$/.exec(output.url);
+    const box = outputMediaBoxSize({ generation: output.generation }, task);
     spawnedNodes.push({
       id: outId,
       kind: output.kind === 'video' ? 'video' : 'image',
@@ -458,9 +504,9 @@ export function appendTaskOutputsToCanvas(
       ...(genNode.stage ? { stage: genNode.stage } : {}),
       selected: idx === 0,
       x: Math.round((Number(genNode.x) || 0) + (Number(genNode.width) || 320) + 96),
-      y: Math.round((Number(genNode.y) || 0) + (existingOutCount + idx) * 260),
-      width: 300,
-      height: 220,
+      y: Math.round((Number(genNode.y) || 0) + (existingOutCount + idx) * Math.max(260, box.height + 24)),
+      width: box.width,
+      height: box.height,
       zIndex: z++,
       url: output.url,
       ...(draftMatch?.[1] ? { assetId: draftMatch[1] } : {}),
