@@ -114,6 +114,7 @@ describe('Director MCP Server', () => {
     const res = (await mcp.handleRpcMessage({ jsonrpc: '2.0', id: 1, method: 'tools/list' })) as JsonRpcResponse;
     const names = ((res.result as { tools: Array<{ name: string }> }).tools).map(t => t.name);
     expect(names).toEqual(expect.arrayContaining([
+      'skill.list', 'skill.read',
       'workflow.list', 'workflow.form', 'workflow.skill', 'generation.submit', 'generation.status', 'generation.cancel',
       'canvas.list', 'canvas.run_node', 'gateway.status', 'gateway.models.refresh',
     ]));
@@ -311,5 +312,34 @@ describe('Director MCP Server', () => {
     const stagePayload = JSON.parse((stageRes.result as { content: Array<{ text: string }> }).content[0]!.text);
     expect(stagePayload.canvasId).toBe('canvas-s1');
     expect(stagePayload.workflow.stage).toBe('asset');
+  });
+
+  it('skill.list 与 skill.read 可读取全局 Skill 正文与参考文档，并拒绝非法路径', async () => {
+    const listed = await call('skill.list');
+    expect(listed.isError).toBe(false);
+    const skills = JSON.parse(listed.text) as Array<{ id: string; references: string[] }>;
+    expect(skills.map(skill => skill.id)).toEqual(
+      expect.arrayContaining(['director-copilot', 'short-video-script', 'moody-h3-prompt-writing']),
+    );
+
+    const scriptSkill = await call('skill.read', { id: 'short-video-script' });
+    expect(scriptSkill.isError).toBe(false);
+    expect(scriptSkill.text).toContain('纯环境空镜');
+
+    const refDoc = await call('skill.read', {
+      id: 'moody-h3-prompt-writing',
+      refFile: 'full-reference-guide.md',
+    });
+    expect(refDoc.isError).toBe(false);
+    expect(refDoc.text.length).toBeGreaterThan(100);
+
+    const missing = await call('skill.read', { id: 'not-exist-skill' });
+    expect(missing.isError).toBe(true);
+
+    const invalidRef = await call('skill.read', { id: 'moody-h3-prompt-writing', refFile: '../SKILL.md' });
+    expect(invalidRef.isError).toBe(true);
+
+    const missingId = await call('skill.read', {});
+    expect(missingId.isError).toBe(true);
   });
 });

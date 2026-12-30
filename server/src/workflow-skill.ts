@@ -249,6 +249,8 @@ export function generatePluginSkill(spec: WorkflowSpec): string {
     '',
     '## 使用规则',
     '',
+    '- 本 Skill 只描述当前模型的输入、参数与提示词契约，不定义分镜与资产方法论；短视频资产规划遵循 `short-video-script` 与 `director-copilot`。',
+    '',
     ...deriveRules(spec).map(rule => `- ${rule}`),
     '',
   ].join('\n');

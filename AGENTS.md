@@ -32,8 +32,8 @@
 
 ## Agent / MCP / Skill
 
-- 项目级行为协议：`.pi/skills/director-copilot/SKILL.md`，由 `server/src/agent/bridge.ts` 通过 `--skill` 注入每次对话。
-- MCP 工具（`server/src/mcp/server.ts`）：`workflow.list` / `workflow.form`（网关结构化输入表单 + `submissionTemplate`，`server/src/workflow-form.ts` 统一校验）/ `workflow.skill`（`generatePluginSkill` 提示词规范摘要）、`generation.submit/status/cancel`、`canvas.*`、`gateway.status`、`gateway.models.refresh`。旧的 `provider.*`、`model.*`、`provider-model-onboarding` 已移除。
+- 项目级行为协议：`.pi/skills/director-copilot/SKILL.md`。由于主对话 Pi 沙箱禁用宿主 `read`/`bash`，`server/src/agent/bridge.ts` 会将 `director-copilot/SKILL.md` 正文与其余全局 Skill 索引直接注入 `--append-system-prompt`，Agent 通过只读 MCP 工具 `skill.list` / `skill.read`（限定在 `SKILLS_ROOT` 内）按需读取 `short-video-script`、`moody-h3-prompt-writing` 及其 `references/*.md` 和自定义 Skill。
+- MCP 工具（`server/src/mcp/server.ts`）：`skill.list` / `skill.read`（全局创作 Skill 只读访问）、`workflow.list` / `workflow.form`（网关结构化输入表单 + `submissionTemplate`，`server/src/workflow-form.ts` 统一校验）/ `workflow.skill`（仅单个模型的参数与提示词契约）、`generation.submit/status/cancel`、`canvas.*`、`gateway.status`、`gateway.models.refresh`。旧的 `provider.*`、`model.*`、`provider-model-onboarding` 已移除。
 - 结构化输出与错误日志：生成轮次激活 `structuredGenerationResponseProtocol`（`server/src/workflow-response.ts`），前端按固定结构化块呈现模型/提示词/表单参数/状态与气泡外产物，压制 LLM 自由散文发挥；所有表单校验、MCP、网关与任务失败统一脱敏落盘到 `<DATA_ROOT>/error-logs.jsonl`（`server/src/error-log.ts`，API：`GET /api/logs/errors`、`DELETE /api/logs/errors`）。排查问题直接看错误日志，不要分析 LLM 对话内容。
 - 内部协议（MCP 工具增减、入参/返回结构、模型输入契约、回复策略）变化时必须同步更新 `director-copilot` skill。
 - 全局 skill 在 `.pi/skills/`（builtin 仅 `director-copilot`），经 `global-skills.ts` 管理。

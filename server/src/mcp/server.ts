@@ -3,6 +3,7 @@ import type { AddressInfo } from 'node:net';
 import type { TaskQueue } from '../tasks/queue.js';
 import { getWorkflows, refreshWorkflows, type WorkflowSpec } from '../workflow.js';
 import { generatePluginSkill } from '../workflow-skill.js';
+import { assertValidRefFile, getGlobalSkill, listGlobalSkills } from '../global-skills.js';
 import {
   buildWorkflowInputForm,
   normalizeFormSubmission,
@@ -80,6 +81,7 @@ export interface McpServerOptions {
   canvas?: CanvasMcpBridge;
   gateway?: GatewayMcpBridge;
   errorLog?: ErrorLogStore;
+  skillsRoot?: string;
 }
 
 export interface McpRequestContext {
@@ -147,6 +149,23 @@ function summarizeModels(models: WorkflowSpec[]): unknown[] {
 
 const MCP_TOOLS: McpToolDescriptor[] = [
   {
+    name: 'skill.list',
+    description: '列出系统全部全局创作/流程 Skill（如 short-video-script、moody-h3-prompt-writing 及用户自定义 Skill）的 id、名称、简介与可用参考文档列表。区分于仅描述单个模型契约的 workflow.skill。',
+    inputSchema: { type: 'object', properties: {} },
+  },
+  {
+    name: 'skill.read',
+    description: '读取指定全局创作/流程 Skill 的完整 SKILL.md 正文（或传入 refFile 读取其 references/*.md 参考文档）。涉及短视频剧本、空镜/白底资产规划、H3 六段式提示词规范或自定义 Skill 时必须调用本工具获取完整规则。',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        id: { type: 'string', description: '全局 Skill ID（来自 skill.list 或系统提示列表，如 short-video-script、moody-h3-prompt-writing）' },
+        refFile: { type: 'string', description: '可选：references/ 目录下的参考文档文件名（如 full-reference-guide.md）' },
+      },
+      required: ['id'],
+    },
+  },
+  {
     name: 'workflow.list',
     description: '获取系统支持的模型（网关工作流）列表：id、名称、用途描述、输入输出类型、可调参数及 LoRA 加载器（loraGroups）与用途说明。选择模型前先调用本工具；向用户介绍时用简洁自然语言总结，不要把原始 JSON 贴给用户。',
     inputSchema: { type: 'object', properties: {} },
@@ -164,7 +183,7 @@ const MCP_TOOLS: McpToolDescriptor[] = [
   },
   {
     name: 'workflow.skill',
-    description: '获取某个模型的详细使用说明（Skill）：提示词风格规则与使用注意事项。填报字段以 workflow.form 返回的结构化表单为准；不要原样转贴给用户。',
+    description: '仅获取单个网关模型的详细使用说明（输入槽位、参数与模型专属提示词契约），不包含分镜/资产方法论；全局创作规范请调用 skill.read。填报字段以 workflow.form 返回的结构化表单为准；不要原样转贴给用户。',
     inputSchema: {
       type: 'object',
       properties: {
@@ -349,7 +368,7 @@ const MCP_TOOLS: McpToolDescriptor[] = [
         canvasId: { type: 'string', description: '画布 ID，缺省为 default' },
         links: {
           type: 'array',
-          description: '连线列表，每项含 sourceId（image/video 节点）、targetId（generator 节点）、可选 targetInputId（目标输入槽位 id）',
+          description: '连线列表，每项含 sourceId（image/video 节点）、targetId（generator 节点）、targetInputId（目标输入槽位 id，必须使用 workflow.form 中该槽位的真实 id；file_list 多图槽位所有连线都填同一个槽位 id，如 images，不要自造 images_1/images_2，连接顺序即传入顺序）',
           items: { type: 'object' },
         },
       },
@@ -430,12 +449,59 @@ export function createMcpServer(options: McpServerOptions): McpServerInstance {
 
   async function handleToolCall(name: string, args: Record<string, any> = {}, context?: McpRequestContext): Promise<McpCallToolResult> {
     try {
-      onActivity?.(`agent → ${name}${args.workflowId ? ` [${args.workflowId}]` : ''}${args.taskId ? ` [${args.taskId}]` : ''}`);
+      const targetTag = args.workflowId ? ` [${args.workflowId}]` : args.id ? ` [${args.id}${args.refFile ? `/${args.refFile}` : ''}]` : args.taskId ? ` [${args.taskId}]` : '';
+      onActivity?.(`agent → ${name}${targetTag}`);
     } catch {
       // 忽略回调异常
     }
 
     switch (name) {
+      case 'skill.list': {
+        const skills = listGlobalSkills(options.skillsRoot).map(skill => ({
+          id: skill.id,
+          name: skill.name,
+          description: skill.description,
+          builtin: skill.builtin,
+          references: skill.references,
+        }));
+        return { content: [{ type: 'text', text: JSON.stringify(skills, null, 2) }] };
+      }
+
+      case 'skill.read': {
+        if (typeof args.id !== 'string' || !args.id.trim()) {
+          return { content: [{ type: 'text', text: '错误: id 为必填参数' }], isError: true };
+        }
+        try {
+          const detail = getGlobalSkill(args.id, options.skillsRoot);
+          if (!detail) {
+            return { content: [{ type: 'text', text: `未找到全局 Skill: ${args.id}` }], isError: true };
+          }
+          if (args.refFile !== undefined && args.refFile !== null && String(args.refFile).trim()) {
+            const safeRef = assertValidRefFile(String(args.refFile));
+            const found = detail.referenceFiles.find(file => file.name === safeRef);
+            if (!found) {
+              return {
+                content: [{
+                  type: 'text',
+                  text: `未找到参考文档: ${detail.id}/references/${safeRef}（可用：${detail.references.join(', ') || '无'}）`,
+                }],
+                isError: true,
+              };
+            }
+            return { content: [{ type: 'text', text: found.content }] };
+          }
+          const refNote = detail.references.length > 0
+            ? `\n\n> 可用参考文档（通过 \`skill.read({ id: "${detail.id}", refFile })\` 读取）：${detail.references.join(', ')}\n`
+            : '';
+          return { content: [{ type: 'text', text: `${detail.content}${refNote}` }] };
+        } catch (err) {
+          return {
+            content: [{ type: 'text', text: `读取全局 Skill 失败: ${err instanceof Error ? err.message : String(err)}` }],
+            isError: true,
+          };
+        }
+      }
+
       case 'workflow.list': {
         const models = await getWorkflows().catch(() => [] as WorkflowSpec[]);
         return { content: [{ type: 'text', text: JSON.stringify(summarizeModels(models), null, 2) }] };

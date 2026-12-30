@@ -18,6 +18,7 @@ interface CanvasContextMenuProps {
   viewHeight: number;
   kind: 'canvas' | 'node' | 'edge';
   node?: CanvasNode;
+  selectedNodes?: CanvasNode[];
   nodeHasEdges?: boolean;
   nodeHasParams?: boolean;
   canUndo?: boolean;
@@ -34,6 +35,7 @@ interface CanvasContextMenuProps {
   onPreviewNode: (node: CanvasNode) => void;
   onReferenceToGenerator: (node: CanvasNode) => void;
   onGenerateNode: (nodeId: string) => void;
+  onGenerateNodes: (nodeIds: string[]) => void;
   onCancelGenerateNode: (nodeId: string) => void;
   onToggleNodeParams: (nodeId: string) => void;
   onDuplicate: () => void;
@@ -66,6 +68,19 @@ export default function CanvasContextMenu(props: CanvasContextMenuProps) {
       { id: 'redo', label: t('canvas.toolbar.redo'), shortcut: '⇧⌘Z', disabled: !props.canRedo, onSelect: props.onRedo },
     );
   } else if (kind === 'node' && node) {
+    const selectedNodesForMenu = props.selectedNodes?.length ? props.selectedNodes : [node];
+    const selectedGenerators = selectedNodesForMenu.filter((item): item is CanvasNode & { kind: 'generator' } => item.kind === 'generator');
+    if (selectedNodesForMenu.length > 1 && selectedGenerators.length > 0) {
+      const runnableIds = selectedGenerators
+        .filter(item => item.status !== 'queued' && item.status !== 'running')
+        .map(item => item.id);
+      actions.push({
+        id: 'gen-run-selected',
+        label: t('canvas.contextMenu.runSelected', { count: runnableIds.length }),
+        disabled: runnableIds.length === 0,
+        onSelect: () => props.onGenerateNodes(runnableIds),
+      });
+    }
     if (node.kind === 'image' || node.kind === 'video') {
       actions.push(
         { id: 'preview', label: t('canvas.contextMenu.preview'), onSelect: () => props.onPreviewNode(node) },

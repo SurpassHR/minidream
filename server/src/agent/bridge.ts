@@ -1,7 +1,7 @@
 import { spawn, spawnSync, type ChildProcess } from 'node:child_process';
 import os from 'node:os';
 import { createInterface } from 'node:readline';
-import { listDirectorSkillPaths } from '../global-skills.js';
+import { getGlobalSkill, listDirectorSkillPaths, listGlobalSkills } from '../global-skills.js';
 import path from 'node:path';
 import fs from 'node:fs';
 import { fileURLToPath } from 'node:url';
@@ -67,20 +67,6 @@ export async function listAgentModels(): Promise<AgentModel[]> {
 
 export type AgentThinking = 'off' | 'minimal' | 'low' | 'medium' | 'high' | 'xhigh' | 'max';
 
-/** 会话命名提示词：要求输出简洁中文标题，直接输出标题本身 */
-const PROJECT_SKILL_PATH = path.resolve(
-  path.dirname(fileURLToPath(import.meta.url)),
-  '../../../.pi/skills/director-copilot/SKILL.md',
-);
-const SHORT_VIDEO_SCRIPT_SKILL_PATH = path.resolve(
-  path.dirname(fileURLToPath(import.meta.url)),
-  '../../../.pi/skills/short-video-script/SKILL.md',
-);
-const MOODY_H3_SKILL_PATH = path.resolve(
-  path.dirname(fileURLToPath(import.meta.url)),
-  '../../../.pi/skills/moody-h3-prompt-writing/SKILL.md',
-);
-
 function appendSkillIsolationArgs(args: string[], includeProjectSkill: boolean): void {
   args.push('--no-skills');
   if (includeProjectSkill) {
@@ -88,6 +74,34 @@ function appendSkillIsolationArgs(args: string[], includeProjectSkill: boolean):
       args.push('--skill', skillPath);
     }
   }
+}
+
+function buildDirectorSystemPrompt(customSystemPrompt?: string): string {
+  const sections: string[] = [];
+  const custom = customSystemPrompt?.trim();
+  if (custom) sections.push(custom);
+
+  const copilot = getGlobalSkill('director-copilot')?.content?.trim();
+  if (copilot) {
+    sections.push(`# 项目协议（director-copilot）\n\n${copilot}`);
+  }
+
+  const otherSkills = listGlobalSkills().filter(skill => skill.id !== 'director-copilot');
+  if (otherSkills.length > 0) {
+    const lines = [
+      '# 可用全局创作 Skill（通过 MCP 工具读取正文）',
+      '',
+      '当前沙箱禁用了宿主 `read`/`bash` 工具，不要尝试直接读取本地文件路径；需要读取以下全局 Skill 或其 `references/*.md` 正文时，必须调用 MCP 工具 `skill.read({ id, refFile? })`（不要与仅返回单模型参数契约的 `workflow.skill` 混淆）：',
+      '',
+      ...otherSkills.map(skill => {
+        const refs = skill.references.length > 0 ? `；参考文档：${skill.references.join(', ')}` : '';
+        return `- \`${skill.id}\`：${skill.description || skill.name}${refs}`;
+      }),
+    ];
+    sections.push(lines.join('\n'));
+  }
+
+  return sections.join('\n\n');
 }
 
 const TITLE_SYSTEM_PROMPT = [
@@ -571,8 +585,9 @@ export async function runAgentStream(
     }
   }
 
-  if (options.systemPrompt?.trim()) {
-    args.push('--append-system-prompt', options.systemPrompt.trim());
+  const effectiveSystemPrompt = buildDirectorSystemPrompt(options.systemPrompt);
+  if (effectiveSystemPrompt) {
+    args.push('--append-system-prompt', effectiveSystemPrompt);
   }
 
   let mcpConfigFile: string | null = null;

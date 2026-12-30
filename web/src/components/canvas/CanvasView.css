@@ -787,6 +787,7 @@ select.canvas-gen-param-input {
 }
 
 .canvas-gen-error {
+  flex-shrink: 0;
   padding: 5px 8px;
   border-radius: 7px;
   background: rgba(239, 68, 68, 0.1);
@@ -1016,6 +1017,11 @@ select.canvas-gen-param-input {
 }
 
 .canvas-gen-progress {
+  position: relative;
+  z-index: 1;
+  flex: 0 0 auto;
+  width: 100%;
+  min-height: 4px;
   height: 4px;
   border-radius: 999px;
   overflow: hidden;
@@ -1030,7 +1036,10 @@ select.canvas-gen-param-input {
 }
 
 .canvas-gen-footer {
+  flex: 0 0 auto;
   margin-top: auto;
+  position: relative;
+  z-index: 1;
 }
 
 /* ---------- ports & resize handles ---------- */

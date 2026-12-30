@@ -358,6 +358,8 @@ export interface ConnectCanvasInput {
   sourceId: string;
   targetId: string;
   targetInputId?: string;
+  /** file_list 等多值槽位追加连线，不替换该槽位已有连线 */
+  append?: boolean;
 }
 
 /**
@@ -388,9 +390,11 @@ export function connectCanvasNodes(
     }
 
     if (link.targetInputId) {
-      edges = edges.filter(
-        e => !(e.kind === 'reference' && e.targetId === link.targetId && e.targetInputId === link.targetInputId),
-      );
+      if (!link.append) {
+        edges = edges.filter(
+          e => !(e.kind === 'reference' && e.targetId === link.targetId && e.targetInputId === link.targetInputId),
+        );
+      }
     } else {
       const exists = edges.some(
         e => e.kind === 'reference' && e.sourceId === link.sourceId && e.targetId === link.targetId,

@@ -9,7 +9,7 @@ import type {
   ResizeCorner,
   TextNoteTone,
 } from './canvasTypes';
-import { extractWorkflowSchema, isVideoWorkflow, resolveLoraOverrides } from './canvasWorkflowSchema';
+import { extractWorkflowSchema, isVideoWorkflow, matchesMediaSlotId, resolveLoraOverrides } from './canvasWorkflowSchema';
 
 const FALLBACK_MODELS = [
   { id: 'demo-flux', name: 'Flux Demo (Mock)' },
@@ -536,7 +536,7 @@ function GeneratorNodeBody({
         ) : (
           schema.mediaInputs.flatMap((input, idx) => {
             const matchedRefs = references.filter(
-              ref => ref.targetInputId === input.id || (idx === 0 && !ref.targetInputId),
+              ref => matchesMediaSlotId(ref.targetInputId, input.id, input.type) || (idx === 0 && !ref.targetInputId),
             );
             const isSlotHovered = hoveredInputId === input.id;
             const kindLabel = input.kind === 'video' ? t('canvas.kind.video') : t('canvas.kind.image');

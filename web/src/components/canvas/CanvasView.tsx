@@ -7,11 +7,9 @@ import {
   fetchProviders,
   fetchWorkflows,
   openCanvasEvents,
-  openTaskEvents,
   optimizeCanvasPrompt,
+  runCanvasNode,
   saveCanvas,
-  submitCanvasGeneration,
-  type CanvasGenerateMediaInput,
   type CanvasWorkflowMeta,
   type ProviderRecord,
   type ShortVideoStage,
@@ -68,6 +66,7 @@ import {
   inferRatioFromParams,
   inputSlotPortPosition,
   isVideoWorkflow,
+  matchesMediaSlotId,
   resolveEffectiveParams,
   resolveLoraOverrides,
 } from './canvasWorkflowSchema';
@@ -203,13 +202,13 @@ function referenceEdgeSlotRow(
         e =>
           e.kind === 'reference' &&
           e.targetId === targetId &&
-          (e.targetInputId === input.id || (i === 0 && !e.targetInputId)),
+          (matchesMediaSlotId(e.targetInputId, input.id, input.type) || (i === 0 && !e.targetInputId)),
       );
       const pos = slotEdges.findIndex(e => e.id === edge.id);
       if (pos >= 0) return row + pos;
       row += slotEdges.length + 1;
     } else {
-      const matches = edge.targetInputId === input.id || (i === 0 && !edge.targetInputId);
+      const matches = matchesMediaSlotId(edge.targetInputId, input.id, input.type) || (i === 0 && !edge.targetInputId);
       if (matches) return row;
       row += 1;
     }
@@ -1326,7 +1325,7 @@ export default function CanvasView({
       edge =>
         edge.sourceId === sourceNode.id &&
         edge.targetId === targetNode.id &&
-        edge.targetInputId === targetSlot!.id &&
+        matchesMediaSlotId(edge.targetInputId, targetSlot!.id, targetSlot!.type) &&
         edge.kind === 'reference',
     );
     if (alreadySame) return;
@@ -1341,7 +1340,7 @@ export default function CanvasView({
           edge =>
             edge.kind === 'reference' &&
             edge.targetId === targetNode.id &&
-            (edge.targetInputId === targetSlot!.id ||
+            (matchesMediaSlotId(edge.targetInputId, targetSlot!.id, targetSlot!.type) ||
               (!edge.targetInputId && schema.mediaInputs[0]?.id === targetSlot!.id)),
         )
       : [];
@@ -1901,181 +1900,14 @@ export default function CanvasView({
 
       void (async () => {
         try {
-          const mediaInputs: Record<string, CanvasGenerateMediaInput | CanvasGenerateMediaInput[]> = {};
-          const nodeMap = new Map(nodesRef.current.map(n => [n.id, n]));
-          for (let i = 0; i < schema.mediaInputs.length; i++) {
-            const slot = schema.mediaInputs[i]!;
-            const slotEdges = incoming.filter(e => e.targetInputId === slot.id);
-            const candidateEdges = slotEdges.length > 0
-              ? slotEdges
-              : (i === 0 ? incoming.filter(e => !e.targetInputId) : []);
-            const items: CanvasGenerateMediaInput[] = [];
-            for (const edge of candidateEdges) {
-              const source = nodeMap.get(edge.sourceId);
-              if (!source || (source.kind !== 'image' && source.kind !== 'video')) continue;
-
-              const kind = source.kind;
-              const draftMatch = /^\/api\/drafts\/([\w-]+)\/file$/.exec(source.url);
-              const draftId = source.assetId ?? draftMatch?.[1];
-              if (draftId) {
-                items.push({ kind, draftId, url: source.url, filename: source.title });
-              } else if (source.url.startsWith('data:')) {
-                items.push({ kind, dataUrl: source.url, filename: source.title });
-              } else if (source.url.startsWith('blob:')) {
-                const dataUrl = await blobUrlToDataUrl(source.url);
-                items.push({ kind, dataUrl, filename: source.title });
-              } else {
-                items.push({ kind, url: source.url, filename: source.title });
-              }
-            }
-            if (items.length === 0) continue;
-            mediaInputs[slot.id] = items.length === 1 ? items[0]! : items;
-          }
-
-          const { task } = await submitCanvasGeneration({
-            providerId: target.providerId,
-            workflowId: target.workflowId,
-            prompt: primaryPrompt,
-            textInputs: target.textInputs,
-            params: effectiveParams,
-            ratio,
-            mediaInputs,
-          });
-
+          const { taskId, status } = await runCanvasNode(canvasId, nodeId);
           setNodes(prev =>
             prev.map(n =>
               n.id === nodeId && n.kind === 'generator'
-                ? { ...n, activeTaskId: task.id, status: task.status === 'running' ? 'running' : 'queued', progress: computeTaskProgress(task) }
+                ? { ...n, activeTaskId: taskId, status: status === 'running' ? 'running' : 'queued', progress: 5 }
                 : n,
             ),
           );
-
-          const unsub = openTaskEvents(
-            task.id,
-            (eventType, updatedTask) => {
-              if (eventType === 'snapshot' || eventType === 'updated') {
-                const progress = computeTaskProgress(updatedTask);
-                setNodes(prev =>
-                  prev.map(n =>
-                    n.id === nodeId && n.kind === 'generator'
-                      ? { ...n, status: updatedTask.status === 'running' ? 'running' : 'queued', progress }
-                      : n,
-                  ),
-                );
-                return;
-              }
-
-              unsub();
-              taskUnsubsRef.current.delete(nodeId);
-
-              if (eventType === 'completed') {
-                const genNode = nodesRef.current.find(n => n.id === nodeId);
-                const mediaOutputs = (updatedTask.outputs ?? []).filter(
-                  o => o.kind === 'image' || o.kind === 'video',
-                );
-                const existingOutCount = edgesRef.current.filter(
-                  e => e.sourceId === nodeId && e.kind === 'output',
-                ).length;
-
-                if (genNode && genNode.kind === 'generator' && mediaOutputs.length > 0) {
-                  const baseDims = ratioToDimensions(ratio, 300);
-                  let z = nextZIndex(nodesRef.current);
-                  const newNodes: CanvasNode[] = [];
-                  const newEdges: CanvasEdge[] = [];
-
-                  const providerName =
-                    providersRef.current.find(p => p.id === target.providerId)?.name ?? target.providerId;
-                  mediaOutputs.forEach((output, idx) => {
-                    const outId = createId('gen-out');
-                    const draftMatch = /^\/api\/drafts\/([\w-]+)\/file$/.exec(output.url);
-                    const baseGen = output.generation;
-                    const generation: LightboxImage['generation'] = {
-                      taskId: baseGen?.taskId ?? updatedTask.id,
-                      workflowId: baseGen?.workflowId ?? updatedTask.workflowId,
-                      prompt: baseGen?.prompt || updatedTask.prompt || primaryPrompt || undefined,
-                      params: {
-                        provider: providerName,
-                        ...(effectiveParams ?? {}),
-                        ...(updatedTask.generationParams ?? {}),
-                        ...(baseGen?.params ?? {}),
-                      },
-                      ratio: baseGen?.ratio ?? updatedTask.ratio ?? ratio,
-                      size: baseGen?.size ?? updatedTask.size,
-                      createdAt: baseGen?.createdAt ?? updatedTask.createdAt ?? Date.now(),
-                    };
-                    newNodes.push({
-                      id: outId,
-                      kind: output.kind === 'video' ? 'video' : 'image',
-                      title: output.filename || t('canvas.gen.resultTitle', { index: existingOutCount + idx + 1 }),
-                      x: genNode.x + genNode.width + 96,
-                      y: genNode.y + Math.max(0, (genNode.height - baseDims.height) / 2) + (existingOutCount + idx) * (baseDims.height + 24),
-                      width: baseDims.width,
-                      height: baseDims.height,
-                      zIndex: z++,
-                      url: output.url,
-                      assetId: draftMatch?.[1],
-                      generation,
-                    });
-                    newEdges.push({
-                      id: createId('edge'),
-                      sourceId: nodeId,
-                      targetId: outId,
-                      kind: 'output',
-                    });
-                  });
-
-                  pushHistory();
-                  setNodes(prev => [
-                    ...prev.map(n =>
-                      n.id === nodeId && n.kind === 'generator'
-                        ? { ...n, status: 'done' as const, progress: 100, activeTaskId: undefined, error: undefined }
-                        : n,
-                    ),
-                    ...newNodes,
-                  ]);
-                  setEdges(prev => [...prev, ...newEdges]);
-                } else {
-                  setNodes(prev =>
-                    prev.map(n =>
-                      n.id === nodeId && n.kind === 'generator'
-                        ? { ...n, status: 'done' as const, progress: 100, activeTaskId: undefined, error: undefined }
-                        : n,
-                    ),
-                  );
-                }
-                showToast(t('canvas.toast.generated'));
-                return;
-              }
-
-              if (eventType === 'failed') {
-                const errMsg = updatedTask.error || t('canvas.gen.failed');
-                setNodes(prev =>
-                  prev.map(n =>
-                    n.id === nodeId && n.kind === 'generator'
-                      ? { ...n, status: 'idle', progress: 0, activeTaskId: undefined, error: errMsg }
-                      : n,
-                  ),
-                );
-                showToast(t('canvas.toast.generateFailed', { error: errMsg }));
-                return;
-              }
-
-              if (eventType === 'canceled') {
-                setNodes(prev =>
-                  prev.map(n =>
-                    n.id === nodeId && n.kind === 'generator'
-                      ? { ...n, status: 'idle', progress: 0, activeTaskId: undefined }
-                      : n,
-                  ),
-                );
-              }
-            },
-            () => {
-              taskUnsubsRef.current.delete(nodeId);
-            },
-          );
-
-          taskUnsubsRef.current.set(nodeId, unsub);
         } catch (error) {
           const message = error instanceof Error ? error.message : String(error);
           setNodes(prev =>
@@ -2190,7 +2022,7 @@ export default function CanvasView({
     }, 380);
 
     genTimersRef.current.set(nodeId, timer);
-  }, [pushHistory, resolveWorkflowSpec, showToast, t]);
+  }, [canvasId, pushHistory, resolveWorkflowSpec, showToast, t]);
 
   const handleAlign = useCallback((action: AlignAction) => {
     pushHistory();
@@ -2596,6 +2428,7 @@ export default function CanvasView({
               viewHeight={viewSize.height}
               kind={contextMenu.kind}
               node={menuNode}
+              selectedNodes={contextMenu.kind === 'node' ? nodes.filter(n => selectedIds.has(n.id)) : undefined}
               nodeHasEdges={nodeHasEdges}
               nodeHasParams={nodeHasParams}
               canUndo={history.past.length > 0}
@@ -2615,6 +2448,9 @@ export default function CanvasView({
               onPreviewNode={handlePreview}
               onReferenceToGenerator={handleReferenceToGenerator}
               onGenerateNode={handleGenerate}
+              onGenerateNodes={ids => {
+                for (const id of ids) handleGenerate(id);
+              }}
               onCancelGenerateNode={handleCancelGenerate}
               onToggleNodeParams={id => {
                 const target = nodesRef.current.find(n => n.id === id);

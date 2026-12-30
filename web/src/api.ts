@@ -1713,6 +1713,17 @@ export async function submitCanvasGeneration(
   });
 }
 
+/** 由服务端把任务绑定到画布节点执行，并负责状态/产物回写，不依赖页面是否仍打开 */
+export async function runCanvasNode(
+  canvasId: string,
+  nodeId: string,
+): Promise<{ ok: boolean; canvasId: string; nodeId: string; taskId: string; status: string }> {
+  return http(
+    `/api/canvases/${encodeURIComponent(canvasId)}/nodes/${encodeURIComponent(nodeId)}/run`,
+    { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' },
+  );
+}
+
 /** 订阅单个统一任务的独立 SSE 事件流 */
 export function openTaskEvents(
   taskId: string,

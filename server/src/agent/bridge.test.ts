@@ -335,6 +335,13 @@ describe('Agent Bridge', () => {
     const skillPath = spawnArgs[skillIndex + 1];
     expect(skillPath).toMatch(/\.pi\/skills\/director-copilot\/SKILL\.md$/);
     expect(skillPath && existsSync(skillPath)).toBe(true);
+    const appendIdx = spawnArgs.indexOf('--append-system-prompt');
+    expect(appendIdx).toBeGreaterThan(-1);
+    const appendedPrompt = spawnArgs[appendIdx + 1] ?? '';
+    expect(appendedPrompt).toContain('# 项目协议（director-copilot）');
+    expect(appendedPrompt).toContain('skill.read');
+    expect(appendedPrompt).toContain('short-video-script');
+    expect(appendedPrompt).toContain('moody-h3-prompt-writing');
     expect(spawnArgs).not.toContain('--model');
     expect(events).toContainEqual({ type: 'text', delta: '首字' });
     expect(child.kill).toHaveBeenCalledWith('SIGTERM');

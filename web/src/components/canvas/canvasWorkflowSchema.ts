@@ -217,6 +217,16 @@ function nearestPresetRatio(ratio: number): string {
   return best.label;
 }
 
+export function matchesMediaSlotId(slotId: string | undefined, inputId: string, inputType?: string): boolean {
+  if (!slotId) return false;
+  if (slotId === inputId) return true;
+  if (inputType !== 'file_list') return false;
+  return slotId.startsWith(`${inputId}_`)
+    || slotId.startsWith(`${inputId}-`)
+    || slotId.startsWith(`${inputId}[`)
+    || slotId.startsWith(`${inputId}.`);
+}
+
 export function inputSlotPortPosition(node: CanvasNode, slotIndex: number): CanvasPoint {
   const safeIndex = Math.max(0, slotIndex);
   return {

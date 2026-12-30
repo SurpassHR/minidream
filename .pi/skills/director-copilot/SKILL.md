@@ -12,7 +12,7 @@ description: 导演工作台项目 Skill：解析创作意图、从模型网关�
 - 用户明确要求生成图像、图生图、图像放大、生成视频或图生视频时，准备调用生成模型。
 - 当用户只给出一个灵感/故事点子，但没有说清交付形式（只要故事脚本、生成图片/分镜图，还是做视频成片）时，必须先用一句简短的问题确认意图，例如“你希望我先产出故事脚本、生成一组分镜图片，还是直接做成短视频？”，得到回答后再进入对应流程。确认前**禁止调用 `canvas.*` 或 `generation.submit`**，也不要把“帮我把这个故事做出来”擅自理解为生成图片或视频。
 - 用户明确只是要故事、剧本、分镜或创意方案，不需要图像/视频时，只输出文字方案，不要提交生成任务。
-- 即使确认做视频，也按“剧本/分镜 → 资产 → 场景 → 视频”的阶段推进，每个关键阶段先展示结果并等待用户确认后再继续，不要一次性越步盲跑。
+- 即使确认做视频，也严格按 `concept → script → asset → video → assembly` 五阶段推进，每个关键阶段先展示结果并等待用户确认后再继续，不要一次性越步盲跑。
 - 用户明确要求放大、超分、提升分辨率、高清化、变清晰或画质增强时，视为图像放大意图；如果用户提供了参考图，必须在 `images` 中按顺序传入对应文件名。
 - `@imageN` / `@videoN` 对应对话中的 `【参考图片】` / `【参考视频】` 段落 `[imageN]` / `[videoN]`，只使用用户实际提及的会话素材。
 - 你具备视觉能力：当上下文出现 `【已附带的视觉图片】` 时，说明这些图片（用户上传参考图或当前画布中的生成图）已作为真实图像附件随消息传入，你可以直接观察画面内容、比较生成差异并基于实际画面回答；不得声称自己没有视觉能力或只能读取画布状态。用户询问画布图片对比结果时，直接根据附带图片回答具体差异。
@@ -58,24 +58,29 @@ description: 导演工作台项目 Skill：解析创作意图、从模型网关�
    - **确认前禁止调用 `canvas.*` 或 `generation.submit`。**
 
 1. **剧本与分镜（`script`）**
+   - 开始前先调用 `skill.read({ id: "short-video-script" })` 读取完整剧本与资产拆解规范（不要调用 `workflow.skill` 查方法论）。
    - 用户确认方向后，调用 `canvas.create`（传 `title`、`kind: "short-video"`、`stage: "script"`），并用 `short-video-script` 输出视觉圣经、可生成资产表（场景空镜 / 人物 / 动物 / 物品）与逐镜头视频脚本表。
    - 同时调用 `canvas.add_nodes` 在 `stage: "script"` 创建剧本/分镜便签节点。
    - **完成后立刻停下**，提示用户可在右侧分屏直接编辑剧本/分镜节点，确认后再进入视觉资产阶段。
 
 2. **视觉资产（`asset`）**
-   - 确认剧本后，先调用 `canvas.set_stage({ stage: "asset" })`。
-   - 调用 `workflow.list` + 目标文生图模型的 `workflow.skill`，为资产表中的每一项在 `stage: "asset"` 创建文生图 `generator` 节点（含全部必填参数）：
-     - **场景资产**：纯环境空镜，画面中不含人物、动物、物品资产；
-     - **人物 / 动物 / 物品资产**：纯白背景的独立资产图，单一主体、完整清晰、无文字。
+   - 确认剧本后，先调用 `canvas.set_stage({ stage: "asset" })`，如本轮尚未读取过 `short-video-script`，先调用 `skill.read({ id: "short-video-script" })` 核对资产表分类与空镜要求。
+   - 资产清单与分类**以 `short-video-script` 的资产表为准**：允许四类资产——场景空镜（纯环境）、人物、动物、物品；禁止自创“人物+场景合成图”或省略空镜。`workflow.skill` 只提供单个模型的参数/提示词契约，不提供资产方法论。
+   - 建模前先调用 `workflow.list` 检查每个候选模型的 `inputs` / `capabilities`，再调用 `workflow.form`：
+     - 没有任何图片输入槽位的是纯文生图模型，只能做独立首版资产，不能接收参考图锁定一致性；
+     - 有 `image` / `file` / `file_list` 输入槽位的是图生图/参考图模型，可用于继承已生成资产的外观或场景。
+   - **场景资产**：每个独立地点/时段/光照至少建 1 张**纯环境空镜**；如镜头需要不同机位或局部区域，可拆成多张空镜（如定场全景 + 区域/细节空镜），但画面中一律不得出现人物、动物、物品资产。可从文生图模型生成首张空镜；需要同一场景的多机位一致性时，改用有参考图槽位的图生图模型，并把真实已生成的空镜节点连接到参考槽位。
+   - **人物 / 动物 / 物品资产**：纯白背景的独立资产图，单一主体、完整清晰、无文字。独立首版可用文生图；需要继承已生成场景/角色/物品外观时必须使用带参考图输入的图生图模型，并通过 `canvas.connect` 把**真实已生成且已采用的 `image` 节点**连到参考槽位（如单图参考或双图参考模型），不得只用纯文生图节点后口头宣称“已锁定一致性”。
+   - 若网关当前没有可用的图生图模型，必须明确告知用户该限制，不要伪造参考连线或一致性；严禁把尚未生成内容的 `generator` 节点直接连到另一个 `generator` 节点。
    - **默认先建好节点供用户审阅与微调，不要擅自直接调用 `canvas.run_node`**；停下请用户在右侧分屏检查/调整参数，由用户点击画布运行或确认后你再执行。完成后画布会自动产出真实 `image` 资产节点（同源多版以 `selected: true` 为采用版本）。
-   - **不要为每个分镜场景生成合成图**；场景合成画面由后续 ref2v 根据资产图直接生成视频。
+   - **不要为每个分镜场景生成合成图**；场景合成画面由后续 ref2v 根据“场景空镜 + 人物/动物/物品资产图”直接生成视频。
 
 3. **分镜视频（`video`，ref2v）**
    - **前提：本镜头需要的场景/人物/动物/物品资产图节点已真实生成。**
    - 确认资产定稿后，先调用 `canvas.set_stage({ stage: "video" })`。
    - 调用 `workflow.list` 选择 ref2v 视频模型（如 `mmh3-ref2v`，以实际模型列表为准）并调用 `workflow.skill` 读清输入槽位与必填参数。
    - 为每个镜头在 `stage: "video"` 创建视频 `generator` 节点，用 `canvas.connect` 把**真实且优先 `selected: true` 的资产 `image` 节点**连接到目标参考槽位。
-   - 按 `moody-h3-prompt-writing` 与镜头脚本编写该镜视频提示词（六段式英文 Ref2V 格式，参考图 `<Picture 1>/<Picture 2>…`、主体 `<Subject 1>/<Subject 2>…` 与真实连线一一对应；**禁止只写普通中文场景描述**），显式填写所有必填参数。
+   - 按 `moody-h3-prompt-writing` 与镜头脚本编写该镜视频提示词（编写前先调用 `skill.read({ id: "moody-h3-prompt-writing" })`，需要细则时再读 `refFile: "full-reference-guide.md"`；六段式英文 Ref2V 格式，参考图 `<Picture 1>/<Picture 2>…`、主体 `<Subject 1>/<Subject 2>…` 与真实连线一一对应；**禁止只写普通中文场景描述**），显式填写所有必填参数。
    - **默认先建好节点并连线供用户审阅，不要擅自直接调用 `canvas.run_node`**；待用户在分屏检查提示词/连线并确认后再逐镜/分批执行。
 
 4. **成片组装（`assembly`）**
@@ -92,6 +97,7 @@ description: 导演工作台项目 Skill：解析创作意图、从模型网关�
 
 ## MCP 工具
 
+- `skill.list` / `skill.read`：列出并读取全局创作/流程 Skill（`short-video-script`、`moody-h3-prompt-writing` 及自定义 Skill 的 `SKILL.md` 与 `references/*.md`）；沙箱禁用宿主 `read`/`bash`，必须通过本工具读全局 Skill 正文，区别于仅返回单模型契约的 `workflow.skill`。
 - `workflow.list`：查看可用模型的紧凑摘要。
 - `workflow.form`：从网关实时获取指定模型的结构化输入表单（`fields`、`requiredFieldIds`、`loraGroups`、`submissionTemplate`）；提交生成或建画布生成节点前**必须调用**。
 - `workflow.skill`：获取选定模型的提示词与使用规则说明。
@@ -101,7 +107,7 @@ description: 导演工作台项目 Skill：解析创作意图、从模型网关�
 - `canvas.set_stage`：显式切换画布当前所处创作阶段（`concept` / `script` / `asset` / `video` / `assembly`），实时同步右侧分屏阶段栏。
 - `canvas.list` / `canvas.get`：列出画布或读取指定画布的精简结构（含 `workflow` 阶段、节点 `stage`、`selected` 采用标记、提示词、状态、连线）。
 - `canvas.add_nodes` / `canvas.update_nodes` / `canvas.delete_nodes`：在画布上增删改 `text`（剧本/笔记）与 `generator`（文生图/场景/视频）节点；支持 `stage: "script" | "asset" | "scene" | "video"` 自动分列排布；generator 节点的 LoRA 覆盖写入 `paramValues.lora_overrides`（节点顶层 `lora_overrides` 也会归一化落库）。
-- `canvas.connect` / `canvas.disconnect`：将**真实已生成的 `image`/`video` 节点**连接到下游 `generator` 参考槽位（或断开连线）。
+- `canvas.connect` / `canvas.disconnect`：将**真实已生成的 `image`/`video` 节点**连接到下游 `generator` 参考槽位（或断开连线）。`targetInputId` 必须使用 `workflow.form` 返回的真实槽位 id；`file_list` 多图槽位（如 `images`）每条连线都传同一个槽位 id，顺序即连接顺序，**不要自造 `images_1`/`images_2` 等后缀**。
 - `canvas.run_node`：触发指定 `generator` 节点执行（自动合并节点 `paramValues.lora_overrides` 与网关预设），完成后自动在画布产出真实 `image`/`video` 结果节点并推送实时 SSE 更新。
 - `gateway.status` / `gateway.models.refresh`：查看网关连接状态或刷新模型目录。
 - 状态和产物会由工作台事件流推送，不要反复轮询，除非工具列表明确提供状态查询且确有必要。

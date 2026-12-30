@@ -340,6 +340,16 @@ interface CanvasMediaInputArg {
   filename?: string;
 }
 
+function matchesMediaSlotId(slotId: string | undefined, inputId: string, inputType?: string): boolean {
+  if (!slotId) return false;
+  if (slotId === inputId) return true;
+  if (inputType !== 'file_list') return false;
+  return slotId.startsWith(`${inputId}_`)
+    || slotId.startsWith(`${inputId}-`)
+    || slotId.startsWith(`${inputId}[`)
+    || slotId.startsWith(`${inputId}.`);
+}
+
 async function submitCanvasNodeTask(input: {
   workflowId: string;
   prompt?: string;
@@ -391,17 +401,18 @@ async function submitCanvasNodeTask(input: {
         value = media.url;
       }
       if (!value) continue;
-      const slotDef = fileSlots.find(slot => slot.id === slotKey);
+      let slotDef = fileSlots.find(slot => matchesMediaSlotId(slotKey, slot.id, slot.type));
       const isListSlot = slotDef?.type === 'file_list';
-      let targetSlot = slotKey;
-      if (!slotDef || (!isListSlot && usedSlots.has(slotKey))) {
+      let targetSlot = slotDef?.id ?? slotKey;
+      if (!slotDef || (!isListSlot && usedSlots.has(targetSlot))) {
         const next = fileSlots.find(slot => slot.kind === kind && !usedSlots.has(slot.id))
           ?? fileSlots.find(slot => slot.kind === kind && slot.type === 'file_list');
         if (!next) continue;
+        slotDef = next;
         targetSlot = next.id;
       }
       usedSlots.add(targetSlot);
-      if (isListSlot) files[targetSlot] = [...(files[targetSlot] ?? []), value];
+      if (slotDef?.type === 'file_list') files[targetSlot] = [...(files[targetSlot] ?? []), value];
       else files[targetSlot] = [value];
     }
   }
@@ -458,6 +469,135 @@ function saveAndBroadcastCanvas(doc: CanvasDocument, nextNodes: unknown[], nextE
   broadcastCanvas(doc.id, { type: 'canvas:updated', canvas: saved });
   return saved;
 }
+
+async function runCanvasNodeTask(
+  canvasId: string,
+  nodeId: string,
+  sessionId?: string,
+): Promise<{ taskId: string; status: string }> {
+  const doc = canvasStore.get(canvasId);
+  if (!doc) throw new Error(`画布不存在: ${canvasId}`);
+  const nodes = doc.nodes as AnyCanvasNode[];
+  const edges = doc.edges as AnyCanvasEdge[];
+  const genNode = nodes.find(n => n.id === nodeId);
+  if (!genNode || genNode.kind !== 'generator') {
+    throw new Error(`找不到 generator 节点: ${nodeId}`);
+  }
+  const workflowId = String(genNode.workflowId || genNode.model || '').trim();
+  const nodeMap = new Map(nodes.map(n => [n.id, n]));
+  const mediaInputs: Record<string, CanvasMediaInputArg | CanvasMediaInputArg[]> = {};
+  for (const edge of edges) {
+    if (edge.targetId !== nodeId || edge.kind !== 'reference') continue;
+    const src = nodeMap.get(edge.sourceId);
+    if (!src || (src.kind !== 'image' && src.kind !== 'video')) continue;
+    const slotId = edge.targetInputId || `ref_${src.id}`;
+    const draftMatch = typeof src.url === 'string' ? /^\/api\/drafts\/([\w-]+)\/file$/.exec(src.url) : null;
+    const item: CanvasMediaInputArg = {
+      kind: src.kind,
+      draftId: src.assetId ?? draftMatch?.[1],
+      url: typeof src.url === 'string' && !src.url.startsWith('data:') ? src.url : undefined,
+      dataUrl: typeof src.url === 'string' && src.url.startsWith('data:') ? src.url : undefined,
+      filename: src.title,
+    };
+    const prev = mediaInputs[slotId];
+    if (Array.isArray(prev)) prev.push(item);
+    else if (prev) mediaInputs[slotId] = [prev, item];
+    else mediaInputs[slotId] = item;
+  }
+
+  const task = await submitCanvasNodeTask({
+    workflowId,
+    prompt: typeof genNode.prompt === 'string' ? genNode.prompt : '',
+    textInputs: genNode.textInputs && typeof genNode.textInputs === 'object' ? genNode.textInputs : undefined,
+    params: genNode.paramValues && typeof genNode.paramValues === 'object' ? genNode.paramValues : undefined,
+    ratio: typeof genNode.ratio === 'string' ? genNode.ratio : undefined,
+    mediaInputs,
+  });
+
+  const runningNodes = nodes.map(n =>
+    n.id === nodeId ? { ...n, status: 'queued', progress: 5, activeTaskId: task.id, error: undefined } : n,
+  );
+  const saved = saveAndBroadcastCanvas(doc, runningNodes, edges);
+  attachCanvasToSession(sessionId, saved);
+
+  let settled = false;
+  let unsubscribe = () => undefined as void;
+  const finishTask = (event: string, updatedTask: TaskItem) => {
+    if (settled) return;
+    if (event !== 'completed' && event !== 'failed' && event !== 'canceled') {
+      const latest = canvasStore.get(canvasId);
+      if (!latest) return;
+      const activeStage = updatedTask.stages?.find(stage => stage.status === 'active');
+      const rawProgress = typeof activeStage?.progress === 'number' && Number.isFinite(activeStage.progress)
+        ? activeStage.progress
+        : typeof activeStage?.step === 'number' && typeof activeStage?.totalSteps === 'number' && activeStage.totalSteps > 0
+          ? (activeStage.step / activeStage.totalSteps) * 100
+          : updatedTask.status === 'running' ? 5 : 0;
+      const progress = Math.max(0, Math.min(99, Math.round(rawProgress)));
+      const nextStatus = updatedTask.status === 'running' ? 'running' : 'queued';
+      const currentNode = (latest.nodes as AnyCanvasNode[]).find(n => n.id === nodeId);
+      if (!currentNode || (currentNode.status === nextStatus && Math.abs((Number(currentNode.progress) || 0) - progress) < 1)) {
+        return;
+      }
+      const latestNodes = (latest.nodes as AnyCanvasNode[]).map(n =>
+        n.id === nodeId ? { ...n, status: nextStatus, progress, activeTaskId: updatedTask.id } : n,
+      );
+      saveAndBroadcastCanvas(latest, latestNodes, latest.edges);
+      return;
+    }
+    settled = true;
+    unsubscribe();
+    const latest = canvasStore.get(canvasId);
+    if (!latest) return;
+    if (event === 'completed') {
+      const appended = appendTaskOutputsToCanvas(
+        latest.nodes as AnyCanvasNode[],
+        latest.edges as AnyCanvasEdge[],
+        nodeId,
+        updatedTask,
+      );
+      saveAndBroadcastCanvas(latest, appended.nodes, appended.edges);
+    } else if (event === 'failed') {
+      const failedNodes = (latest.nodes as AnyCanvasNode[]).map(n =>
+        n.id === nodeId
+          ? { ...n, status: 'idle', progress: 0, activeTaskId: undefined, error: updatedTask.error || '生成失败' }
+          : n,
+      );
+      saveAndBroadcastCanvas(latest, failedNodes, latest.edges);
+    } else {
+      const canceledNodes = (latest.nodes as AnyCanvasNode[]).map(n =>
+        n.id === nodeId ? { ...n, status: 'idle', progress: 0, activeTaskId: undefined } : n,
+      );
+      saveAndBroadcastCanvas(latest, canceledNodes, latest.edges);
+    }
+  };
+  unsubscribe = taskQueue.subscribeTask(task.id, (event, updatedTask) => {
+    finishTask(event, updatedTask);
+  });
+  const currentTask = taskQueue.get(task.id);
+  if (currentTask && currentTask.status !== 'queued' && currentTask.status !== 'running') {
+    finishTask(currentTask.status, currentTask);
+  } else if (currentTask) {
+    finishTask('updated', currentTask);
+  }
+
+  return { taskId: task.id, status: task.status };
+}
+
+app.post('/api/canvases/:id/nodes/:nodeId/run', async (req, res) => {
+  const sessionId = typeof (req.body as { sessionId?: unknown } | undefined)?.sessionId === 'string'
+    ? (req.body as { sessionId: string }).sessionId.trim() || undefined
+    : undefined;
+  try {
+    const result = await runCanvasNodeTask(req.params.id, req.params.nodeId, sessionId);
+    res.json({ ok: true, canvasId: req.params.id, nodeId: req.params.nodeId, ...result });
+  } catch (error) {
+    const code = typeof (error as { statusCode?: number }).statusCode === 'number'
+      ? (error as { statusCode: number }).statusCode
+      : 400;
+    res.status(code).json({ error: (error as Error).message });
+  }
+});
 
 export const mcpServer: McpServerInstance = createDirectorMCPServer(
   taskQueue,
@@ -530,7 +670,34 @@ export const mcpServer: McpServerInstance = createDirectorMCPServer(
       },
       connect: async (id, links, sessionId) => {
         const doc = ensureCanvasDoc(id);
-        const res = connectCanvasNodes(doc.nodes as AnyCanvasNode[], doc.edges as AnyCanvasEdge[], links);
+        const nodes = doc.nodes as AnyCanvasNode[];
+        const specs = await getWorkflows().catch(() => [] as WorkflowSpec[]);
+        const normalizedLinks = links.map(link => {
+          const target = nodes.find(n => n.id === link.targetId);
+          if (!target || target.kind !== 'generator') return link;
+          const workflowId = String(target.workflowId || target.model || '').trim();
+          const spec = specs.find(item => item.id === workflowId);
+          const mediaInputs = (spec?.inputs ?? [])
+            .filter(input => !input.hidden && (input.kind === 'image' || input.kind === 'video'))
+            .map(input => ({ id: input.id, type: input.type }));
+          if (mediaInputs.length === 0) return link;
+          const rawSlotId = link.targetInputId?.trim();
+          if (!rawSlotId) return link;
+          const exact = mediaInputs.find(input => input.id === rawSlotId);
+          if (exact) {
+            return { ...link, targetInputId: exact.id, append: link.append || exact.type === 'file_list' };
+          }
+          const matched = [...mediaInputs]
+            .sort((a, b) => b.id.length - a.id.length)
+            .find(input => matchesMediaSlotId(rawSlotId, input.id, input.type));
+          if (matched) {
+            return { ...link, targetInputId: matched.id, append: link.append || matched.type === 'file_list' };
+          }
+          throw new Error(
+            `目标节点「${target.title || target.id}」不存在输入槽位 "${rawSlotId}"；可用槽位：${mediaInputs.map(input => input.id).join('、')}（多图 file_list 槽位统一使用槽位 id，不要加 _1/_2 后缀）`,
+          );
+        });
+        const res = connectCanvasNodes(doc.nodes as AnyCanvasNode[], doc.edges as AnyCanvasEdge[], normalizedLinks);
         const canvas = saveAndBroadcastCanvas(doc, doc.nodes, res.edges);
         attachCanvasToSession(sessionId, canvas);
         return { canvas, connected: res.connected };
@@ -542,86 +709,7 @@ export const mcpServer: McpServerInstance = createDirectorMCPServer(
         attachCanvasToSession(sessionId, canvas);
         return { canvas, removed: res.removed };
       },
-      runNode: async (id, nodeId, sessionId) => {
-        const doc = canvasStore.get(id);
-        if (!doc) throw new Error(`画布不存在: ${id}`);
-        const nodes = doc.nodes as AnyCanvasNode[];
-        const edges = doc.edges as AnyCanvasEdge[];
-        const genNode = nodes.find(n => n.id === nodeId);
-        if (!genNode || genNode.kind !== 'generator') {
-          throw new Error(`找不到 generator 节点: ${nodeId}`);
-        }
-        const workflowId = String(genNode.workflowId || genNode.model || '').trim();
-        const nodeMap = new Map(nodes.map(n => [n.id, n]));
-        const mediaInputs: Record<string, CanvasMediaInputArg | CanvasMediaInputArg[]> = {};
-        for (const edge of edges) {
-          if (edge.targetId !== nodeId || edge.kind !== 'reference') continue;
-          const src = nodeMap.get(edge.sourceId);
-          if (!src || (src.kind !== 'image' && src.kind !== 'video')) continue;
-          const slotId = edge.targetInputId || `ref_${src.id}`;
-          const draftMatch = typeof src.url === 'string' ? /^\/api\/drafts\/([\w-]+)\/file$/.exec(src.url) : null;
-          const item: CanvasMediaInputArg = {
-            kind: src.kind,
-            draftId: src.assetId ?? draftMatch?.[1],
-            url: typeof src.url === 'string' && !src.url.startsWith('data:') ? src.url : undefined,
-            dataUrl: typeof src.url === 'string' && src.url.startsWith('data:') ? src.url : undefined,
-            filename: src.title,
-          };
-          const prev = mediaInputs[slotId];
-          if (Array.isArray(prev)) prev.push(item);
-          else if (prev) mediaInputs[slotId] = [prev, item];
-          else mediaInputs[slotId] = item;
-        }
-
-        const task = await submitCanvasNodeTask({
-          workflowId,
-          prompt: typeof genNode.prompt === 'string' ? genNode.prompt : '',
-          textInputs: genNode.textInputs && typeof genNode.textInputs === 'object' ? genNode.textInputs : undefined,
-          params: genNode.paramValues && typeof genNode.paramValues === 'object' ? genNode.paramValues : undefined,
-          ratio: typeof genNode.ratio === 'string' ? genNode.ratio : undefined,
-          mediaInputs,
-        });
-
-        const runningNodes = nodes.map(n =>
-          n.id === nodeId ? { ...n, status: 'queued', progress: 5, activeTaskId: task.id, error: undefined } : n,
-        );
-        const saved = saveAndBroadcastCanvas(doc, runningNodes, edges);
-        attachCanvasToSession(sessionId, saved);
-
-        const unsubscribe = taskQueue.subscribeTask(task.id, (event, updatedTask) => {
-          const latest = canvasStore.get(id);
-          if (!latest) {
-            if (event === 'completed' || event === 'failed' || event === 'canceled') unsubscribe();
-            return;
-          }
-          if (event === 'completed') {
-            unsubscribe();
-            const appended = appendTaskOutputsToCanvas(
-              latest.nodes as AnyCanvasNode[],
-              latest.edges as AnyCanvasEdge[],
-              nodeId,
-              updatedTask,
-            );
-            saveAndBroadcastCanvas(latest, appended.nodes, appended.edges);
-          } else if (event === 'failed') {
-            unsubscribe();
-            const failedNodes = (latest.nodes as AnyCanvasNode[]).map(n =>
-              n.id === nodeId
-                ? { ...n, status: 'idle', progress: 0, activeTaskId: undefined, error: updatedTask.error || '生成失败' }
-                : n,
-            );
-            saveAndBroadcastCanvas(latest, failedNodes, latest.edges);
-          } else if (event === 'canceled') {
-            unsubscribe();
-            const canceledNodes = (latest.nodes as AnyCanvasNode[]).map(n =>
-              n.id === nodeId ? { ...n, status: 'idle', progress: 0, activeTaskId: undefined } : n,
-            );
-            saveAndBroadcastCanvas(latest, canceledNodes, latest.edges);
-          }
-        });
-
-        return { taskId: task.id, status: task.status };
-      },
+      runNode: async (id, nodeId, sessionId) => runCanvasNodeTask(id, nodeId, sessionId),
     },
     gateway: {
       status: async () => {

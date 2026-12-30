@@ -212,7 +212,7 @@ function stringArg(args: Record<string, unknown> | undefined, keys: string[]): s
 }
 
 export function describeTraceTool(name: string, args?: Record<string, unknown>): TraceToolDescription {
-  const normalized = name.replace(/^director_/, '').replace(/^[^.]+\.(?=(?:workflow|generation|canvas|gateway)\.)/, '');
+  const normalized = name.replace(/^director_/, '').replace(/^[^.]+\.(?=(?:workflow|generation|canvas|gateway|skill)\.)/, '');
   const filePath = stringArg(args, ['path', 'file_path', 'filePath', 'file']);
   const workflowId = stringArg(args, ['workflowId', 'model']);
   const canvasId = stringArg(args, ['canvasId', 'id', 'title']);
@@ -266,6 +266,24 @@ export function describeTraceTool(name: string, args?: Record<string, unknown>):
         runningKey: 'chat.trace.runningSearch',
         target: stringArg(args, ['pattern', 'query', 'path']),
       };
+    case 'skill.list':
+    case 'skill_list':
+      return {
+        category: 'workflow',
+        verbKey: 'chat.trace.toolSkillList',
+        runningKey: 'chat.trace.runningGeneric',
+      };
+    case 'skill.read':
+    case 'skill_read': {
+      const id = stringArg(args, ['id']);
+      const refFile = stringArg(args, ['refFile']);
+      return {
+        category: 'file-read',
+        verbKey: 'chat.trace.toolSkillRead',
+        runningKey: 'chat.trace.runningRead',
+        target: id ? (refFile ? `${id}/${refFile}` : id) : refFile,
+      };
+    }
     case 'workflow.list':
     case 'workflow_list':
       return {
