@@ -8,16 +8,18 @@ import {
   saveAgentSettings,
   saveGatewaySettings,
   saveStorageSettings,
+  saveUISettings,
   type AgentModel,
   type AgentThinking,
   type ComfyStatus,
   type FabricatedHistoryMessage,
   type WorkflowSpec,
 } from '../api';
+import { applyUiScale, MAX_UI_SCALE, MIN_UI_SCALE, readStoredUiScale } from '../uiScale';
 import SkillsSettingsPanel from './SkillsSettingsPanel';
 import PromptSettingsPanel from './PromptSettingsPanel';
 import type { SettingsPanelHandle } from './settingsPanel';
-import { IconBookOpen, IconBot, IconHardDrive, IconMessageSquareText, IconServer } from './Icons';
+import { IconAppWindow, IconBookOpen, IconBot, IconHardDrive, IconMessageSquareText, IconServer } from './Icons';
 
 interface Category {
   id: string;
@@ -29,6 +31,7 @@ const CATEGORIES: Category[] = [
   { id: 'agent', icon: <IconBot size={16} strokeWidth={1.75} /> },
   { id: 'prompts', icon: <IconMessageSquareText size={16} strokeWidth={1.75} /> },
   { id: 'skills', icon: <IconBookOpen size={16} strokeWidth={1.75} /> },
+  { id: 'ui', icon: <IconAppWindow size={16} strokeWidth={1.75} /> },
   { id: 'storage', icon: <IconHardDrive size={16} strokeWidth={1.75} /> },
 ];
 
@@ -37,8 +40,22 @@ const CATEGORY_KEY: Record<string, string> = {
   agent: 'settings.catAgent',
   skills: 'settings.catSkills',
   prompts: 'settings.catPrompts',
+  ui: 'settings.catUi',
   storage: 'settings.catStorage',
 };
+
+const UI_SLIDER_MAX = 100;
+
+/** 50~100 占左半段、100~200 占右半段，让默认 100% 正好位于滑块中点。 */
+function uiScaleToSliderPosition(scale: number): number {
+  if (scale <= 100) return scale - MIN_UI_SCALE;
+  return 50 + (scale - 100) / 2;
+}
+
+function sliderPositionToUiScale(position: number): number {
+  const value = position <= 50 ? MIN_UI_SCALE + position : 100 + (position - 50) * 2;
+  return Math.min(MAX_UI_SCALE, Math.max(MIN_UI_SCALE, Math.round(value)));
+}
 
 const ROLE_KEY: Record<string, string> = {
   system: 'settings.agent.roleSystem',
@@ -81,6 +98,11 @@ export default function SettingsModal({
   const [storageTip, setStorageTip] = useState<string | null>(null);
   const [storageError, setStorageError] = useState<string | null>(null);
 
+  const [uiScale, setUiScale] = useState<number>(() => readStoredUiScale());
+  const [uiScaleSaved, setUiScaleSaved] = useState<number>(100);
+  const [uiTip, setUiTip] = useState<string | null>(null);
+  const [uiError, setUiError] = useState<string | null>(null);
+
   const [agentModel, setAgentModel] = useState('');
   const [agentThinking, setAgentThinking] = useState<AgentThinking>('minimal');
   const [agentPoll, setAgentPoll] = useState(false);
@@ -113,6 +135,8 @@ export default function SettingsModal({
     setGatewayTip(null);
     setStorageTip(null);
     setStorageError(null);
+    setUiTip(null);
+    setUiError(null);
     setAgentTip(null);
     setAgentError(null);
     setSettingsLoaded(false);
@@ -137,6 +161,10 @@ export default function SettingsModal({
           setOutputDir(s.storage.outputDir);
           setOutputDirSaved(s.storage.outputDir);
         }
+        const savedScale = typeof s.ui?.scale === 'number' ? s.ui.scale : readStoredUiScale();
+        setUiScale(savedScale);
+        setUiScaleSaved(savedScale);
+        applyUiScale(savedScale);
         if (s.agent) {
           setAgentModel(s.agent.model);
           setAgentThinking(s.agent.thinking);
@@ -181,12 +209,13 @@ export default function SettingsModal({
           agentFabricatedEnabled !== agentSaved.fabricatedEnabled ||
           !objEquals(agentFabricated, agentSaved.fabricatedHistory)),
       storage: settingsLoaded && outputDir.trim() !== outputDirSaved,
+      ui: settingsLoaded && uiScale !== uiScaleSaved,
       prompts: promptsDirty,
       skills: skillsDirty,
     }),
-    [settingsLoaded, gatewayUrl, gatewayApiKey, gatewayUrlSaved, gatewayApiKeySaved, agentModel, agentThinking, agentPoll, agentFabricatedEnabled, agentFabricated, agentSaved, outputDir, outputDirSaved, promptsDirty, skillsDirty],
+    [settingsLoaded, gatewayUrl, gatewayApiKey, gatewayUrlSaved, gatewayApiKeySaved, agentModel, agentThinking, agentPoll, agentFabricatedEnabled, agentFabricated, agentSaved, outputDir, outputDirSaved, uiScale, uiScaleSaved, promptsDirty, skillsDirty],
   );
-  const isDirty = dirty.gateway || dirty.agent || dirty.storage || dirty.prompts || dirty.skills;
+  const isDirty = dirty.gateway || dirty.agent || dirty.storage || dirty.ui || dirty.prompts || dirty.skills;
 
   const flashToast = (kind: 'saved' | 'failed') => {
     if (flashTimerRef.current) clearTimeout(flashTimerRef.current);
@@ -262,6 +291,27 @@ export default function SettingsModal({
     }
   };
 
+  const saveUI = async (): Promise<boolean> => {
+    setUiTip(null);
+    setUiError(null);
+    try {
+      const res = await saveUISettings(uiScale);
+      if (!res.ok) {
+        setUiError(res.error ?? t('common.saveFailed'));
+        return false;
+      }
+      const saved = res.ui.scale;
+      setUiScale(saved);
+      setUiScaleSaved(saved);
+      applyUiScale(saved);
+      setUiTip(t('settings.ui.savedTip'));
+      return true;
+    } catch (e) {
+      setUiError((e as Error).message);
+      return false;
+    }
+  };
+
   const saveAgent = async (): Promise<boolean> => {
     setAgentTip(null);
     setAgentError(null);
@@ -304,6 +354,7 @@ export default function SettingsModal({
     if (dirty.gateway) ok = (await saveGateway()) && ok;
     if (dirty.agent) ok = (await saveAgent()) && ok;
     if (dirty.storage) ok = (await saveStorage()) && ok;
+    if (dirty.ui) ok = (await saveUI()) && ok;
     if (dirty.prompts) {
       const saved = (await promptPanelRef.current?.save()) ?? true;
       ok = saved && ok;
@@ -329,7 +380,7 @@ export default function SettingsModal({
         autoSaveTimerRef.current = null;
       }
     };
-  }, [open, settingsLoaded, isDirty, savingAll, gatewayUrl, gatewayApiKey, agentModel, agentThinking, agentPoll, agentFabricatedEnabled, agentFabricated, outputDir, promptsDirty, skillsDirty]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [open, settingsLoaded, isDirty, savingAll, gatewayUrl, gatewayApiKey, agentModel, agentThinking, agentPoll, agentFabricatedEnabled, agentFabricated, outputDir, uiScale, promptsDirty, skillsDirty]); // eslint-disable-line react-hooks/exhaustive-deps
 
   useEffect(() => {
     if (!open) return;
@@ -587,6 +638,58 @@ export default function SettingsModal({
             <div style={{ display: active === 'skills' ? undefined : 'none' }}>
               <SkillsSettingsPanel ref={skillsPanelRef} onDirtyChange={setSkillsDirty} />
             </div>
+
+            {active === 'ui' && (
+              <section className="settings-section">
+                <h3 className="settings-section-title">{t('settings.ui.title')}</h3>
+                <p className="settings-section-desc">{t('settings.ui.desc')}</p>
+                <div className="settings-field">
+                  <div className="settings-range-head">
+                    <span className="settings-label">{t('settings.ui.scale')}</span>
+                    <strong className="settings-range-value">{uiScale}%</strong>
+                  </div>
+                  <input
+                    type="range"
+                    className="settings-range"
+                    min={0}
+                    max={UI_SLIDER_MAX}
+                    step={0.5}
+                    value={uiScaleToSliderPosition(uiScale)}
+                    aria-label={t('settings.ui.scaleAria')}
+                    onChange={e => {
+                      const next = sliderPositionToUiScale(Number(e.target.value));
+                      setUiScale(next);
+                      applyUiScale(next);
+                      setUiTip(null);
+                      setUiError(null);
+                    }}
+                  />
+                  <div className="settings-range-marks" aria-hidden="true">
+                    <span>{MIN_UI_SCALE}%</span>
+                    <span>100%</span>
+                    <span>{MAX_UI_SCALE}%</span>
+                  </div>
+                  <div className="settings-range-actions">
+                    <span className="settings-field-hint">{t('settings.ui.hint')}</span>
+                    <Button
+                      variant="raised"
+                      size="sm"
+                      className="settings-btn"
+                      onClick={() => {
+                        setUiScale(100);
+                        applyUiScale(100);
+                        setUiTip(null);
+                        setUiError(null);
+                      }}
+                    >
+                      {t('settings.ui.reset')}
+                    </Button>
+                  </div>
+                </div>
+                {uiError && <div className="settings-error">{uiError}</div>}
+                {uiTip && <div className="settings-tip">{uiTip}</div>}
+              </section>
+            )}
 
             {active === 'storage' && (
               <section className="settings-section">

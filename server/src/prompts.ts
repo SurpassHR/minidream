@@ -20,8 +20,15 @@ export interface ModelPromptDefaults {
   style?: string;
 }
 
+export interface JailbreakPromptSegment {
+  id: string;
+  content: string;
+}
+
 export interface PromptStore {
   systemPrompt: string;
+  /** 破限提示词：多段追加在系统提示词末尾，留空不生效 */
+  jailbreakPrompts: JailbreakPromptSegment[];
   templates: PromptTemplate[];
   modelDefaults: Record<string, ModelPromptDefaults>;
 }
@@ -45,11 +52,34 @@ function normalizeDefaults(raw: unknown): ModelPromptDefaults {
   };
 }
 
+function normalizeJailbreakPrompts(raw: unknown, legacySingle?: unknown): JailbreakPromptSegment[] {
+  const source = Array.isArray(raw)
+    ? raw
+    : (typeof legacySingle === 'string' && legacySingle.trim() ? [{ id: 'jb-legacy', content: legacySingle }] : []);
+  const result: JailbreakPromptSegment[] = [];
+  const seenIds = new Set<string>();
+  for (const item of source) {
+    const content = typeof item === 'string'
+      ? item
+      : item && typeof item === 'object' && typeof (item as { content?: unknown }).content === 'string'
+        ? (item as { content: string }).content
+        : '';
+    if (!content.trim()) continue;
+    let id = item && typeof item === 'object' && typeof (item as { id?: unknown }).id === 'string'
+      ? (item as { id: string }).id.trim()
+      : '';
+    if (!id || seenIds.has(id)) id = `jb-${randomUUID().slice(0, 8)}`;
+    seenIds.add(id);
+    result.push({ id, content });
+  }
+  return result;
+}
+
 export function readPromptStore(file: string = PROMPTS_FILE): PromptStore {
-  if (!existsSync(file)) return { systemPrompt: '', templates: [], modelDefaults: {} };
+  if (!existsSync(file)) return { systemPrompt: '', jailbreakPrompts: [], templates: [], modelDefaults: {} };
   try {
-    const parsed = JSON.parse(readFileSync(file, 'utf8')) as Partial<PromptStore>;
-    if (!parsed || typeof parsed !== 'object') return { systemPrompt: '', templates: [], modelDefaults: {} };
+    const parsed = JSON.parse(readFileSync(file, 'utf8')) as Partial<PromptStore> & { jailbreakPrompt?: unknown };
+    if (!parsed || typeof parsed !== 'object') return { systemPrompt: '', jailbreakPrompts: [], templates: [], modelDefaults: {} };
     const templates: PromptTemplate[] = Array.isArray(parsed.templates)
       ? parsed.templates
           .filter(item => item && typeof item === 'object' && typeof item.id === 'string' && typeof item.name === 'string' && typeof item.content === 'string')
@@ -71,11 +101,12 @@ export function readPromptStore(file: string = PROMPTS_FILE): PromptStore {
     }
     return {
       systemPrompt: typeof parsed.systemPrompt === 'string' ? parsed.systemPrompt : '',
+      jailbreakPrompts: normalizeJailbreakPrompts(parsed.jailbreakPrompts, parsed.jailbreakPrompt),
       templates,
       modelDefaults,
     };
   } catch {
-    return { systemPrompt: '', templates: [], modelDefaults: {} };
+    return { systemPrompt: '', jailbreakPrompts: [], templates: [], modelDefaults: {} };
   }
 }
 
@@ -90,6 +121,11 @@ function writePromptStore(store: PromptStore, file: string = PROMPTS_FILE): Prom
 export function updateSystemPrompt(content: string, file: string = PROMPTS_FILE): PromptStore {
   const store = readPromptStore(file);
   return writePromptStore({ ...store, systemPrompt: content }, file);
+}
+
+export function updateJailbreakPrompts(input: unknown, file: string = PROMPTS_FILE): PromptStore {
+  const store = readPromptStore(file);
+  return writePromptStore({ ...store, jailbreakPrompts: normalizeJailbreakPrompts(input) }, file);
 }
 
 export function createPromptTemplate(

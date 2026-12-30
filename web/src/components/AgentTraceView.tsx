@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
 import type { TraceItem } from '../api';
 import { describeTraceTool, formatToolPayload, formatTraceDuration, type TraceToolCategory } from '../agentTrace';
+import CodeBlock from './CodeBlock';
 import {
   IconAlertCircle,
   IconChevronRight,
@@ -111,13 +112,13 @@ function TraceToolStep({
           {hasArgs && (
             <div className="trace-detail-section">
               <div className="trace-detail-label">{t('chat.trace.args')}</div>
-              <pre className="trace-detail-code"><code>{formatToolPayload(item.args)}</code></pre>
+              <CodeBlock content={formatToolPayload(item.args)} className="trace-code-block" defaultWrap />
             </div>
           )}
           {hasResult && (
             <div className="trace-detail-section">
               <div className="trace-detail-label">{t('chat.trace.result')}</div>
-              <pre className="trace-detail-code"><code>{formatToolPayload(item.result)}</code></pre>
+              <CodeBlock content={formatToolPayload(item.result)} className="trace-code-block" defaultWrap />
             </div>
           )}
         </div>

@@ -18,6 +18,7 @@ import {
   updateGatewaySettings,
   updateImageGenSettings,
   updateStorageSettings,
+  updateUISettings,
   type AgentSettings,
   type ImageGenSettings,
 } from './settings.js';
@@ -79,6 +80,7 @@ import {
   deletePromptTemplate,
   readPromptStore,
   updateModelPromptDefaults,
+  updateJailbreakPrompts,
   updatePromptTemplate,
   updateSystemPrompt,
 } from './prompts.js';
@@ -1539,6 +1541,7 @@ app.get('/api/settings', (_req, res) => {
     agent: current.agent,
     imageGen: current.imageGen,
     storage: current.storage,
+    ui: current.ui,
   });
 });
 
@@ -1550,6 +1553,7 @@ app.get('/api/prompts', (_req, res) => {
     ...store,
     systemPrompt: resolveAgentSystemPrompt(store.systemPrompt),
     systemPromptIsDefault: !store.systemPrompt.trim(),
+    jailbreakPrompts: store.jailbreakPrompts,
   });
 });
 
@@ -1559,6 +1563,16 @@ app.put('/api/prompts/system', (req, res) => {
     const isDefault = content.trim() === DEFAULT_AGENT_SYSTEM_PROMPT.trim();
     const store = updateSystemPrompt(isDefault ? '' : content, PROMPTS_FILE);
     res.json({ ok: true, systemPrompt: resolveAgentSystemPrompt(store.systemPrompt), systemPromptIsDefault: !store.systemPrompt.trim() });
+  } catch (e) {
+    res.status(400).json({ ok: false, error: (e as Error).message });
+  }
+});
+
+app.put('/api/prompts/jailbreak', (req, res) => {
+  try {
+    const prompts = Array.isArray(req.body?.prompts) ? req.body.prompts : [];
+    const store = updateJailbreakPrompts(prompts, PROMPTS_FILE);
+    res.json({ ok: true, jailbreakPrompts: store.jailbreakPrompts });
   } catch (e) {
     res.status(400).json({ ok: false, error: (e as Error).message });
   }
@@ -1655,6 +1669,16 @@ app.post('/api/settings/storage', (req, res) => {
     const updated = updateStorageSettings(SETTINGS_FILE, { outputDir });
     draftStore.setOutputDir(updated.storage.outputDir);
     res.json({ ok: true, storage: updated.storage });
+  } catch (e) {
+    res.status(400).json({ ok: false, error: (e as Error).message });
+  }
+});
+
+app.post('/api/settings/ui', (req, res) => {
+  try {
+    const scale = typeof req.body?.scale === 'number' ? req.body.scale : Number(req.body?.scale);
+    const updated = updateUISettings(SETTINGS_FILE, { scale });
+    res.json({ ok: true, ui: updated.ui });
   } catch (e) {
     res.status(400).json({ ok: false, error: (e as Error).message });
   }
@@ -2442,6 +2466,7 @@ app.post('/api/canvas/optimize-prompt', async (req, res) => {
       skillContent,
       extraSkills,
       references,
+      extraSystemPrompt: readPromptStore(PROMPTS_FILE).jailbreakPrompts.map(item => item.content).join('\n\n'),
       model: agentModel,
     });
     res.json({ ok: true, prompt: optimized });
@@ -3114,7 +3139,11 @@ app.post('/api/chat', async (req, res) => {
       videos: chatVideos.length > 0 ? chatVideos : undefined,
       context: agentContext,
     });
-    const agentSystemPrompt = resolveAgentSystemPrompt(readPromptStore(PROMPTS_FILE).systemPrompt);
+    const promptStore = readPromptStore(PROMPTS_FILE);
+    const agentSystemPrompt = resolveAgentSystemPrompt(
+      promptStore.systemPrompt,
+      promptStore.jailbreakPrompts.map(item => item.content),
+    );
 
     try {
       await runAgentStream(agentInput, {

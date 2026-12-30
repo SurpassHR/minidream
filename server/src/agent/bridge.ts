@@ -304,6 +304,7 @@ export interface CanvasPromptOptimizeOptions {
   skillContent?: string;
   extraSkills?: Array<{ name: string; dir: string }>;
   references?: Array<{ title: string; kind: 'image' | 'video'; slotLabel?: string }>;
+  extraSystemPrompt?: string;
   model?: string;
   timeoutMs?: number;
 }
@@ -372,6 +373,10 @@ export async function runCanvasPromptOptimizer(
   }
   if (extraSections.length > 0) {
     systemPrompt += `\n\n${extraSections.join('\n\n')}`;
+  }
+  const extraSystemPrompt = typeof opts.extraSystemPrompt === 'string' ? opts.extraSystemPrompt.trim() : '';
+  if (extraSystemPrompt) {
+    systemPrompt += `\n\n${extraSystemPrompt}`;
   }
   args.push('--append-system-prompt', systemPrompt);
 

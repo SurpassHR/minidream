@@ -13,6 +13,11 @@ export interface StorageSettings {
   outputDir: string;
 }
 
+export interface UISettings {
+  /** 界面缩放百分比（50 ~ 200，默认 100） */
+  scale: number;
+}
+
 export type AgentThinking = 'off' | 'minimal' | 'low' | 'medium' | 'high' | 'xhigh' | 'max';
 
 export type FabricatedRole = 'system' | 'user' | 'assistant';
@@ -49,6 +54,7 @@ export interface AppSettings {
   agent: AgentSettings;
   imageGen: ImageGenSettings;
   storage: StorageSettings;
+  ui: UISettings;
 }
 
 export const DEFAULT_GATEWAY_BASE_URL = 'http://127.0.0.1:8788';
@@ -80,6 +86,9 @@ export const DEFAULT_SETTINGS: AppSettings = {
   storage: {
     outputDir: resolve(process.cwd(), 'data/drafts'),
   },
+  ui: {
+    scale: 100,
+  },
 };
 
 function defaultSettings(): AppSettings {
@@ -88,7 +97,18 @@ function defaultSettings(): AppSettings {
     agent: { ...DEFAULT_SETTINGS.agent },
     imageGen: { ...DEFAULT_IMAGE_GEN_SETTINGS },
     storage: { ...DEFAULT_SETTINGS.storage },
+    ui: { ...DEFAULT_SETTINGS.ui },
   };
+}
+
+function normalizeUiScale(value: unknown, fallback = 100): number {
+  const num = typeof value === 'number' ? value : Number(value);
+  if (!Number.isFinite(num)) return fallback;
+  return Math.min(200, Math.max(50, Math.round(num)));
+}
+
+export function clampUiScale(value: unknown, fallback = 100): number {
+  return normalizeUiScale(value, fallback);
 }
 
 function normalizeBaseUrl(value: unknown, fallback: string): string {
@@ -106,6 +126,7 @@ export function readSettings(file: string): AppSettings {
     const agent = data.agent && typeof data.agent === 'object' ? data.agent : {};
     const imageGen = data.imageGen && typeof data.imageGen === 'object' ? data.imageGen : {};
     const storage = data.storage && typeof data.storage === 'object' ? data.storage : {};
+    const ui = data.ui && typeof data.ui === 'object' ? data.ui : {};
     const fabricatedHistory = normalizeFabricatedHistory(agent.fabricatedHistory);
     const rawApiKey = typeof gateway.apiKey === 'string' ? gateway.apiKey.trim() : '';
     return {
@@ -153,6 +174,9 @@ export function readSettings(file: string): AppSettings {
           typeof storage.outputDir === 'string' && isAbsolute(storage.outputDir.trim())
             ? storage.outputDir.trim()
             : DEFAULT_SETTINGS.storage.outputDir,
+      },
+      ui: {
+        scale: normalizeUiScale(ui.scale, DEFAULT_SETTINGS.ui.scale),
       },
     };
   } catch {
@@ -242,5 +266,14 @@ export function updateStorageSettings(file: string, storage: Partial<StorageSett
   return writeSettings(file, {
     ...current,
     storage: { ...current.storage, outputDir },
+  });
+}
+
+export function updateUISettings(file: string, ui: Partial<UISettings>): AppSettings {
+  const current = readSettings(file);
+  const scale = normalizeUiScale(ui.scale, current.ui.scale);
+  return writeSettings(file, {
+    ...current,
+    ui: { ...current.ui, scale },
   });
 }

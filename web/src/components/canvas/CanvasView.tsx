@@ -72,6 +72,7 @@ import {
   nodeMediaKind,
 } from './customNodes';
 import type { SessionAsset } from '../../sessionAssets';
+import { getUiScaleFactor } from '../../uiScale';
 import {
   defaultParamValues,
   extractWorkflowSchema,
@@ -695,16 +696,22 @@ export default function CanvasView({
       }
       e.preventDefault();
       const rect = el.getBoundingClientRect();
+      const uiScale = getUiScaleFactor();
       const shouldPan = e.shiftKey || (!e.ctrlKey && !e.metaKey && Math.abs(e.deltaX) > 2);
       if (shouldPan) {
-        const dx = e.shiftKey && e.deltaX === 0 ? -e.deltaY : -e.deltaX;
-        const dy = e.shiftKey && e.deltaX === 0 ? 0 : -e.deltaY;
+        const dx = (e.shiftKey && e.deltaX === 0 ? -e.deltaY : -e.deltaX) / uiScale;
+        const dy = (e.shiftKey && e.deltaX === 0 ? 0 : -e.deltaY) / uiScale;
         setViewport(prev => ({ ...prev, x: prev.x + dx, y: prev.y + dy }));
         return;
       }
       const factor = e.deltaY < 0 ? 1.09 : 0.92;
       setViewport(prev =>
-        zoomAroundPoint(prev, prev.scale * factor, e.clientX - rect.left, e.clientY - rect.top),
+        zoomAroundPoint(
+          prev,
+          prev.scale * factor,
+          (e.clientX - rect.left) / uiScale,
+          (e.clientY - rect.top) / uiScale,
+        ),
       );
     };
     el.addEventListener('wheel', onWheel, { passive: false });
@@ -912,10 +919,11 @@ export default function CanvasView({
       setSelectedIds(next);
       setSelectedEdgeId(null);
     }
+    const uiScale = getUiScaleFactor();
     setContextMenu({
       kind: 'node',
-      x: e.clientX - rect.left,
-      y: e.clientY - rect.top,
+      x: (e.clientX - rect.left) / uiScale,
+      y: (e.clientY - rect.top) / uiScale,
       nodeId,
     });
   }, []);
@@ -1184,11 +1192,10 @@ export default function CanvasView({
         e.preventDefault();
         const el = viewportRef.current;
         if (el) {
-          const rect = el.getBoundingClientRect();
           setContextMenu(null);
           setQuickAdd({
-            x: Math.round(rect.width / 2 - 150),
-            y: Math.round(rect.height / 2 - 160),
+            x: Math.round(el.clientWidth / 2 - 150),
+            y: Math.round(el.clientHeight / 2 - 160),
             world: getViewportCenterWorld(),
           });
         }
@@ -1278,7 +1285,8 @@ export default function CanvasView({
     el.setPointerCapture(e.pointerId);
     const rect = el.getBoundingClientRect();
     const startWorld = screenToWorld(e.clientX, e.clientY, rect, viewport);
-    const startScreen = { x: e.clientX - rect.left, y: e.clientY - rect.top };
+    const uiScale = getUiScaleFactor();
+    const startScreen = { x: (e.clientX - rect.left) / uiScale, y: (e.clientY - rect.top) / uiScale };
     const additive = e.shiftKey;
     const baseSelected = additive ? new Set(selectedIds) : new Set<string>();
     if (!additive) {
@@ -1699,19 +1707,21 @@ export default function CanvasView({
     if (!drag) return;
 
     if (drag.kind === 'pan') {
+      const uiScale = getUiScaleFactor();
       setViewport(prev => ({
         ...prev,
-        x: drag.originX + (ptr.clientX - drag.startX),
-        y: drag.originY + (ptr.clientY - drag.startY),
+        x: drag.originX + (ptr.clientX - drag.startX) / uiScale,
+        y: drag.originY + (ptr.clientY - drag.startY) / uiScale,
       }));
       return;
     }
 
+    const uiScale = getUiScaleFactor();
     const world = screenToWorld(ptr.clientX, ptr.clientY, rect, viewportStateRef.current);
 
     if (drag.kind === 'marquee') {
-      const curScreenX = ptr.clientX - rect.left;
-      const curScreenY = ptr.clientY - rect.top;
+      const curScreenX = (ptr.clientX - rect.left) / uiScale;
+      const curScreenY = (ptr.clientY - rect.top) / uiScale;
       const left = Math.min(drag.startScreen.x, curScreenX);
       const top = Math.min(drag.startScreen.y, curScreenY);
       const width = Math.abs(curScreenX - drag.startScreen.x);
@@ -2473,10 +2483,11 @@ export default function CanvasView({
           const el = viewportRef.current;
           if (!el) return;
           const rect = el.getBoundingClientRect();
+          const uiScale = getUiScaleFactor();
           setContextMenu(null);
           setQuickAdd({
-            x: e.clientX - rect.left,
-            y: e.clientY - rect.top,
+            x: (e.clientX - rect.left) / uiScale,
+            y: (e.clientY - rect.top) / uiScale,
             world: screenToWorld(e.clientX, e.clientY, rect, viewportStateRef.current),
           });
         }}
@@ -2494,11 +2505,12 @@ export default function CanvasView({
           const el = viewportRef.current;
           if (!el) return;
           const rect = el.getBoundingClientRect();
+          const uiScale = getUiScaleFactor();
           setQuickAdd(null);
           setContextMenu({
             kind: 'canvas',
-            x: e.clientX - rect.left,
-            y: e.clientY - rect.top,
+            x: (e.clientX - rect.left) / uiScale,
+            y: (e.clientY - rect.top) / uiScale,
             world: screenToWorld(e.clientX, e.clientY, rect, viewportStateRef.current),
           });
         }}
@@ -2558,14 +2570,15 @@ export default function CanvasView({
                       const el = viewportRef.current;
                       if (!el) return;
                       const rect = el.getBoundingClientRect();
+                      const uiScale = getUiScaleFactor();
                       setQuickAdd(null);
                       setSelectedIds(new Set());
                       setSelectedEdgeId(edge.id);
                       selectedEdgeIdRef.current = edge.id;
                       setContextMenu({
                         kind: 'edge',
-                        x: e.clientX - rect.left,
-                        y: e.clientY - rect.top,
+                        x: (e.clientX - rect.left) / uiScale,
+                        y: (e.clientY - rect.top) / uiScale,
                         edgeId: edge.id,
                       });
                     }}

@@ -898,6 +898,14 @@ export interface PluginLoraItem {
 /** 插件参数配置值：单值 / 多选字符串数组 / 多选带强度数组 */
 export type PluginConfigValue = string | string[] | PluginLoraItem[];
 
+export interface StorageSettings {
+  outputDir: string;
+}
+
+export interface UISettings {
+  scale: number;
+}
+
 export interface AppSettings {
   gateway: {
     baseUrl: string;
@@ -906,6 +914,7 @@ export interface AppSettings {
   agent?: AgentSettings;
   imageGen?: ImageGenSettings;
   storage?: StorageSettings;
+  ui?: UISettings;
 }
 
 export async function savePluginsSettings(
@@ -944,6 +953,14 @@ export async function saveStorageSettings(outputDir: string): Promise<{ ok: bool
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ outputDir }),
+  });
+}
+
+export async function saveUISettings(scale: number): Promise<{ ok: boolean; ui: UISettings; error?: string }> {
+  return http('/api/settings/ui', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ scale }),
   });
 }
 
@@ -1888,9 +1905,15 @@ export interface ModelPromptDefaults {
   style?: string;
 }
 
+export interface JailbreakPromptSegment {
+  id: string;
+  content: string;
+}
+
 export interface PromptStore {
   systemPrompt: string;
   systemPromptIsDefault?: boolean;
+  jailbreakPrompts?: JailbreakPromptSegment[];
   templates: PromptTemplate[];
   modelDefaults: Record<string, ModelPromptDefaults>;
 }
@@ -1904,6 +1927,16 @@ export async function saveSystemPrompt(content: string): Promise<{ ok: boolean; 
     method: 'PUT',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ content }),
+  });
+}
+
+export async function saveJailbreakPrompts(
+  prompts: Array<{ id?: string; content: string }>,
+): Promise<{ ok: boolean; jailbreakPrompts: JailbreakPromptSegment[] }> {
+  return http('/api/prompts/jailbreak', {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ prompts }),
   });
 }
 

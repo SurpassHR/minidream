@@ -15,7 +15,7 @@
   display: flex;
   flex-direction: column;
   width: min(1080px, 100%);
-  max-height: min(900px, calc(100vh - 48px));
+  max-height: min(900px, calc(var(--ui-viewport-height) - 48px));
   overflow: hidden;
   border: 1px solid var(--border);
   border-radius: 18px;
@@ -248,7 +248,7 @@
 /* ============ 布局骨架 ============ */
 .app {
   display: flex;
-  height: 100vh;
+  height: var(--ui-viewport-height);
   overflow: hidden;
   background: var(--bg-page);
   color: var(--text-primary);
@@ -879,7 +879,7 @@
   left: calc(100% + 10px);
   bottom: calc(100% + 8px);
   z-index: 60;
-  width: min(340px, calc(100vw - 96px));
+  width: min(340px, calc(var(--ui-viewport-width) - 96px));
   max-height: min(60vh, 420px);
   overflow-y: auto;
   padding: 12px;
@@ -2679,6 +2679,96 @@
   border-radius: 8px;
 }
 
+/* ---------- shared code block with wrap toggle & copy ---------- */
+.code-block {
+  margin: 0.75em 0;
+  border: 1px solid var(--border-soft);
+  border-radius: 10px;
+  overflow: hidden;
+  background: var(--bg-code);
+}
+
+.code-block-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 10px;
+  border-bottom: 1px solid var(--border-soft);
+  background: color-mix(in srgb, var(--bg-hover) 60%, transparent);
+}
+
+.code-block-lang {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text-tertiary);
+  font-size: 10.5px;
+  font-weight: 550;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+}
+
+.code-block-actions {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+}
+
+.code-block-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 3px 7px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: 11px;
+  line-height: 1.4;
+  cursor: pointer;
+  transition: background-color 0.14s, color 0.14s;
+}
+
+.code-block-btn:hover {
+  background: var(--bg-hover);
+  color: var(--text-primary);
+}
+
+.code-block-btn.is-active {
+  background: var(--brand-soft);
+  color: var(--brand-deep);
+}
+
+.code-block-pre,
+.markdown-body .code-block-pre {
+  margin: 0;
+  padding: 12px 14px;
+  border-radius: 0;
+  background: transparent;
+  overflow-x: auto;
+}
+
+.code-block-pre code,
+.markdown-body .code-block-pre code {
+  padding: 0;
+  background: transparent;
+  color: var(--text-primary);
+  font-family: 'SFMono-Regular', Consolas, 'Liberation Mono', Menlo, monospace;
+  font-size: 12px;
+  line-height: 1.6;
+  white-space: pre;
+}
+
+.code-block-pre.is-wrap code,
+.markdown-body .code-block-pre.is-wrap code {
+  white-space: pre-wrap;
+  word-break: break-word;
+  overflow-wrap: anywhere;
+}
+
 .chat-log {
   background: var(--bg-hover);
   border-radius: 10px;
@@ -3066,7 +3156,7 @@
   right: 16px;
   bottom: 24px;
   z-index: 6;
-  width: min(360px, calc(100vw - 32px));
+  width: min(360px, calc(var(--ui-viewport-width) - 32px));
   overflow-y: auto;
   padding: 16px;
   border: 1px solid rgba(255, 255, 255, 0.18);
@@ -3174,7 +3264,7 @@
   right: 16px;
   bottom: 56px;
   z-index: 6;
-  width: min(360px, calc(100vw - 32px));
+  width: min(360px, calc(var(--ui-viewport-width) - 32px));
   overflow-y: auto;
   padding: 16px;
   border: 1px solid rgba(255, 255, 255, 0.18);
@@ -3342,7 +3432,7 @@
   }
 
   .lightbox-hint {
-    max-width: calc(100vw - 24px);
+    max-width: calc(var(--ui-viewport-width) - 24px);
     overflow: hidden;
     text-overflow: ellipsis;
   }
@@ -3620,6 +3710,43 @@
 
 .settings-input:focus {
   border-color: var(--brand-deep);
+}
+
+.settings-range-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.settings-range-value {
+  color: var(--brand-deep);
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+}
+
+.settings-range {
+  width: 100%;
+  height: 24px;
+  margin: 4px 0 0;
+  accent-color: var(--brand-deep);
+  cursor: pointer;
+}
+
+.settings-range-marks {
+  display: flex;
+  justify-content: space-between;
+  color: var(--text-tertiary);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+}
+
+.settings-range-actions {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-top: 4px;
 }
 
 .settings-select {
@@ -4175,7 +4302,7 @@
 /* ============ 状态页 ============ */
 .app-loading,
 .app-error {
-  height: 100vh;
+  height: var(--ui-viewport-height);
   display: flex;
   flex-direction: column;
   align-items: center;

@@ -7,8 +7,10 @@ import {
   fetchPromptStore,
   fetchWorkflows,
   saveModelPromptDefaults,
+  saveJailbreakPrompts,
   savePromptTemplate,
   saveSystemPrompt,
+  type JailbreakPromptSegment,
   type PromptTemplate,
   type WorkflowSpec,
 } from '../api';
@@ -36,6 +38,8 @@ const PromptSettingsPanel = forwardRef<SettingsPanelHandle, PromptSettingsPanelP
 
   const [systemPrompt, setSystemPrompt] = useState('');
   const [systemSaved, setSystemSaved] = useState('');
+  const [jailbreakPrompts, setJailbreakPrompts] = useState<JailbreakPromptSegment[]>([]);
+  const [jailbreakSaved, setJailbreakSaved] = useState<JailbreakPromptSegment[]>([]);
 
   const [templates, setTemplates] = useState<PromptTemplate[]>([]);
   const [selectedTemplateId, setSelectedTemplateId] = useState<string | null>(null);
@@ -83,6 +87,9 @@ const PromptSettingsPanel = forwardRef<SettingsPanelHandle, PromptSettingsPanelP
       ]);
       setSystemPrompt(store.systemPrompt ?? '');
       setSystemSaved(store.systemPrompt ?? '');
+      const savedJailbreak = store.jailbreakPrompts ?? [];
+      setJailbreakPrompts(savedJailbreak);
+      setJailbreakSaved(savedJailbreak);
       setTemplates(store.templates ?? []);
       setModelDefaults(store.modelDefaults ?? {});
       setModels(workflowList);
@@ -103,6 +110,8 @@ const PromptSettingsPanel = forwardRef<SettingsPanelHandle, PromptSettingsPanelP
   }, [loadAll]);
 
   const systemDirty = loadedRef.current && systemPrompt !== systemSaved;
+  const activeJailbreakPrompts = jailbreakPrompts.filter(item => item.content.trim().length > 0);
+  const jailbreakDirty = loadedRef.current && JSON.stringify(activeJailbreakPrompts) !== JSON.stringify(jailbreakSaved);
   const templateDirty = loadedRef.current && (
     templateName.trim() !== templateSaved.name.trim()
     || templateDesc.trim() !== templateSaved.description.trim()
@@ -114,7 +123,7 @@ const PromptSettingsPanel = forwardRef<SettingsPanelHandle, PromptSettingsPanelP
     || modelNegative.trim() !== (currentModelDefaults.negative ?? '')
     || modelStyle.trim() !== (currentModelDefaults.style ?? '')
   );
-  const dirty = systemDirty || templateDirty || modelDirty;
+  const dirty = systemDirty || jailbreakDirty || templateDirty || modelDirty;
 
   useEffect(() => {
     onDirtyChange?.(dirty);
@@ -129,6 +138,11 @@ const PromptSettingsPanel = forwardRef<SettingsPanelHandle, PromptSettingsPanelP
         const res = await saveSystemPrompt(systemPrompt);
         setSystemSaved(res.systemPrompt);
         setSystemPrompt(res.systemPrompt);
+      }
+      if (jailbreakDirty) {
+        const res = await saveJailbreakPrompts(activeJailbreakPrompts.map(item => ({ id: item.id, content: item.content })));
+        setJailbreakPrompts(res.jailbreakPrompts);
+        setJailbreakSaved(res.jailbreakPrompts);
       }
       if (templateDirty) {
         if (selectedTemplateId) {
@@ -190,6 +204,7 @@ const PromptSettingsPanel = forwardRef<SettingsPanelHandle, PromptSettingsPanelP
     }
   }, [
     systemDirty, systemPrompt,
+    jailbreakDirty, activeJailbreakPrompts,
     templateDirty, selectedTemplateId, templateName, templateDesc, templateContent,
     modelDirty, selectedModelId, modelPositive, modelNegative, modelStyle,
   ]);
@@ -245,6 +260,59 @@ const PromptSettingsPanel = forwardRef<SettingsPanelHandle, PromptSettingsPanelP
           placeholder={t('settings.prompts.systemPlaceholder')}
           rows={8}
         />
+      </div>
+
+      <div className="prompt-settings-block">
+        <div className="prompt-settings-head">
+          <div>
+            <h3 className="settings-section-title">{t('settings.prompts.jailbreakTitle')}</h3>
+            <p className="settings-section-desc">{t('settings.prompts.jailbreakDesc')}</p>
+          </div>
+          <Button
+            variant="raised"
+            size="md"
+            className="settings-btn"
+            onClick={() => setJailbreakPrompts(prev => [
+              ...prev,
+              {
+                id: `jb-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`,
+                content: '',
+              },
+            ])}
+          >
+            {t('settings.prompts.jailbreakAdd')}
+          </Button>
+        </div>
+        {jailbreakPrompts.length === 0 ? (
+          <div className="settings-field-hint">{t('settings.prompts.jailbreakEmpty')}</div>
+        ) : (
+          <div className="prompt-settings-jailbreak-list">
+            {jailbreakPrompts.map((segment, index) => (
+              <div key={segment.id} className="prompt-settings-segment">
+                <div className="prompt-settings-segment-head">
+                  <span className="settings-label">{t('settings.prompts.jailbreakSegment', { index: index + 1 })}</span>
+                  <Button
+                    variant="danger"
+                    size="xs"
+                    onClick={() => setJailbreakPrompts(prev => prev.filter(item => item.id !== segment.id))}
+                  >
+                    {t('settings.prompts.jailbreakRemove')}
+                  </Button>
+                </div>
+                <textarea
+                  className="settings-input prompt-settings-textarea"
+                  value={segment.content}
+                  onChange={e => {
+                    const content = e.target.value;
+                    setJailbreakPrompts(prev => prev.map(item => (item.id === segment.id ? { ...item, content } : item)));
+                  }}
+                  placeholder={t('settings.prompts.jailbreakPlaceholder')}
+                  rows={5}
+                />
+              </div>
+            ))}
+          </div>
+        )}
       </div>
 
       <div className="prompt-settings-block">

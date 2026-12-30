@@ -1,5 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
+import { getUiScaleFactor } from '../uiScale';
 
 interface Props {
   /** 触发下拉的根元素（用于判断点击是否在控件内部） */
@@ -43,16 +44,20 @@ export default function FloatingMenu({ triggerRef, open, onClose, className, rol
     const el = triggerRef.current?.querySelector<HTMLElement>('.filter-select-trigger') ?? triggerRef.current;
     const bounds = el?.getBoundingClientRect();
     if (!bounds) return;
+    const uiScale = getUiScaleFactor();
+    const localLeft = bounds.left / uiScale;
+    const localBottom = bounds.bottom / uiScale;
+    const localWidth = bounds.width / uiScale;
     // 第一次：向下定位；后续进入测量/翻转分支
     if (!placedRef.current) {
-      setRect({ left: bounds.left, top: bounds.bottom + 4, width: bounds.width, openUp: false });
+      setRect({ left: localLeft, top: localBottom + 4, width: localWidth, openUp: false });
       placedRef.current = true;
       return;
     }
     if (!menuRef.current || !rect || rect.openUp) return;
     const height = menuRef.current.offsetHeight;
     heightRef.current = height;
-    if (rect.top + height > window.innerHeight && rect.top - height - 8 > 0) {
+    if (rect.top + height > window.innerHeight / uiScale && rect.top - height - 8 > 0) {
       setRect({ ...rect, openUp: true });
     }
   }, [open, triggerRef, rect]);

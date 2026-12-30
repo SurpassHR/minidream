@@ -20,7 +20,11 @@ export const DEFAULT_AGENT_SYSTEM_PROMPT = [
   '使用参考图生视频模型（如 mmh3-ref2v、mmh3-fl2v 等）时，generation.submit 的 prompt 必须按 moody-h3-prompt-writing 的六段式 Ref2V 格式编写（subject_definitions、summary、retention_analysis、detailed_description、overall_soundscape、non_diegetic_music），用 <Picture 1>/<Picture 2> 引用参考图并用 <Subject N> 定义主体；禁止只写一段普通场景描述。',
 ].join('\n');
 
-export function resolveAgentSystemPrompt(custom?: string): string {
+export function resolveAgentSystemPrompt(custom?: string, jailbreak?: string | readonly string[]): string {
   const trimmed = typeof custom === 'string' ? custom.trim() : '';
-  return trimmed || DEFAULT_AGENT_SYSTEM_PROMPT;
+  const base = trimmed || DEFAULT_AGENT_SYSTEM_PROMPT;
+  const segments = (Array.isArray(jailbreak) ? jailbreak : [jailbreak])
+    .map(segment => (typeof segment === 'string' ? segment.trim() : ''))
+    .filter(Boolean);
+  return segments.length > 0 ? `${base}\n\n${segments.join('\n\n')}` : base;
 }

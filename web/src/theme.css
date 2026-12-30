@@ -23,7 +23,7 @@
 /* ---------- shell ---------- */
 .app {
   display: flex;
-  height: 100dvh;
+  height: var(--ui-viewport-height);
   overflow: hidden;
   background: var(--shell-bg);
   color: var(--text-primary);
@@ -1596,7 +1596,7 @@
   align-items: center;
   justify-content: center;
   gap: 8px;
-  height: 100dvh;
+  height: var(--ui-viewport-height);
   padding: 24px;
   color: var(--text-secondary);
   font-size: 13px;
@@ -1859,7 +1859,7 @@
 }
 .workflow-mapping-modal {
   width: min(1100px, 100%);
-  max-height: min(900px, calc(100vh - 48px));
+  max-height: min(900px, calc(var(--ui-viewport-height) - 48px));
   border-color: var(--border);
   border-radius: 16px;
   background: var(--bg-card);
@@ -2112,7 +2112,7 @@
     max-width: 86%;
   }
   .session-assets-panel {
-    width: min(280px, calc(100vw - 72px));
+    width: min(280px, calc(var(--ui-viewport-width) - 72px));
   }
   .drafts-view {
     padding: 22px 16px 32px;
@@ -2145,7 +2145,7 @@
     padding: 18px 16px 22px;
   }
   .workflow-mapping-modal {
-    max-height: calc(100vh - 20px);
+    max-height: calc(var(--ui-viewport-height) - 20px);
   }
   .workflow-mapping-head,
   .workflow-mapping-body {
@@ -2414,7 +2414,7 @@
    ============================================================ */
 .app {
   display: flex;
-  height: 100dvh;
+  height: var(--ui-viewport-height);
   overflow: hidden;
   background: var(--shell-bg);
   color: var(--text-primary);
@@ -3141,7 +3141,7 @@
   bottom: calc(100% + 10px);
   left: 0;
   z-index: 30;
-  width: min(320px, calc(100vw - 32px));
+  width: min(320px, calc(var(--ui-viewport-width) - 32px));
   max-height: 360px;
   display: flex;
   flex-direction: column;

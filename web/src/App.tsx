@@ -20,6 +20,7 @@ import {
   deleteSession as apiDeleteSession,
   deleteSessions as apiDeleteSessions,
   fetchCanvases,
+  fetchAppSettings,
   forkSession,
   openAllCanvasEvents,
   renameCanvas as apiRenameCanvas,
@@ -66,6 +67,7 @@ import {
   type SessionAsset,
 } from './sessionAssets';
 import { applyTraceEvent } from './agentTrace';
+import { applyUiScale } from './uiScale';
 import './App.css';
 
 const SPLIT_RATIO_KEY = 'minidream.splitRatio';
@@ -583,6 +585,13 @@ export default function App() {
       .catch(e => setError(String(e?.message ?? e)));
     refreshWorkflows();
     refreshComfyStatus();
+    fetchAppSettings()
+      .then(settings => {
+        if (typeof settings.ui?.scale === 'number') {
+          applyUiScale(settings.ui.scale);
+        }
+      })
+      .catch(() => undefined);
   }, [refreshComfyStatus, refreshWorkflows]);
 
   useEffect(() => {
@@ -625,10 +634,6 @@ export default function App() {
       unsubscribe();
     };
   }, []);
-
-  useEffect(() => {
-    chatRef.current?.scrollTo({ top: chatRef.current.scrollHeight });
-  }, [messages]);
 
   // 同步当前展示会话到 ref（切换会话后，仍在运行的旧流靠它识别自己已被切走）
   useEffect(() => {
@@ -1784,6 +1789,7 @@ export default function App() {
                 <ChatView
                   messages={messages}
                   liveIndex={sending && !agentReplyDone ? messages.length - 1 : null}
+                  resetKey={loadedConv ?? activeConv ?? ''}
                   onRegenerate={handleRegenerate}
                   onSelectVersion={handleSelectVersion}
                   onCancelJob={handleCancelJob}

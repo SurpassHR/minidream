@@ -6,6 +6,7 @@ import type {
   CanvasViewport,
   SnapGuide,
 } from './canvasTypes';
+import { getUiScaleFactor } from '../../uiScale';
 
 export const MIN_SCALE = 0.15;
 export const MAX_SCALE = 3;
@@ -20,9 +21,10 @@ export function screenToWorld(
   rect: DOMRect,
   viewport: CanvasViewport,
 ): CanvasPoint {
+  const uiScale = getUiScaleFactor();
   return {
-    x: (clientX - rect.left - viewport.x) / viewport.scale,
-    y: (clientY - rect.top - viewport.y) / viewport.scale,
+    x: ((clientX - rect.left) / uiScale - viewport.x) / viewport.scale,
+    y: ((clientY - rect.top) / uiScale - viewport.y) / viewport.scale,
   };
 }
 

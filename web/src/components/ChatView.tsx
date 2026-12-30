@@ -1,5 +1,5 @@
 import Button from './Button';
-import { useEffect, useState, useRef, useCallback, type CSSProperties } from 'react';
+import { useEffect, useState, useRef, useCallback, isValidElement, type CSSProperties, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
@@ -18,6 +18,7 @@ import type { SessionAsset } from '../sessionAssets';
 import VideoLightbox from './VideoLightbox';
 import AgentTraceView from './AgentTraceView';
 import TaskPreview from './TaskPreview';
+import CodeBlock from './CodeBlock';
 import {
   IconCheck,
   IconChevronDown,
@@ -39,11 +40,37 @@ function AgentAvatar({ size = 28 }: { size?: number }) {
 
 /* ==================== Markdown 渲染 ==================== */
 
+function extractNodeText(node: ReactNode): string {
+  if (typeof node === 'string' || typeof node === 'number') return String(node);
+  if (Array.isArray(node)) return node.map(extractNodeText).join('');
+  if (isValidElement(node)) {
+    const props = node.props as { children?: ReactNode };
+    return extractNodeText(props.children);
+  }
+  return '';
+}
+
+function extractMarkdownCode(children: ReactNode): { content: string; language?: string } {
+  if (isValidElement(children)) {
+    const props = children.props as { className?: string; children?: ReactNode };
+    const language = /(?:^|\s)language-([\w-]+)/.exec(props.className ?? '')?.[1];
+    return { content: extractNodeText(props.children), ...(language ? { language } : {}) };
+  }
+  return { content: extractNodeText(children) };
+}
+
+function MarkdownPre({ children }: { children?: ReactNode }) {
+  const { content, language } = extractMarkdownCode(children);
+  return <CodeBlock content={content} language={language} className="markdown-code-block" />;
+}
+
+const MARKDOWN_COMPONENTS = { pre: MarkdownPre };
+
 function MarkdownContent({ content, animate }: { content: string; animate?: boolean }) {
   // 流式 chunk 到达后直接渲染，保持 v1 的首字节体验；不再叠加二次打字机动画。
   return (
     <div className="markdown-body">
-      <ReactMarkdown remarkPlugins={[remarkGfm, remarkBreaks]}>{content}</ReactMarkdown>
+      <ReactMarkdown remarkPlugins={[remarkGfm, remarkBreaks]} components={MARKDOWN_COMPONENTS}>{content}</ReactMarkdown>
       {animate && <span className="cursor-blink" />}
     </div>
   );
@@ -102,7 +129,7 @@ function ThinkingChain({
       </Button>
       {expanded && (          <div className="thinking-logs">
           <div className="thinking-body">
-            <ReactMarkdown remarkPlugins={[remarkGfm, remarkBreaks]}>{thinking}</ReactMarkdown>
+            <ReactMarkdown remarkPlugins={[remarkGfm, remarkBreaks]} components={MARKDOWN_COMPONENTS}>{thinking}</ReactMarkdown>
           </div>
         </div>
       )}
@@ -112,7 +139,12 @@ function ThinkingChain({
 
 function ResponseBlockView({ block }: { block: ResponseBlock }) {
   const content = block.format === 'code' ? (
-    <pre className="response-block-code" data-language={block.language}><code>{block.content}</code></pre>
+    <CodeBlock
+      content={block.content}
+      language={block.language}
+      className="response-code-block"
+      defaultWrap
+    />
   ) : block.format === 'markdown' ? (
     <MarkdownContent content={block.content} />
   ) : (
@@ -802,6 +834,7 @@ function UserMessageBubble({
 export default function ChatView({
   messages,
   liveIndex,
+  resetKey,
   onRegenerate,
   onSelectVersion,
   onCancelJob,
@@ -814,6 +847,7 @@ export default function ChatView({
 }: {
   messages: ChatMessage[];
   liveIndex?: number | null;
+  resetKey?: string;
   onRegenerate?: (index: number) => void;
   onSelectVersion?: (index: number, versionIndex: number) => void;
   onCancelJob?: (jobId: string) => void;
@@ -825,6 +859,7 @@ export default function ChatView({
   actionsDisabled?: boolean;
 }) {
   const bottomRef = useRef<HTMLDivElement>(null);
+  const stickToBottomRef = useRef(true);
   const [lightbox, setLightbox] = useState<LightboxImage | null>(null);
   const [mentionPreview, setMentionPreview] = useState<SessionAsset | null>(null);
 
@@ -838,7 +873,26 @@ export default function ChatView({
     }
   }, []);
 
+  // 只有用户当前位于底部附近时才保持自动跟随；上滚查看历史后不再强制贴底。
   useEffect(() => {
+    const container = bottomRef.current?.closest('.chat-scroll') as HTMLElement | null;
+    if (!container) return;
+    const updateStick = () => {
+      const distance = container.scrollHeight - container.scrollTop - container.clientHeight;
+      stickToBottomRef.current = distance <= 32;
+    };
+    updateStick();
+    container.addEventListener('scroll', updateStick, { passive: true });
+    return () => container.removeEventListener('scroll', updateStick);
+  }, []);
+
+  useEffect(() => {
+    stickToBottomRef.current = true;
+    scrollToBottom();
+  }, [resetKey, scrollToBottom]);
+
+  useEffect(() => {
+    if (!stickToBottomRef.current) return;
     scrollToBottom();
   }, [messages, scrollToBottom]);
 

@@ -39,6 +39,29 @@
   gap: 8px;
 }
 
+.prompt-settings-jailbreak-list {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.prompt-settings-segment {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 10px;
+  border: 1px solid var(--border-soft);
+  border-radius: 10px;
+  background: var(--bg-page);
+}
+
+.prompt-settings-segment-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
 .prompt-settings-templates {
   display: grid;
   grid-template-columns: 180px minmax(0, 1fr);

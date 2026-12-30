@@ -2,6 +2,7 @@ import { useMemo, useRef } from 'react';
 import { useTranslation } from 'react-i18next';
 import Button from '../Button';
 import { nodesBounds } from './canvasGeometry';
+import { getUiScaleFactor } from '../../uiScale';
 import type { CanvasNode, CanvasViewport } from './canvasTypes';
 
 interface CanvasMinimapProps {
@@ -70,8 +71,9 @@ export default function CanvasMinimap({
     const svg = svgRef.current;
     if (!svg) return;
     const rect = svg.getBoundingClientRect();
-    const mx = clientX - rect.left;
-    const my = clientY - rect.top;
+    const uiScale = getUiScaleFactor();
+    const mx = (clientX - rect.left) / uiScale;
+    const my = (clientY - rect.top) / uiScale;
     const worldX = (mx - mapMetrics.offsetX) / mapMetrics.scale;
     const worldY = (my - mapMetrics.offsetY) / mapMetrics.scale;
     onPanToWorldCenter(worldX, worldY);

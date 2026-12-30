@@ -67,8 +67,10 @@ export default function VideoLightbox({
     const el = canvasRef.current;
     if (!el) return;
     const measure = () => {
-      const rect = el.getBoundingClientRect();
-      setCanvasSize({ w: Math.max(0, Math.floor(rect.width)), h: Math.max(0, Math.floor(rect.height)) });
+      setCanvasSize({
+        w: Math.max(0, Math.floor(el.clientWidth)),
+        h: Math.max(0, Math.floor(el.clientHeight)),
+      });
     };
     measure();
     const observer = new ResizeObserver(measure);

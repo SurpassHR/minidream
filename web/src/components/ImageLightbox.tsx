@@ -3,6 +3,7 @@ import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react
 import { useTranslation } from 'react-i18next';
 import i18n from '../i18n';
 import { IconClose, IconFitScreen, IconInfo, IconMinus, IconPlus } from './Icons';
+import { getUiScaleFactor } from '../uiScale';
 
 export interface LightboxImage {
   url: string;
@@ -130,8 +131,9 @@ export default function ImageLightbox({
       const img = imgRef.current;
       if (!stage || !img) return;
       const rect = stage.getBoundingClientRect();
-      const cx = e.clientX - rect.left;
-      const cy = e.clientY - rect.top;
+      const uiScale = getUiScaleFactor();
+      const cx = (e.clientX - rect.left) / uiScale;
+      const cy = (e.clientY - rect.top) / uiScale;
       const factor = e.deltaY < 0 ? ZOOM_STEP : 1 / ZOOM_STEP;
       const next = Math.min(MAX_ZOOM, Math.max(MIN_ZOOM, zoom * factor));
       const k = next / zoom;
@@ -156,8 +158,9 @@ export default function ImageLightbox({
   const onMouseMove = (e: React.MouseEvent) => {
     if (!dragging) return;
     const { mx, my, ox, oy } = dragStartRef.current;
-    const dx = e.clientX - mx;
-    const dy = e.clientY - my;
+    const uiScale = getUiScaleFactor();
+    const dx = (e.clientX - mx) / uiScale;
+    const dy = (e.clientY - my) / uiScale;
     if (Math.abs(dx) + Math.abs(dy) > 4) dragMovedRef.current = true;
     setOffset({ x: ox + dx, y: oy + dy });
   };

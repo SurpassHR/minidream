@@ -2,7 +2,7 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { DEFAULT_SETTINGS, readSettings, updateAgentSettings, updateGatewaySettings, updateStorageSettings } from './settings.js';
+import { DEFAULT_SETTINGS, readSettings, updateAgentSettings, updateGatewaySettings, updateStorageSettings, updateUISettings } from './settings.js';
 
 let dir: string;
 let file: string;
@@ -156,6 +156,15 @@ describe('agent settings', () => {
 describe('storage settings', () => {
   it('缺少配置时使用项目内默认草稿目录', () => {
     expect(readSettings(file).storage.outputDir).toBe(DEFAULT_SETTINGS.storage.outputDir);
+  });
+
+  it('UI 缩放默认 100%，限制在 50% ~ 200%', () => {
+    expect(readSettings(file).ui.scale).toBe(100);
+    expect(updateUISettings(file, { scale: 150 }).ui.scale).toBe(150);
+    expect(updateUISettings(file, { scale: 10 }).ui.scale).toBe(50);
+    expect(updateUISettings(file, { scale: 500 }).ui.scale).toBe(200);
+    expect(updateUISettings(file, { scale: Number.NaN }).ui.scale).toBe(200);
+    expect(readSettings(file).ui.scale).toBe(200);
   });
 
   it('保存绝对输出目录并保留其他设置', () => {

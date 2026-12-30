@@ -20,6 +20,11 @@
             : window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
           document.documentElement.dataset.theme = theme;
           document.documentElement.style.colorScheme = theme;
+          const rawScale = Number(localStorage.getItem('minidream.uiScale'));
+          const scalePercent = Number.isFinite(rawScale) && rawScale > 0
+            ? Math.min(200, Math.max(50, Math.round(rawScale)))
+            : 100;
+          document.documentElement.style.setProperty('--ui-scale', String(scalePercent / 100));
         } catch {
           /* localStorage can be unavailable in embedded browsers */
         }
