@@ -765,8 +765,11 @@ function GeneratorNodeBody({
       )}
 
       {isGenerating && (
-        <div className="canvas-gen-progress" aria-label={t('canvas.gen.generating')}>
-          <div className="canvas-gen-progress-fill" style={{ width: `${Math.max(4, Math.min(100, node.progress))}%` }} />
+        <div className="canvas-gen-progress-row">
+          <div className="canvas-gen-progress" aria-label={t('canvas.gen.generating')}>
+            <div className="canvas-gen-progress-fill" style={{ width: `${Math.max(4, Math.min(100, node.progress))}%` }} />
+          </div>
+          <span className="canvas-gen-progress-value">{Math.round(Math.max(0, Math.min(100, node.progress)))}%</span>
         </div>
       )}
 
