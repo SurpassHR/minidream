@@ -81,8 +81,12 @@ export default function CanvasContextMenu(props: CanvasContextMenuProps) {
     const selectedNodesForMenu = props.selectedNodes?.length ? props.selectedNodes : [node];
     const selectedGenerators = selectedNodesForMenu.filter((item): item is CanvasNode & { kind: 'generator' } => item.kind === 'generator');
     if ((node.kind === 'image' || node.kind === 'video') && !node.pendingTaskId) {
+      if (node.url) {
+        actions.push(
+          { id: 'preview', label: t('canvas.contextMenu.preview'), onSelect: () => props.onPreviewNode(node) },
+        );
+      }
       actions.push(
-        { id: 'preview', label: t('canvas.contextMenu.preview'), onSelect: () => props.onPreviewNode(node) },
         { id: 'ref-gen', label: t('canvas.selection.referenceToGen'), onSelect: () => props.onReferenceToGenerator(node) },
       );
     } else if (node.kind === 'custom' && node.result?.url) {

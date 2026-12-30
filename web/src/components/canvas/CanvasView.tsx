@@ -11,6 +11,7 @@ import {
   optimizeCanvasPrompt,
   runCanvasNode,
   saveCanvas,
+  selectCanvasTake,
   type CanvasCustomNodePlugin,
   type CanvasDocument,
   type CanvasWorkflowMeta,
@@ -93,7 +94,7 @@ interface CanvasViewProps {
   embedded?: boolean;
   focusStageRequest?: { stage: ShortVideoStage; nonce: number } | null;
   runStageRequest?: { stage: 'asset' | 'video'; nonce: number } | null;
-  selectTakeRequest?: { nodeId: string; nonce: number } | null;
+  selectTakeRequest?: { nodeId: string; takeId?: string; nonce: number } | null;
   onCanvasStateChange?: (state: { nodes: CanvasNode[]; edges: CanvasEdge[]; workflow?: CanvasWorkflowMeta }) => void;
   onCanvasSynced?: (summary: { id: string; title: string; updatedAt: number; nodeCount: number }) => void;
   onCanvasDeleted?: (id: string) => void;
@@ -819,7 +820,26 @@ export default function CanvasView({
       status: 'idle',
       progress: 0,
     };
-    setNodes(prev => [...prev, node]);
+    const outputId = createId('gen-out');
+    const outputNode: CanvasNode = {
+      id: outputId,
+      kind: mode,
+      title: t('canvas.media.outputTitle', { title: node.title }),
+      ...(node.stage ? { stage: node.stage } : {}),
+      x: node.x + node.width + 96,
+      y: node.y,
+      width: 300,
+      height: 232,
+      zIndex: node.zIndex + 1,
+      url: '',
+      takes: [],
+      selected: true,
+    };
+    setNodes(prev => [...prev, node, outputNode]);
+    setEdges(prev => [
+      ...prev,
+      { id: createId('edge'), sourceId: id, targetId: outputId, kind: 'output' },
+    ]);
     if (refNodeId) {
       const refNode = nodesRef.current.find(n => n.id === refNodeId);
       const refKind = nodeMediaKind(refNode, customPluginsByIdRef.current);
@@ -867,10 +887,29 @@ export default function CanvasView({
       status: 'idle',
       progress: 0,
     };
-    setNodes(prev => [...prev, node]);
+    const outputId = createId('gen-out');
+    const outputNode: CanvasNode = {
+      id: outputId,
+      kind: mode,
+      title: t('canvas.media.outputTitle', { title: node.title }),
+      ...(node.stage ? { stage: node.stage } : {}),
+      x: node.x + node.width + 96,
+      y: node.y,
+      width: 300,
+      height: 232,
+      zIndex: node.zIndex + 1,
+      url: '',
+      takes: [],
+      selected: true,
+    };
+    setNodes(prev => [...prev, node, outputNode]);
+    setEdges(prev => [
+      ...prev,
+      { id: createId('edge'), sourceId: id, targetId: outputId, kind: 'output' },
+    ]);
     setSelectedIds(new Set([id]));
     setSelectedEdgeId(null);
-  }, [getViewportCenterWorld, pushHistory]);
+  }, [getViewportCenterWorld, pushHistory, t]);
 
   const bringNodeToFront = useCallback((nodeId: string) => {
     pushHistory();
@@ -2284,51 +2323,105 @@ export default function CanvasView({
       const dims = ratioToDimensions(ratio, 300);
       const seed = Math.floor(Date.now() % 100000);
       const existingOutCount = edgesRef.current.filter(e => e.sourceId === nodeId && e.kind === 'output').length;
-      const resultId = createId('gen-out');
       const resultUrl = buildMockGeneratedUrl(primaryPrompt, ratio, outMode, seed);
       const naturalDims = ratioToDimensions(ratio, 512);
       const resultTitle = primaryPrompt.trim()
         ? `${primaryPrompt.trim().slice(0, 12)} · #${existingOutCount + 1}`
         : t('canvas.gen.resultTitle', { index: existingOutCount + 1 });
-
-      const resultNode: CanvasNode = {
-        id: resultId,
-        kind: 'image',
-        title: resultTitle,
-        x: genNode.x + genNode.width + 96,
-        y: genNode.y + Math.max(0, (genNode.height - dims.height) / 2) + existingOutCount * 42,
-        width: dims.width,
-        height: dims.height,
-        zIndex: nextZIndex(nodesRef.current),
-        url: resultUrl,
-        naturalWidth: naturalDims.width,
-        naturalHeight: naturalDims.height,
-        generation: {
-          prompt: primaryPrompt || undefined,
-          workflowId: genNode.workflowId,
-          ratio,
-          createdAt: Date.now(),
-          params: {
-            provider: providerName,
-            providerId: genNode.providerId,
-            ...effectiveParams,
-          },
+      const resultGeneration = {
+        prompt: primaryPrompt || undefined,
+        workflowId: genNode.workflowId,
+        ratio,
+        createdAt: Date.now(),
+        params: {
+          provider: providerName,
+          providerId: genNode.providerId,
+          ...effectiveParams,
         },
       };
+      const resultTake = {
+        id: createId('take'),
+        url: resultUrl,
+        filename: resultTitle,
+        naturalWidth: naturalDims.width,
+        naturalHeight: naturalDims.height,
+        generation: resultGeneration,
+        createdAt: Date.now(),
+      };
+      const existingOutput = edgesRef.current
+        .filter(e => e.kind === 'output' && e.sourceId === nodeId)
+        .map(e => nodesRef.current.find(n => n.id === e.targetId))
+        .find((n): n is Extract<CanvasNode, { kind: 'image' | 'video' }> => Boolean(n && (n.kind === 'image' || n.kind === 'video')));
 
-      pushHistory();
-      setNodes(prev => [
-        ...prev.map(n =>
-          n.id === nodeId && n.kind === 'generator'
-            ? { ...n, status: 'done' as const, progress: 100 }
-            : n,
-        ),
-        resultNode,
-      ]);
-      setEdges(prev => [
-        ...prev,
-        { id: createId('edge'), sourceId: nodeId, targetId: resultId, kind: 'output' },
-      ]);
+      if (existingOutput) {
+        const legacyTakes = existingOutput.takes?.length
+          ? existingOutput.takes
+          : existingOutput.url
+            ? [{
+                id: existingOutput.activeTakeId || `take-legacy-${existingOutput.id}`,
+                url: existingOutput.url,
+                ...(existingOutput.assetId ? { assetId: existingOutput.assetId } : {}),
+                ...(existingOutput.generation ? { generation: existingOutput.generation } : {}),
+                ...(existingOutput.naturalWidth && existingOutput.naturalHeight
+                  ? { naturalWidth: existingOutput.naturalWidth, naturalHeight: existingOutput.naturalHeight }
+                  : {}),
+              }]
+            : [];
+        const nextTakes = [...legacyTakes, resultTake];
+        pushHistory();
+        setNodes(prev => prev.map(n => {
+          if (n.id === nodeId && n.kind === 'generator') {
+            return { ...n, status: 'done' as const, progress: 100 };
+          }
+          if (n.id === existingOutput.id && (n.kind === 'image' || n.kind === 'video')) {
+            return {
+              ...n,
+              url: resultUrl,
+              takes: nextTakes,
+              activeTakeId: resultTake.id,
+              generation: resultGeneration,
+              naturalWidth: naturalDims.width,
+              naturalHeight: naturalDims.height,
+              selected: true,
+              pendingTaskId: undefined,
+            };
+          }
+          return n;
+        }));
+      } else {
+        const resultId = createId('gen-out');
+        const dims = ratioToDimensions(ratio, 300);
+        const resultNode: CanvasNode = {
+          id: resultId,
+          kind: 'image',
+          title: resultTitle,
+          x: genNode.x + genNode.width + 96,
+          y: genNode.y + Math.max(0, (genNode.height - dims.height) / 2) + existingOutCount * 42,
+          width: dims.width,
+          height: dims.height,
+          zIndex: nextZIndex(nodesRef.current),
+          url: resultUrl,
+          takes: [resultTake],
+          activeTakeId: resultTake.id,
+          naturalWidth: naturalDims.width,
+          naturalHeight: naturalDims.height,
+          selected: true,
+          generation: resultGeneration,
+        };
+        pushHistory();
+        setNodes(prev => [
+          ...prev.map(n =>
+            n.id === nodeId && n.kind === 'generator'
+              ? { ...n, status: 'done' as const, progress: 100 }
+              : n,
+          ),
+          resultNode,
+        ]);
+        setEdges(prev => [
+          ...prev,
+          { id: createId('edge'), sourceId: nodeId, targetId: resultId, kind: 'output' },
+        ]);
+      }
       showToast(t('canvas.toast.generated'));
     }, 380);
 
@@ -2399,7 +2492,25 @@ export default function CanvasView({
   const singleSelected = selectedIds.size === 1;
   const effectiveTool = spaceHeld ? 'hand' : tool;
 
-  const handleSelectTake = useCallback((nodeId: string) => {
+  const handleSelectTake = useCallback((nodeId: string, takeId?: string) => {
+    if (takeId) {
+      void selectCanvasTake(canvasId, nodeId, takeId)
+        .then(res => {
+          if (!res.canvas || res.canvas.updatedAt <= lastSavedUpdatedAtRef.current) return;
+          lastSavedUpdatedAtRef.current = res.canvas.updatedAt;
+          skipNextSaveRef.current = true;
+          setNodes(res.canvas.nodes as CanvasNode[]);
+          setEdges(res.canvas.edges as CanvasEdge[]);
+          setWorkflowMeta(res.canvas.workflow);
+          setSyncState('saved');
+        })
+        .catch((error: unknown) => {
+          const message = error instanceof Error ? error.message : String(error);
+          showToast(t('canvas.toast.takeFailed', { error: message }));
+        });
+      return;
+    }
+    // 兼容旧画布：同一生成器下多个输出节点通过 selected 标记采用版本
     const currentEdges = edgesRef.current;
     const outEdge = currentEdges.find(e => e.kind === 'output' && e.targetId === nodeId);
     if (!outEdge) return;
@@ -2415,7 +2526,7 @@ export default function CanvasView({
         return { ...n, selected: n.id === nodeId };
       }),
     );
-  }, [pushHistory]);
+  }, [canvasId, pushHistory, showToast, t]);
 
   // Handle external focus-stage requests from WorkflowStageBar
   useEffect(() => {
@@ -2453,7 +2564,7 @@ export default function CanvasView({
   useEffect(() => {
     if (!selectTakeRequest || lastTakeNonceRef.current === selectTakeRequest.nonce) return;
     lastTakeNonceRef.current = selectTakeRequest.nonce;
-    handleSelectTake(selectTakeRequest.nodeId);
+    handleSelectTake(selectTakeRequest.nodeId, selectTakeRequest.takeId);
   }, [selectTakeRequest, handleSelectTake]);
 
   return (

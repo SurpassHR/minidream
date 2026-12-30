@@ -361,7 +361,7 @@ const MCP_TOOLS: McpToolDescriptor[] = [
   },
   {
     name: 'canvas.add_nodes',
-    description: '在画布上新增 text（剧本/笔记）、generator（生成器）、custom（插件自定义节点，如 video-frame 抽帧）或 image/video（媒体）节点；支持按 stage（script/asset/scene/video）自动分列排布。image/video 节点可通过 source/assetName 直接引用会话素材（如 image6 / video1）、会话素材文件名、/api/chat-media/…、/api/drafts/…，也可通过 url 或 draftId 指定；服务端会解析为真实画布媒体节点，可继续用 canvas.connect 连到 generator 槽位。custom 节点从 custom_nodes/<目录>/manifest.json 自动发现，通过 pluginId 指定插件、params 传字段值。generator 节点的 LoRA 覆盖写入 paramValues.lora_overrides（也可直接在节点对象上传 lora_overrides，服务端会归一化到 paramValues）',
+    description: '在画布上新增 text（剧本/笔记）、generator（生成器）、custom（插件自定义节点，如 video-frame 抽帧）或 image/video（媒体）节点；支持按 stage（script/asset/scene/video）自动分列排布。image/video 节点可通过 source/assetName 直接引用会话素材（如 image6 / video1）、会话素材文件名、/api/chat-media/…、/api/drafts/…，也可通过 url 或 draftId 指定；服务端会解析为真实画布媒体节点，可继续用 canvas.connect 连到 generator 槽位。custom 节点从 custom_nodes/<目录>/manifest.json 自动发现，通过 pluginId 指定插件、params 传字段值。generator 节点的 LoRA 覆盖写入 paramValues.lora_overrides（也可直接在节点对象上传 lora_overrides，服务端会归一化到 paramValues）。新增 generator 时会自动预创建一个空 url 的 image/video 输出节点（并在 created 中返回），可立即用它的 id 通过 canvas.connect 连到下游节点；后续运行只复用该同一输出节点，多次生成结果作为 takes 追加，可通过 canvas.update_nodes 的 activeTakeId 切换当前输出，因此可在生成前先搭好完整连线',
     inputSchema: {
       type: 'object',
       properties: {
@@ -377,14 +377,14 @@ const MCP_TOOLS: McpToolDescriptor[] = [
   },
   {
     name: 'canvas.update_nodes',
-    description: '修改画布上已有节点的标题、位置、内容、提示词、参数、LoRA 覆盖、工作流或 image/video 节点的 selected 采用标记（同一 ASSET-x 仅应保留唯一 selected: true）。更新 generator 的 LoRA 时把 lora_overrides 写入 paramValues.lora_overrides，也可在更新项顶层直接传 lora_overrides（服务端会归一化落库）',
+    description: '修改画布上已有节点的标题、位置、内容、提示词、参数、LoRA 覆盖、工作流，或 image/video 输出节点的当前 Take（activeTakeId，将该 Take 设为下游使用的输出）与 selected 采用标记（同一 ASSET-x 仅应保留唯一 selected: true）。每个 generator 只有一个输出媒体节点，其多次生成结果保存在 takes 数组中；切换 activeTakeId 后节点 url/assetId 会同步为当前采用产物。更新 generator 的 LoRA 时把 lora_overrides 写入 paramValues.lora_overrides，也可在更新项顶层直接传 lora_overrides（服务端会归一化落库）',
     inputSchema: {
       type: 'object',
       properties: {
         canvasId: { type: 'string', description: '画布 ID，缺省为 default' },
         updates: {
           type: 'array',
-          description: '更新项数组，每项必须包含 id；image/video 节点支持 selected(boolean) 设置采用版本',
+          description: '更新项数组，每项必须包含 id；image/video 输出节点支持 activeTakeId(string) 切换当前 Take（从节点 takes 中取 id）、selected(boolean) 设置采用版本',
           items: { type: 'object' },
         },
       },

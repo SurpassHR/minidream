@@ -62,6 +62,141 @@ export function canvasNodeHasOutput(node: AnyCanvasNode): boolean {
   return false;
 }
 
+/** 节点是否已有真实可用的媒体产物（空占位输出节点不算已产出）。 */
+export function canvasNodeHasProducedMedia(node: AnyCanvasNode): boolean {
+  if (node.kind === 'image' || node.kind === 'video') {
+    return Boolean(node.url) || normalizeCanvasMediaTakes(node).length > 0;
+  }
+  if (node.kind === 'custom') return typeof node.result?.url === 'string' && Boolean(node.result.url);
+  return false;
+}
+
+export interface CanvasMediaTake {
+  id: string;
+  url: string;
+  assetId?: string;
+  filename?: string;
+  generation?: Record<string, any>;
+  naturalWidth?: number;
+  naturalHeight?: number;
+  createdAt?: number;
+}
+
+function sanitizeMediaTake(raw: unknown, fallbackId: string): CanvasMediaTake | undefined {
+  if (!raw || typeof raw !== 'object') return undefined;
+  const item = raw as Record<string, any>;
+  const url = typeof item.url === 'string' ? item.url.trim() : '';
+  if (!url) return undefined;
+  return {
+    id: typeof item.id === 'string' && item.id.trim() ? item.id.trim() : fallbackId,
+    url,
+    ...(typeof item.assetId === 'string' && item.assetId.trim() ? { assetId: item.assetId.trim() } : {}),
+    ...(typeof item.filename === 'string' && item.filename.trim() ? { filename: item.filename.trim() } : {}),
+    ...(item.generation && typeof item.generation === 'object' ? { generation: { ...item.generation } } : {}),
+    ...(Number.isFinite(item.naturalWidth) && Number.isFinite(item.naturalHeight)
+      ? { naturalWidth: Number(item.naturalWidth), naturalHeight: Number(item.naturalHeight) }
+      : {}),
+    ...(Number.isFinite(item.createdAt) ? { createdAt: Number(item.createdAt) } : {}),
+  };
+}
+
+/** 统一读取图片/视频节点的历史产物列表；旧画布只有 url 时自动合成单个 Take。 */
+export function normalizeCanvasMediaTakes(node: AnyCanvasNode): CanvasMediaTake[] {
+  const rawTakes = Array.isArray(node.takes) ? node.takes : [];
+  const takes = rawTakes
+    .map((item: unknown, index: number) => sanitizeMediaTake(item, `take-${node.id}-${index}`))
+    .filter((item): item is CanvasMediaTake => Boolean(item));
+  if (takes.length > 0) return takes;
+  if (typeof node.url === 'string' && node.url.trim()) {
+    const legacy = sanitizeMediaTake({
+      id: typeof node.activeTakeId === 'string' && node.activeTakeId.trim()
+        ? node.activeTakeId
+        : `take-legacy-${node.id}`,
+      url: node.url,
+      assetId: node.assetId,
+      filename: node.title,
+      generation: node.generation,
+      naturalWidth: node.naturalWidth,
+      naturalHeight: node.naturalHeight,
+    }, `take-legacy-${node.id}`);
+    return legacy ? [legacy] : [];
+  }
+  return [];
+}
+
+export function resolveCanvasActiveTake(node: AnyCanvasNode): CanvasMediaTake | undefined {
+  const takes = normalizeCanvasMediaTakes(node);
+  if (takes.length === 0) return undefined;
+  if (typeof node.activeTakeId === 'string' && node.activeTakeId.trim()) {
+    const byId = takes.find(take => take.id === node.activeTakeId!.trim());
+    if (byId) return byId;
+  }
+  if (typeof node.url === 'string' && node.url.trim()) {
+    const byUrl = takes.find(take => take.url === node.url);
+    if (byUrl) return byUrl;
+  }
+  return takes[takes.length - 1];
+}
+
+function applyActiveTakeToNode(node: AnyCanvasNode, take: CanvasMediaTake): AnyCanvasNode {
+  return {
+    ...node,
+    url: take.url,
+    assetId: take.assetId,
+    generation: take.generation,
+    naturalWidth: take.naturalWidth,
+    naturalHeight: take.naturalHeight,
+    activeTakeId: take.id,
+    selected: true,
+  };
+}
+
+export function setCanvasNodeActiveTake(
+  nodes: AnyCanvasNode[],
+  nodeId: string,
+  takeId: string,
+): { nodes: AnyCanvasNode[]; changed: boolean; take?: CanvasMediaTake } {
+  const node = nodes.find(item => item.id === nodeId);
+  if (!node || (node.kind !== 'image' && node.kind !== 'video')) {
+    return { nodes, changed: false };
+  }
+  const takes = normalizeCanvasMediaTakes(node);
+  const take = takes.find(item => item.id === takeId);
+  if (!take) return { nodes, changed: false };
+  const active = resolveCanvasActiveTake(node);
+  if (active?.id === take.id && node.url === take.url && node.activeTakeId === take.id) {
+    return { nodes, changed: true, take };
+  }
+  return {
+    nodes: nodes.map(item => item.id === nodeId
+      ? applyActiveTakeToNode({ ...item, takes }, take)
+      : item),
+    changed: true,
+    take,
+  };
+}
+
+export function findGeneratorOutputNode(
+  nodes: AnyCanvasNode[],
+  edges: AnyCanvasEdge[],
+  generatorNodeId: string,
+): AnyCanvasNode | undefined {
+  const outputIds = new Set(
+    edges
+      .filter(edge => edge.kind === 'output' && edge.sourceId === generatorNodeId)
+      .map(edge => edge.targetId),
+  );
+  const candidates = nodes.filter(
+    node => outputIds.has(node.id) && (node.kind === 'image' || node.kind === 'video'),
+  );
+  if (candidates.length === 0) return undefined;
+  const withOutput = candidates.filter(node => normalizeCanvasMediaTakes(node).length > 0);
+  return withOutput.find(node => node.selected === true)
+    ?? withOutput[0]
+    ?? candidates.find(node => node.selected === true)
+    ?? candidates[0];
+}
+
 /**
  * 画布 PUT 由前端整份回写 nodes。generator/custom 的运行状态与产物由服务端任务/插件独占，
  * 合并时必须保留服务端字段，避免前端旧快照把失败错误或进行中状态覆盖掉。
@@ -89,6 +224,21 @@ export function mergeCanvasRuntimeFields(
         status: existing.status,
         ...(existing.error !== undefined ? { error: existing.error } : { error: undefined }),
         ...(existing.result !== undefined ? { result: existing.result } : { result: undefined }),
+      };
+    }
+    if ((node.kind === 'image' || node.kind === 'video') && (existing.kind === 'image' || existing.kind === 'video')) {
+      // 媒体节点的产物、Takes 与当前采用版本由服务端生成任务/切换接口维护，避免旧快照覆盖。
+      return {
+        ...node,
+        kind: existing.kind,
+        url: existing.url,
+        assetId: existing.assetId,
+        generation: existing.generation,
+        takes: existing.takes,
+        activeTakeId: existing.activeTakeId,
+        pendingTaskId: existing.pendingTaskId,
+        naturalWidth: existing.naturalWidth ?? node.naturalWidth,
+        naturalHeight: existing.naturalHeight ?? node.naturalHeight,
       };
     }
     return node;
@@ -191,6 +341,20 @@ export function summarizeCanvasForLlm(doc: CanvasDocument): Record<string, unkno
       }
       if (typeof node.url === 'string' && !node.url.startsWith('data:')) {
         base.url = node.url;
+      }
+      const takes = normalizeCanvasMediaTakes(node);
+      if (takes.length > 0) {
+        const active = resolveCanvasActiveTake(node);
+        base.takeCount = takes.length;
+        if (active) base.activeTakeId = active.id;
+        if (takes.length > 1) {
+          base.takes = takes.map(take => ({
+            id: take.id,
+            ...(take.filename ? { filename: take.filename } : {}),
+            ...(active && take.id === active.id ? { active: true } : {}),
+            ...(typeof take.url === 'string' && !take.url.startsWith('data:') ? { url: take.url } : {}),
+          }));
+        }
       }
       if (node.generation?.workflowId) base.workflowId = node.generation.workflowId;
       if (node.generation?.prompt) base.promptPreview = String(node.generation.prompt).slice(0, 180);
@@ -456,6 +620,7 @@ export interface UpdateCanvasNodeInput {
   loraOverrides?: unknown;
   ratio?: string;
   selected?: boolean;
+  activeTakeId?: string;
   params?: Record<string, unknown>;
 }
 
@@ -481,6 +646,13 @@ export function updateCanvasNodes(
       if (patch.tone !== undefined) next.tone = patch.tone;
     } else if (node.kind === 'image' || node.kind === 'video') {
       if (typeof patch.selected === 'boolean') next.selected = patch.selected;
+      if (typeof patch.activeTakeId === 'string' && patch.activeTakeId.trim()) {
+        const takes = normalizeCanvasMediaTakes(node);
+        const take = takes.find(item => item.id === patch.activeTakeId!.trim());
+        if (take) {
+          Object.assign(next, applyActiveTakeToNode({ ...next, takes }, take));
+        }
+      }
     } else if (node.kind === 'custom') {
       if (patch.params && typeof patch.params === 'object') {
         const manifest = getCustomNodeManifest(node.pluginId);
@@ -683,7 +855,46 @@ function pendingOutputBoxSize(genNode: AnyCanvasNode): { width: number; height: 
   return { width: mediaW, height: mediaH + 32 };
 }
 
-/** 生成器开始执行时立刻创建占位的图像/视频输出节点，供前端展示实时预览。 */
+/** 为生成器预先创建空的输出媒体节点与 output 连线，便于在首次生成前就搭好下游连接。 */
+export function ensureGeneratorOutputPlaceholder(
+  nodes: AnyCanvasNode[],
+  edges: AnyCanvasEdge[],
+  generatorNodeId: string,
+  kind: 'image' | 'video',
+): { nodes: AnyCanvasNode[]; edges: AnyCanvasEdge[]; nodeId?: string; created: boolean } {
+  const genNode = nodes.find(n => n.id === generatorNodeId);
+  if (!genNode || genNode.kind !== 'generator') return { nodes, edges, created: false };
+  const existing = findGeneratorOutputNode(nodes, edges, generatorNodeId);
+  if (existing) return { nodes, edges, nodeId: existing.id, created: false };
+  const box = pendingOutputBoxSize(genNode);
+  const id = makeId('gen-out');
+  const node: AnyCanvasNode = {
+    id,
+    kind,
+    title: `${genNode.title || '生成'} 输出`,
+    ...(genNode.stage ? { stage: genNode.stage } : {}),
+    x: Math.round((Number(genNode.x) || 0) + (Number(genNode.width) || 320) + 96),
+    y: Math.round(Number(genNode.y) || 0),
+    width: box.width,
+    height: box.height,
+    zIndex: nextZ(nodes),
+    url: '',
+    takes: [],
+    selected: true,
+  };
+  const edge: AnyCanvasEdge = {
+    id: makeId('edge'),
+    sourceId: generatorNodeId,
+    targetId: id,
+    kind: 'output',
+  };
+  return { nodes: [...nodes, node], edges: [...edges, edge], nodeId: id, created: true };
+}
+
+/**
+ * 生成器开始执行时复用其唯一的输出节点（首次才创建），供前端展示实时预览；
+ * 后续每次生成都会把结果作为新 Take 追加到同一个节点。
+ */
 export function createPendingOutputNode(
   nodes: AnyCanvasNode[],
   edges: AnyCanvasEdge[],
@@ -692,7 +903,29 @@ export function createPendingOutputNode(
 ): { nodes: AnyCanvasNode[]; edges: AnyCanvasEdge[]; nodeId?: string } {
   const genNode = nodes.find(n => n.id === generatorNodeId);
   if (!genNode || genNode.kind !== 'generator') return { nodes, edges };
-  const existingOutCount = edges.filter(e => e.sourceId === generatorNodeId && e.kind === 'output').length;
+  const existing = findGeneratorOutputNode(nodes, edges, generatorNodeId);
+  if (existing) {
+    const hasOutput = normalizeCanvasMediaTakes(existing).length > 0;
+    const promptTitle = (input.prompt || '').trim();
+    const title = hasOutput
+      ? existing.title
+      : promptTitle
+        ? `${promptTitle.slice(0, 12)} · 生成中`
+        : `${genNode.title || '生成'} · 生成中`;
+    return {
+      nodes: nodes.map(n => n.id === existing.id
+        ? {
+            ...n,
+            ...(hasOutput ? {} : { kind: input.kind }),
+            title,
+            pendingTaskId: input.taskId,
+            pendingCreated: false,
+          }
+        : n),
+      edges,
+      nodeId: existing.id,
+    };
+  }
   const box = pendingOutputBoxSize(genNode);
   const id = makeId('gen-out');
   const promptTitle = (input.prompt || '').trim();
@@ -704,12 +937,14 @@ export function createPendingOutputNode(
       : `${genNode.title || '生成'} · 生成中`,
     ...(genNode.stage ? { stage: genNode.stage } : {}),
     x: Math.round((Number(genNode.x) || 0) + (Number(genNode.width) || 320) + 96),
-    y: Math.round((Number(genNode.y) || 0) + existingOutCount * Math.max(260, box.height + 24)),
+    y: Math.round((Number(genNode.y) || 0) + 0),
     width: box.width,
     height: box.height,
     zIndex: nextZ(nodes),
     url: '',
+    takes: [],
     pendingTaskId: input.taskId,
+    pendingCreated: true,
   };
   const edge: AnyCanvasEdge = {
     id: makeId('edge'),
@@ -720,22 +955,27 @@ export function createPendingOutputNode(
   return { nodes: [...nodes, node], edges: [...edges, edge], nodeId: id };
 }
 
-/** 任务失败/取消时移除尚未产出结果的预览占位节点。 */
+/** 任务失败/取消时清理首次创建的预览占位节点；已有产物的节点只清除生成中状态。 */
 export function removePendingOutputNode(
   nodes: AnyCanvasNode[],
   edges: AnyCanvasEdge[],
   taskId: string,
 ): { nodes: AnyCanvasNode[]; edges: AnyCanvasEdge[]; removed: string[] } {
-  const removed = nodes
-    .filter(n => n.pendingTaskId === taskId && !n.url)
-    .map(n => n.id);
-  if (removed.length === 0) return { nodes, edges, removed: [] };
-  const idSet = new Set(removed);
-  return {
-    nodes: nodes.filter(n => !idSet.has(n.id)),
-    edges: edges.filter(e => !idSet.has(e.sourceId) && !idSet.has(e.targetId)),
-    removed,
-  };
+  const matched = nodes.filter(n => n.pendingTaskId === taskId);
+  if (matched.length === 0) return { nodes, edges, removed: [] };
+  const removedSet = new Set(
+    matched
+      .filter(n => n.pendingCreated === true && !n.url && normalizeCanvasMediaTakes(n).length === 0)
+      .map(n => n.id),
+  );
+  const cleared = new Set(matched.filter(n => !removedSet.has(n.id)).map(n => n.id));
+  const nextNodes = nodes
+    .filter(n => !removedSet.has(n.id))
+    .map(n => (cleared.has(n.id) ? { ...n, pendingTaskId: undefined, pendingCreated: undefined } : n));
+  const nextEdges = removedSet.size === 0
+    ? edges
+    : edges.filter(e => !removedSet.has(e.sourceId) && !removedSet.has(e.targetId));
+  return { nodes: nextNodes, edges: nextEdges, removed: [...removedSet] };
 }
 
 export function appendTaskOutputsToCanvas(
@@ -750,21 +990,67 @@ export function appendTaskOutputsToCanvas(
   }
 
   const mediaOutputs = (task.outputs ?? []).filter(o => o.kind === 'image' || o.kind === 'video');
-  const existingOutputEdges = edges.filter(e => e.sourceId === generatorNodeId && e.kind === 'output');
-  const existingOutputIds = new Set(existingOutputEdges.map(e => e.targetId));
-  const existingOutCount = existingOutputIds.size;
   const placeholder = nodes.find(
     n => n.pendingTaskId === task.id && (n.kind === 'image' || n.kind === 'video'),
   );
-  let z = nextZ(nodes);
-  const spawnedNodes: AnyCanvasNode[] = [];
-  const spawnedEdges: AnyCanvasEdge[] = [];
-  const spawnedIds: string[] = [];
-  let placeholderReplacement: AnyCanvasNode | undefined;
 
-  mediaOutputs.forEach((output, idx) => {
+  if (mediaOutputs.length === 0) {
+    const removeIds = new Set<string>();
+    const nextNodes = nodes
+      .map(n => {
+        if (n.id === generatorNodeId) {
+          return { ...n, status: 'done', progress: 100, activeTaskId: undefined, error: undefined };
+        }
+        if (placeholder && n.id === placeholder.id) {
+          if (n.pendingCreated === true && !n.url && normalizeCanvasMediaTakes(n).length === 0) {
+            removeIds.add(n.id);
+            return n;
+          }
+          return { ...n, pendingTaskId: undefined, pendingCreated: undefined };
+        }
+        return n;
+      })
+      .filter(n => !removeIds.has(n.id));
+    const nextEdges = removeIds.size === 0
+      ? edges
+      : edges.filter(e => !removeIds.has(e.targetId) && !removeIds.has(e.sourceId));
+    return { nodes: nextNodes, edges: nextEdges, spawnedIds: [] };
+  }
+
+  const existingTarget = placeholder ?? findGeneratorOutputNode(nodes, edges, generatorNodeId);
+  let workingNodes = nodes;
+  let workingEdges = edges;
+  let target = existingTarget;
+  if (!target) {
+    const first = mediaOutputs[0]!;
+    const box = outputMediaBoxSize({ generation: first.generation }, task);
+    const id = makeId('gen-out');
+    target = {
+      id,
+      kind: first.kind === 'video' ? 'video' : 'image',
+      title: first.filename || `${genNode.title || '生成'} 输出`,
+      ...(genNode.stage ? { stage: genNode.stage } : {}),
+      x: Math.round((Number(genNode.x) || 0) + (Number(genNode.width) || 320) + 96),
+      y: Math.round(Number(genNode.y) || 0),
+      width: box.width,
+      height: box.height,
+      zIndex: nextZ(nodes),
+      url: '',
+      takes: [],
+      selected: true,
+    };
+    workingNodes = [...nodes, target];
+    workingEdges = [...edges, {
+      id: makeId('edge'),
+      sourceId: generatorNodeId,
+      targetId: id,
+      kind: 'output',
+    } as AnyCanvasEdge];
+  }
+
+  const previousTakes = normalizeCanvasMediaTakes(target);
+  const newTakes: CanvasMediaTake[] = mediaOutputs.map(output => {
     const draftMatch = /^\/api\/drafts\/([\w-]+)\/file$/.exec(output.url);
-    const box = outputMediaBoxSize({ generation: output.generation }, task);
     const generation = {
       taskId: output.generation?.taskId ?? task.id,
       workflowId: output.generation?.workflowId ?? task.workflowId,
@@ -777,75 +1063,63 @@ export function appendTaskOutputsToCanvas(
       size: output.generation?.size ?? task.size,
       createdAt: output.generation?.createdAt ?? task.createdAt,
     };
-    if (idx === 0 && placeholder) {
-      placeholderReplacement = {
-        ...placeholder,
-        kind: output.kind === 'video' ? 'video' : 'image',
-        title: output.filename || placeholder.title || `Output #${existingOutCount}`,
-        url: output.url,
-        ...(draftMatch?.[1] ? { assetId: draftMatch[1] } : {}),
-        width: box.width,
-        height: box.height,
-        selected: true,
-        generation,
-        pendingTaskId: undefined,
-        activeTaskId: undefined,
-      };
-      spawnedIds.push(placeholder.id);
-      if (!existingOutputEdges.some(e => e.targetId === placeholder.id)) {
-        spawnedEdges.push({
-          id: makeId('edge'),
-          sourceId: generatorNodeId,
-          targetId: placeholder.id,
-          kind: 'output',
-        });
-      }
-      return;
-    }
-    const outId = makeId('gen-out');
-    spawnedIds.push(outId);
-    spawnedNodes.push({
-      id: outId,
-      kind: output.kind === 'video' ? 'video' : 'image',
-      title: output.filename || `Output #${existingOutCount + idx + 1}`,
-      ...(genNode.stage ? { stage: genNode.stage } : {}),
-      selected: mediaOutputs.length === 1 || idx === 0,
-      x: Math.round((Number(genNode.x) || 0) + (Number(genNode.width) || 320) + 96),
-      y: Math.round((Number(genNode.y) || 0) + (existingOutCount + idx) * Math.max(260, box.height + 24)),
-      width: box.width,
-      height: box.height,
-      zIndex: z++,
+    return {
+      id: makeId('take'),
       url: output.url,
       ...(draftMatch?.[1] ? { assetId: draftMatch[1] } : {}),
+      ...(output.filename ? { filename: output.filename } : {}),
       generation,
-    });
-    spawnedEdges.push({
+      createdAt: output.generation?.createdAt ?? task.createdAt ?? Date.now(),
+    };
+  });
+  const nextTakes = [...previousTakes, ...newTakes];
+  const activeTake = nextTakes[nextTakes.length - 1]!;
+  const hadOutput = previousTakes.length > 0;
+  const box = outputMediaBoxSize({ generation: activeTake.generation }, task);
+  const activeKind = mediaOutputs[mediaOutputs.length - 1]!.kind === 'video' ? 'video' : 'image';
+  const updatedTarget: AnyCanvasNode = {
+    ...target,
+    kind: activeKind,
+    title: hadOutput
+      ? target.title
+      : (mediaOutputs[0]?.filename || target.title || 'Output'),
+    url: activeTake.url,
+    assetId: activeTake.assetId,
+    generation: activeTake.generation,
+    naturalWidth: activeTake.naturalWidth,
+    naturalHeight: activeTake.naturalHeight,
+    takes: nextTakes,
+    activeTakeId: activeTake.id,
+    selected: true,
+    pendingTaskId: undefined,
+    pendingCreated: undefined,
+    activeTaskId: undefined,
+    ...(hadOutput ? {} : { width: box.width, height: box.height }),
+  };
+
+  const siblingOutputIds = new Set(
+    workingEdges
+      .filter(edge => edge.kind === 'output' && edge.sourceId === generatorNodeId && edge.targetId !== target!.id)
+      .map(edge => edge.targetId),
+  );
+  const nextNodes = workingNodes.map(n => {
+    if (n.id === generatorNodeId) {
+      return { ...n, status: 'done', progress: 100, activeTaskId: undefined, error: undefined };
+    }
+    if (n.id === target!.id) return updatedTarget;
+    if (siblingOutputIds.has(n.id) && (n.kind === 'image' || n.kind === 'video') && n.selected === true) {
+      return { ...n, selected: false };
+    }
+    return n;
+  });
+  let nextEdges = workingEdges;
+  if (!nextEdges.some(edge => edge.kind === 'output' && edge.sourceId === generatorNodeId && edge.targetId === target!.id)) {
+    nextEdges = [...nextEdges, {
       id: makeId('edge'),
       sourceId: generatorNodeId,
-      targetId: outId,
+      targetId: target!.id,
       kind: 'output',
-    });
-  });
-
-  const hasNewMedia = mediaOutputs.length > 0;
-  const removePlaceholder = Boolean(placeholder && !placeholderReplacement);
-  const nextNodes = [
-    ...nodes.flatMap(n => {
-      if (n.id === generatorNodeId) {
-        return [{ ...n, status: 'done', progress: 100, activeTaskId: undefined, error: undefined }];
-      }
-      if (removePlaceholder && placeholder && n.id === placeholder.id) return [];
-      if (placeholderReplacement && placeholder && n.id === placeholder.id) return [placeholderReplacement];
-      if (hasNewMedia && existingOutputIds.has(n.id) && (n.kind === 'image' || n.kind === 'video') && !(placeholder && n.id === placeholder.id)) {
-        return [{ ...n, selected: false }];
-      }
-      return [n];
-    }),
-    ...spawnedNodes,
-  ];
-  let nextEdges = removePlaceholder && placeholder
-    ? edges.filter(e => e.targetId !== placeholder.id && e.sourceId !== placeholder.id)
-    : edges;
-  nextEdges = [...nextEdges, ...spawnedEdges];
-  return { nodes: nextNodes, edges: nextEdges, spawnedIds };
+    } as AnyCanvasEdge];
+  }
+  return { nodes: nextNodes, edges: nextEdges, spawnedIds: [target!.id] };
 }

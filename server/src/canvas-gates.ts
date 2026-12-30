@@ -1,6 +1,6 @@
 import type { CanvasDocument, ShortVideoStage } from './canvas-store.js';
 import type { AnyCanvasEdge, AnyCanvasNode, ConnectCanvasInput } from './canvas-ops.js';
-import { canvasNodeHasOutput, canvasNodeOutputKind } from './canvas-ops.js';
+import { canvasNodeHasOutput, canvasNodeHasProducedMedia, canvasNodeOutputKind } from './canvas-ops.js';
 import { getCustomNodeManifest } from './canvas-nodes.js';
 import type { WorkflowInput, WorkflowSpec } from './workflow.js';
 import { buildWorkflowInputForm, normalizeFormSubmission, validateWorkflowForm } from './workflow-form.js';
@@ -140,7 +140,7 @@ export function auditCanvasGates(doc: CanvasDocument, specs: WorkflowSpec[] = []
     for (const node of nodes) {
       if (node.kind !== 'generator') continue;
       if (node.stage !== 'asset' && node.stage !== 'scene') continue;
-      const outs = (outputsByGenerator.get(node.id) ?? []).filter(o => o.kind === 'image');
+      const outs = (outputsByGenerator.get(node.id) ?? []).filter(o => o.kind === 'image' && canvasNodeHasProducedMedia(o));
       if (outs.length === 0) {
         warnings.push({
           code: 'UNPRODUCED_ASSET_IN_VIDEO_STAGE',
@@ -440,7 +440,7 @@ export function validateStageTransition(
       node => node.kind === 'generator' && (node.stage === 'asset' || node.stage === 'scene'),
     );
     const unproduced = assetGenerators.filter(node => {
-      const outs = (outputsByGenerator.get(node.id) ?? []).filter(o => o.kind === 'image');
+      const outs = (outputsByGenerator.get(node.id) ?? []).filter(o => o.kind === 'image' && canvasNodeHasProducedMedia(o));
       return outs.length === 0;
     });
     if (unproduced.length > 0) {
@@ -449,14 +449,14 @@ export function validateStageTransition(
         `无法进入 video 阶段：以下资产生成器尚未产出真实图片节点：${summary}。请先完成资产生成并通过视觉复核后再切换阶段。`,
       );
     }
-    const assetImages = nodes.filter(node => node.kind === 'image' && (node.stage === 'asset' || node.stage === 'scene' || !node.stage));
+    const assetImages = nodes.filter(node => node.kind === 'image' && canvasNodeHasProducedMedia(node) && (node.stage === 'asset' || node.stage === 'scene' || !node.stage));
     if (assetImages.length === 0) {
       throw new Error('无法进入 video 阶段：当前画布还没有已生成的真实资产图片节点，请先在资产阶段生成并确认资产图。');
     }
   }
 
   if (nextStage === 'assembly') {
-    const videoNodes = nodes.filter(node => node.kind === 'video');
+    const videoNodes = nodes.filter(node => node.kind === 'video' && canvasNodeHasProducedMedia(node));
     if (videoNodes.length === 0) {
       const videoGens = nodes.filter(node => node.kind === 'generator' && node.stage === 'video');
       const hint = videoGens.length > 0

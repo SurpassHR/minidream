@@ -5,11 +5,14 @@ import Button from '../Button';
 import { VideoPreview } from '../VideoPreview';
 import TaskPreview from '../TaskPreview';
 import type {
+  CanvasMediaTake,
   CanvasNode,
   CustomCanvasNode,
   GeneratorCanvasNode,
+  ImageCanvasNode,
   ResizeCorner,
   TextNoteTone,
+  VideoCanvasNode,
 } from './canvasTypes';
 import { localizeText } from './customNodes';
 import { extractWorkflowSchema, isVideoWorkflow, matchesMediaSlotId, resolveLoraOverrides } from './canvasWorkflowSchema';
@@ -62,7 +65,35 @@ interface CanvasNodeCardProps {
   onCancelGenerate: (nodeId: string) => void;
   onMediaNaturalSize: (nodeId: string, width: number, height: number) => void;
   canSelectTake?: boolean;
-  onSelectTake?: (nodeId: string) => void;
+  onSelectTake?: (nodeId: string, takeId?: string) => void;
+}
+
+function resolveNodeTakes(node: ImageCanvasNode | VideoCanvasNode): CanvasMediaTake[] {
+  if (Array.isArray(node.takes)) {
+    const valid = node.takes.filter(take => take && typeof take.id === 'string' && typeof take.url === 'string' && take.url);
+    if (valid.length > 0) return valid;
+  }
+  if (!node.url) return [];
+  return [{
+    id: node.activeTakeId || `take-legacy-${node.id}`,
+    url: node.url,
+    ...(node.assetId ? { assetId: node.assetId } : {}),
+    filename: node.title,
+    ...(node.generation ? { generation: node.generation } : {}),
+    ...(node.naturalWidth && node.naturalHeight
+      ? { naturalWidth: node.naturalWidth, naturalHeight: node.naturalHeight }
+      : {}),
+  }];
+}
+
+function resolveActiveTake(
+  node: ImageCanvasNode | VideoCanvasNode,
+  takes: CanvasMediaTake[],
+): CanvasMediaTake | undefined {
+  if (takes.length === 0) return undefined;
+  return takes.find(take => take.id === node.activeTakeId)
+    ?? takes.find(take => take.url === node.url)
+    ?? takes[takes.length - 1];
 }
 
 function formatParamSummary(params: WorkflowParam[], values: Record<string, unknown>): string {
@@ -149,6 +180,12 @@ function CanvasNodeCard({
 
   const customHasOutput = node.kind === 'custom' && Boolean(customPlugin) && Boolean(node.result?.url);
   const hasOutputPort = node.kind === 'image' || node.kind === 'video' || node.kind === 'generator' || customHasOutput;
+  const isMedia = node.kind === 'image' || node.kind === 'video';
+  const mediaTakes = isMedia ? resolveNodeTakes(node) : [];
+  const activeTake = isMedia ? resolveActiveTake(node, mediaTakes) : undefined;
+  const activeTakeIndex = activeTake ? mediaTakes.findIndex(take => take.id === activeTake.id) : -1;
+  const mediaUrl = activeTake?.url ?? (isMedia ? node.url : '');
+  const isTakeGridView = isMedia && node.viewMode === 'grid' && mediaTakes.length > 0;
 
   const renderKindIcon = () => {
     switch (node.kind) {
@@ -200,6 +237,7 @@ function CanvasNodeCard({
   const renderBadge = () => {
     if (node.kind === 'image' || node.kind === 'video') {
       if (node.pendingTaskId) return t('canvas.gen.generating');
+      if (!mediaUrl) return t('canvas.media.emptyOutput');
       const w = node.naturalWidth ?? Math.round(node.width);
       const h = node.naturalHeight ?? Math.round(node.height);
       return `${w}×${h}`;
@@ -302,7 +340,7 @@ function CanvasNodeCard({
             {node.selected ? t('canvas.take.selected') : t('canvas.take.select')}
           </button>
         )}
-        {(((node.kind === 'image' || node.kind === 'video') && !node.pendingTaskId) || (node.kind === 'custom' && Boolean(node.result?.url))) && (
+        {(((node.kind === 'image' || node.kind === 'video') && !node.pendingTaskId && Boolean(node.url)) || (node.kind === 'custom' && Boolean(node.result?.url))) && (
           <button
             type="button"
             className="canvas-node-preview-btn"
@@ -326,6 +364,18 @@ function CanvasNodeCard({
         {node.kind === 'image' && (
           node.pendingTaskId ? (
             <PendingMediaPreview taskId={node.pendingTaskId} />
+          ) : isTakeGridView ? (
+            <TakeGridView
+              nodeId={node.id}
+              kind="image"
+              takes={mediaTakes}
+              activeTakeId={activeTake?.id}
+              onSelectTake={onSelectTake}
+            />
+          ) : !mediaUrl ? (
+            <div className="canvas-media-empty">
+              <span>{t('canvas.media.emptyOutput')}</span>
+            </div>
           ) : (
             <div
               className="canvas-media-frame"
@@ -336,7 +386,7 @@ function CanvasNodeCard({
               title={t('canvas.media.doubleClickPreview')}
             >
               <img
-                src={node.url}
+                src={mediaUrl}
                 alt={node.title}
                 draggable={false}
                 onLoad={e => {
@@ -353,6 +403,18 @@ function CanvasNodeCard({
         {node.kind === 'video' && (
           node.pendingTaskId ? (
             <PendingMediaPreview taskId={node.pendingTaskId} />
+          ) : isTakeGridView ? (
+            <TakeGridView
+              nodeId={node.id}
+              kind="video"
+              takes={mediaTakes}
+              activeTakeId={activeTake?.id}
+              onSelectTake={onSelectTake}
+            />
+          ) : !mediaUrl ? (
+            <div className="canvas-media-empty">
+              <span>{t('canvas.media.emptyOutput')}</span>
+            </div>
           ) : (
             <div
               className="canvas-media-frame"
@@ -363,7 +425,7 @@ function CanvasNodeCard({
               title={t('canvas.media.doubleClickPreview')}
             >
               <VideoPreview
-                src={node.url}
+                src={mediaUrl}
                 className="canvas-video-el"
                 onMediaRatio={(w, h) => {
                   if (!node.naturalWidth) {
@@ -373,6 +435,29 @@ function CanvasNodeCard({
               />
             </div>
           )
+        )}
+
+        {isMedia && !node.pendingTaskId && mediaTakes.length > 1 && (
+          <MediaTakeBar
+            index={Math.max(0, activeTakeIndex)}
+            total={mediaTakes.length}
+            isGridView={node.viewMode === 'grid'}
+            onPrev={() => {
+              if (activeTakeIndex < 0) return;
+              const prev = mediaTakes[(activeTakeIndex - 1 + mediaTakes.length) % mediaTakes.length]!;
+              onSelectTake?.(node.id, prev.id);
+            }}
+            onNext={() => {
+              if (activeTakeIndex < 0) return;
+              const next = mediaTakes[(activeTakeIndex + 1) % mediaTakes.length]!;
+              onSelectTake?.(node.id, next.id);
+            }}
+            onToggleView={() => onUpdateNode(
+              node.id,
+              { viewMode: node.viewMode === 'grid' ? 'single' : 'grid' },
+              true,
+            )}
+          />
         )}
 
         {node.kind === 'text' && (
@@ -446,6 +531,126 @@ function CanvasNodeCard({
         />
       ))}
     </article>
+  );
+}
+
+function MediaTakeBar({
+  index,
+  total,
+  isGridView,
+  onPrev,
+  onNext,
+  onToggleView,
+}: {
+  index: number;
+  total: number;
+  isGridView: boolean;
+  onPrev: () => void;
+  onNext: () => void;
+  onToggleView: () => void;
+}) {
+  const { t } = useTranslation();
+  return (
+    <div
+      className="canvas-take-bar"
+      onPointerDown={e => {
+        if (e.button !== 1) e.stopPropagation();
+      }}
+      onDoubleClick={e => e.stopPropagation()}
+    >
+      <button
+        type="button"
+        className="canvas-take-nav-btn"
+        title={t('canvas.take.prev')}
+        aria-label={t('canvas.take.prev')}
+        onClick={e => { e.stopPropagation(); onPrev(); }}
+      >
+        <svg width="12" height="12" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+          <path d="M10 3.5 5.5 8 10 12.5" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" />
+        </svg>
+      </button>
+      <span className="canvas-take-counter">{index + 1}/{total}</span>
+      <button
+        type="button"
+        className="canvas-take-nav-btn"
+        title={t('canvas.take.next')}
+        aria-label={t('canvas.take.next')}
+        onClick={e => { e.stopPropagation(); onNext(); }}
+      >
+        <svg width="12" height="12" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+          <path d="M6 3.5 10.5 8 6 12.5" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" />
+        </svg>
+      </button>
+      <button
+        type="button"
+        className={`canvas-take-nav-btn canvas-take-view-btn${isGridView ? ' is-active' : ''}`}
+        title={isGridView ? t('canvas.take.singleView') : t('canvas.take.gridView')}
+        aria-label={isGridView ? t('canvas.take.singleView') : t('canvas.take.gridView')}
+        aria-pressed={isGridView}
+        onClick={e => { e.stopPropagation(); onToggleView(); }}
+      >
+        {isGridView ? (
+          <svg width="12" height="12" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+            <rect x="2" y="3" width="12" height="10" rx="2" stroke="currentColor" strokeWidth="1.4" />
+            <path d="M2 10.5h12" stroke="currentColor" strokeWidth="1.2" />
+          </svg>
+        ) : (
+          <svg width="12" height="12" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+            <rect x="2" y="2.5" width="5" height="5" rx="1" stroke="currentColor" strokeWidth="1.3" />
+            <rect x="9" y="2.5" width="5" height="5" rx="1" stroke="currentColor" strokeWidth="1.3" />
+            <rect x="2" y="8.5" width="5" height="5" rx="1" stroke="currentColor" strokeWidth="1.3" />
+            <rect x="9" y="8.5" width="5" height="5" rx="1" stroke="currentColor" strokeWidth="1.3" />
+          </svg>
+        )}
+      </button>
+    </div>
+  );
+}
+
+function TakeGridView({
+  nodeId,
+  kind,
+  takes,
+  activeTakeId,
+  onSelectTake,
+}: {
+  nodeId: string;
+  kind: 'image' | 'video';
+  takes: CanvasMediaTake[];
+  activeTakeId?: string;
+  onSelectTake?: (nodeId: string, takeId?: string) => void;
+}) {
+  return (
+    <div
+      className="canvas-take-grid"
+      onWheel={e => e.stopPropagation()}
+      onDoubleClick={e => e.stopPropagation()}
+    >
+      {takes.map((take, index) => {
+        const active = take.id === activeTakeId;
+        return (
+          <button
+            key={take.id}
+            type="button"
+            className={`canvas-take-tile${active ? ' is-active' : ''}`}
+            title={take.filename || `Take ${index + 1}`}
+            aria-pressed={active}
+            onPointerDown={e => { if (e.button !== 1) e.stopPropagation(); }}
+            onClick={e => {
+              e.stopPropagation();
+              onSelectTake?.(nodeId, take.id);
+            }}
+          >
+            {kind === 'video' ? (
+              <video src={take.url} muted playsInline preload="metadata" />
+            ) : (
+              <img src={take.url} alt="" draggable={false} />
+            )}
+            <span className="canvas-take-tile-index">{index + 1}</span>
+          </button>
+        );
+      })}
+    </div>
   );
 }
 

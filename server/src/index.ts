@@ -42,14 +42,19 @@ import {
   addCanvasNodes,
   appendTaskOutputsToCanvas,
   canvasNodeHasOutput,
+  canvasNodeHasProducedMedia,
   canvasNodeOutputKind,
   connectCanvasNodes,
   createPendingOutputNode,
   deleteCanvasNodes,
   disconnectCanvasEdges,
+  ensureGeneratorOutputPlaceholder,
   formatCanvasContextForAgent,
   mergeCanvasRuntimeFields,
+  normalizeCanvasMediaTakes,
   removePendingOutputNode,
+  resolveCanvasActiveTake,
+  setCanvasNodeActiveTake,
   updateCanvasNodes,
   type AnyCanvasEdge,
   type AnyCanvasNode,
@@ -362,6 +367,25 @@ async function getCanvasImageView(canvasId: string, nodeId: string) {
           ? { width: node.result.naturalWidth, height: node.result.naturalHeight }
           : {}),
       ...(url && !url.startsWith('data:') ? { url } : {}),
+      ...(() => {
+        const takes = normalizeCanvasMediaTakes(node);
+        const active = resolveCanvasActiveTake(node);
+        return takes.length > 0
+          ? {
+              takeCount: takes.length,
+              ...(active ? { activeTakeId: active.id } : {}),
+              ...(takes.length > 1
+                ? {
+                    takes: takes.map(take => ({
+                      id: take.id,
+                      ...(take.filename ? { filename: take.filename } : {}),
+                      ...(active && take.id === active.id ? { active: true } : {}),
+                    })),
+                  }
+                : {}),
+            }
+          : {};
+      })(),
       mimeType,
     },
     image: {
@@ -415,8 +439,8 @@ async function runCustomCanvasNode(
       if (!source) continue;
       const sourceKind = canvasNodeOutputKind(source);
       if (!sourceKind) throw new Error(`节点「${source.title || source.id}」不能提供 ${slot.kind} 输入`);
-      if (source.kind === 'custom' && !canvasNodeHasOutput(source)) {
-        throw new Error(`自定义节点「${source.title || source.id}」尚未产出结果，请先运行它`);
+      if (!canvasNodeHasProducedMedia(source)) {
+        throw new Error(`上游节点「${source.title || source.id}」尚未产出结果，请先运行它`);
       }
       if (sourceKind !== slot.kind) {
         throw new Error(`槽位「${localizeServerText(slot.label, slot.id)}」仅接受 ${slot.kind} 类型素材，但「${source.title || source.id}」为 ${sourceKind}`);
@@ -908,6 +932,9 @@ async function runCanvasNodeTask(
     if (!src) continue;
     const outputKind = canvasNodeOutputKind(src);
     if (!outputKind || !canvasNodeHasOutput(src)) continue;
+    if (!canvasNodeHasProducedMedia(src)) {
+      throw new Error(`上游节点「${src.title || src.id}」尚未产出结果，请先运行它再生成下游节点`);
+    }
     const slotId = edge.targetInputId || `ref_${src.id}`;
     const srcUrl = typeof src.url === 'string' && src.url
       ? src.url
@@ -1050,6 +1077,31 @@ async function runCanvasNodeTask(
   };
 }
 
+app.post('/api/canvases/:id/nodes/:nodeId/active-take', (req, res) => {
+  const body = (req.body ?? {}) as Record<string, unknown>;
+  const takeId = typeof body.takeId === 'string' ? body.takeId.trim() : '';
+  if (!takeId) {
+    res.status(400).json({ error: 'takeId is required' });
+    return;
+  }
+  try {
+    const doc = canvasStore.get(req.params.id);
+    if (!doc) {
+      res.status(404).json({ error: `画布不存在: ${req.params.id}` });
+      return;
+    }
+    const result = setCanvasNodeActiveTake(doc.nodes as AnyCanvasNode[], req.params.nodeId, takeId);
+    if (!result.changed) {
+      res.status(400).json({ error: `节点 ${req.params.nodeId} 不存在指定的 Take: ${takeId}` });
+      return;
+    }
+    const canvas = saveAndBroadcastCanvas(doc, result.nodes, doc.edges);
+    res.json({ ok: true, canvas });
+  } catch (error) {
+    res.status(400).json({ error: (error as Error).message });
+  }
+});
+
 app.post('/api/canvases/:id/nodes/:nodeId/run', async (req, res) => {
   const body = (req.body ?? {}) as Record<string, unknown>;
   const sessionId = typeof body.sessionId === 'string' ? body.sessionId.trim() || undefined : undefined;
@@ -1137,11 +1189,24 @@ export const mcpServer: McpServerInstance = createDirectorMCPServer(
           return { ...input, url: resolved.url, ...(resolved.assetId ? { assetId: resolved.assetId } : {}) };
         });
         const res = addCanvasNodes(doc.nodes as AnyCanvasNode[], resolvedInputs);
-        const canvas = saveAndBroadcastCanvas(doc, res.nodes, doc.edges);
+        let nextNodes = res.nodes;
+        let nextEdges = doc.edges as AnyCanvasEdge[];
+        const created = [...res.created];
+        for (const node of res.created) {
+          if (node.kind !== 'generator') continue;
+          const outputKind: 'image' | 'video' = node.mode === 'video' || node.stage === 'video' ? 'video' : 'image';
+          const placeholder = ensureGeneratorOutputPlaceholder(nextNodes, nextEdges, node.id, outputKind);
+          if (!placeholder.created) continue;
+          nextNodes = placeholder.nodes;
+          nextEdges = placeholder.edges;
+          const placeholderNode = nextNodes.find(n => n.id === placeholder.nodeId);
+          if (placeholderNode) created.push(placeholderNode);
+        }
+        const canvas = saveAndBroadcastCanvas(doc, nextNodes, nextEdges);
         const specs = await getWorkflows().catch(() => [] as WorkflowSpec[]);
         const warnings = auditCanvasGates(canvas, specs);
         attachCanvasToSession(sessionId, canvas);
-        return { canvas, created: res.created, ...(warnings.length ? { warnings } : {}) };
+        return { canvas, created, ...(warnings.length ? { warnings } : {}) };
       },
       updateNodes: async (id, updates, sessionId) => {
         const doc = ensureCanvasDoc(id);

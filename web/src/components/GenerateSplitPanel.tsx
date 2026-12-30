@@ -62,7 +62,7 @@ export default function GenerateSplitPanel({
   const [canvasWorkflow, setCanvasWorkflow] = useState<CanvasWorkflowMeta | undefined>(undefined);
   const [focusReq, setFocusReq] = useState<{ stage: ShortVideoStage; nonce: number } | null>(null);
   const [runReq, setRunReq] = useState<{ stage: 'asset' | 'video'; nonce: number } | null>(null);
-  const [takeReq, setTakeReq] = useState<{ nodeId: string; nonce: number } | null>(null);
+  const [takeReq, setTakeReq] = useState<{ nodeId: string; takeId?: string; nonce: number } | null>(null);
 
   useEffect(() => {
     setCanvasNodes([]);
@@ -107,8 +107,8 @@ export default function GenerateSplitPanel({
     setRunReq({ stage, nonce: Date.now() });
   }, []);
 
-  const handleSelectTake = useCallback((nodeId: string) => {
-    setTakeReq({ nodeId, nonce: Date.now() });
+  const handleSelectTake = useCallback((nodeId: string, takeId?: string) => {
+    setTakeReq({ nodeId, ...(takeId ? { takeId } : {}), nonce: Date.now() });
   }, []);
 
   const handleUpdateShotOrder = useCallback(

@@ -1567,6 +1567,18 @@ export async function saveCanvas(
   return res.json() as Promise<{ ok: boolean; canvas: CanvasDocument }>;
 }
 
+export async function selectCanvasTake(
+  id: string,
+  nodeId: string,
+  takeId: string,
+): Promise<{ ok: boolean; canvas: CanvasDocument }> {
+  return http(`/api/canvases/${encodeURIComponent(id)}/nodes/${encodeURIComponent(nodeId)}/active-take`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ takeId }),
+  });
+}
+
 export async function updateCanvasWorkflow(
   id: string,
   patch: { stage?: ShortVideoStage; shotOrder?: string[] },

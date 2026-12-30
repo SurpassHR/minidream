@@ -37,6 +37,17 @@ export interface CanvasNodeBase {
   stage?: CanvasStageColumn;
 }
 
+export interface CanvasMediaTake {
+  id: string;
+  url: string;
+  assetId?: string;
+  filename?: string;
+  generation?: LightboxImage['generation'];
+  naturalWidth?: number;
+  naturalHeight?: number;
+  createdAt?: number;
+}
+
 export interface ImageCanvasNode extends CanvasNodeBase {
   kind: 'image';
   url: string;
@@ -47,6 +58,9 @@ export interface ImageCanvasNode extends CanvasNodeBase {
   assetId?: string;
   selected?: boolean;
   generation?: LightboxImage['generation'];
+  takes?: CanvasMediaTake[];
+  activeTakeId?: string;
+  viewMode?: 'single' | 'grid';
 }
 
 export interface VideoCanvasNode extends CanvasNodeBase {
@@ -59,6 +73,9 @@ export interface VideoCanvasNode extends CanvasNodeBase {
   assetId?: string;
   selected?: boolean;
   generation?: LightboxImage['generation'];
+  takes?: CanvasMediaTake[];
+  activeTakeId?: string;
+  viewMode?: 'single' | 'grid';
 }
 
 export interface TextCanvasNode extends CanvasNodeBase {

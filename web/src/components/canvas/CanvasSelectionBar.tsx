@@ -25,7 +25,7 @@ export default function CanvasSelectionBar({
   const isSingle = selectedNodes.length === 1;
   const single = isSingle ? selectedNodes[0]! : null;
   const isMedia = single && (
-    ((single.kind === 'image' || single.kind === 'video') && !single.pendingTaskId) ||
+    ((single.kind === 'image' || single.kind === 'video') && !single.pendingTaskId && Boolean(single.url)) ||
     (single.kind === 'custom' && Boolean(single.result?.url))
   );
   const canDistribute = selectedNodes.length >= 3;

@@ -14,11 +14,47 @@ import VideoLightbox from '../VideoLightbox';
 import type { CanvasEdge, CanvasNode, VideoCanvasNode } from './canvasTypes';
 import { inferNodeStage } from './WorkflowStageBar';
 
+interface ShotTake {
+  key: string;
+  nodeId: string;
+  takeId?: string;
+  url: string;
+}
+
 interface ShotGroup {
   id: string;
   title: string;
-  takes: VideoCanvasNode[];
-  activeTake: VideoCanvasNode;
+  takes: ShotTake[];
+  activeTake: ShotTake;
+}
+
+function videoNodeTakes(node: VideoCanvasNode): ShotTake[] {
+  if (Array.isArray(node.takes) && node.takes.length > 0) {
+    const takes = node.takes
+      .filter(take => take && typeof take.id === 'string' && typeof take.url === 'string' && take.url)
+      .map(take => ({
+        key: `${node.id}:${take.id}`,
+        nodeId: node.id,
+        takeId: take.id,
+        url: take.url,
+      }));
+    if (takes.length > 0) return takes;
+  }
+  if (!node.url) return [];
+  return [{ key: node.id, nodeId: node.id, url: node.url }];
+}
+
+function activeVideoKey(node: VideoCanvasNode): string | undefined {
+  const takes = videoNodeTakes(node);
+  if (takes.length === 0) return undefined;
+  const nodeTakes = Array.isArray(node.takes) ? node.takes : [];
+  if (nodeTakes.length > 0) {
+    const active = nodeTakes.find(take => take.id === node.activeTakeId)
+      ?? nodeTakes.find(take => take.url === node.url)
+      ?? nodeTakes[nodeTakes.length - 1];
+    if (active) return `${node.id}:${active.id}`;
+  }
+  return takes[0]!.key;
 }
 
 interface FinalCutPanelProps {
@@ -27,7 +63,7 @@ interface FinalCutPanelProps {
   nodes: CanvasNode[];
   edges: CanvasEdge[];
   workflow?: CanvasWorkflowMeta;
-  onSelectTake: (nodeId: string) => void;
+  onSelectTake: (nodeId: string, takeId?: string) => void;
   onUpdateShotOrder: (shotOrder: string[]) => void;
   onFinalCutExported?: (finalCut: CanvasFinalCutRecord) => void;
   onOpenWorkflow: () => void;
@@ -73,10 +109,17 @@ export default function FinalCutPanel({
     for (const node of nodes) {
       if (node.kind !== 'generator') continue;
       const stage = inferNodeStage(node);
-      const takes = outputsByGen.get(node.id) ?? [];
-      if (takes.length === 0 && stage !== 'video' && node.mode !== 'video') continue;
+      const outputs = outputsByGen.get(node.id) ?? [];
+      if (outputs.length === 0 && stage !== 'video' && node.mode !== 'video') continue;
+      const takes = outputs.flatMap(videoNodeTakes);
       if (takes.length === 0) continue;
-      const activeTake = takes.find(v => v.selected === true) ?? takes[takes.length - 1]!;
+      const activeNode = outputs.find(v => v.selected === true && videoNodeTakes(v).length > 0)
+        ?? [...outputs].reverse().find(v => videoNodeTakes(v).length > 0)
+        ?? outputs[outputs.length - 1]!;
+      const activeKey = activeVideoKey(activeNode)
+        ?? takes.find(take => take.nodeId === activeNode.id)?.key
+        ?? takes[takes.length - 1]!.key;
+      const activeTake = takes.find(take => take.key === activeKey) ?? takes[takes.length - 1]!;
       groups.push({
         id: node.id,
         title: node.title,
@@ -88,11 +131,15 @@ export default function FinalCutPanel({
 
     for (const node of nodes) {
       if (node.kind !== 'video' || claimedVideoIds.has(node.id)) continue;
+      const takes = videoNodeTakes(node);
+      if (takes.length === 0) continue;
+      const activeKey = activeVideoKey(node) ?? takes[takes.length - 1]!.key;
+      const activeTake = takes.find(take => take.key === activeKey) ?? takes[takes.length - 1]!;
       groups.push({
         id: node.id,
         title: node.title,
-        takes: [node],
-        activeTake: node,
+        takes,
+        activeTake,
         sortY: node.y,
       });
     }
@@ -102,9 +149,9 @@ export default function FinalCutPanel({
     savedOrder.forEach((id, idx) => orderIndex.set(id, idx));
 
     const getOrderKey = (g: ShotGroup) => {
-      if (orderIndex.has(g.activeTake.id)) return orderIndex.get(g.activeTake.id)!;
+      if (orderIndex.has(g.activeTake.nodeId)) return orderIndex.get(g.activeTake.nodeId)!;
       for (const take of g.takes) {
-        if (orderIndex.has(take.id)) return orderIndex.get(take.id)!;
+        if (orderIndex.has(take.nodeId)) return orderIndex.get(take.nodeId)!;
       }
       if (orderIndex.has(g.id)) return orderIndex.get(g.id)!;
       return Number.MAX_SAFE_INTEGER;
@@ -140,7 +187,7 @@ export default function FinalCutPanel({
       el.currentTime = 0;
       void el.play().catch(() => setIsSequencePlaying(false));
     }
-  }, [activeClip?.id, isSequencePlaying]);
+  }, [activeClip?.url, activeClip?.nodeId, isSequencePlaying]);
 
   const handleToggleInclude = (groupId: string) => {
     setExcludedIds(prev => {
@@ -158,7 +205,7 @@ export default function FinalCutPanel({
     const [moved] = reordered.splice(index, 1);
     if (!moved) return;
     reordered.splice(targetIdx, 0, moved);
-    onUpdateShotOrder(reordered.map(g => g.activeTake.id));
+    onUpdateShotOrder(reordered.map(g => g.activeTake.nodeId));
   };
 
   const handleToggleSequencePlay = () => {
@@ -189,7 +236,7 @@ export default function FinalCutPanel({
     setExporting(true);
     setExportError(null);
     try {
-      const clipIds = includedGroups.map(g => g.activeTake.id);
+      const clipIds = [...new Set(includedGroups.map(g => g.activeTake.nodeId))];
       const res = await exportCanvasVideo(canvasId, clipIds, canvasTitle);
       onFinalCutExported?.(res.finalCut);
     } catch (err) {
@@ -232,7 +279,7 @@ export default function FinalCutPanel({
           {activeClip ? (
             <video
               ref={videoRef}
-              key={activeClip.url}
+              key={activeClip.key}
               src={activeClip.url}
               controls
               playsInline
@@ -326,13 +373,13 @@ export default function FinalCutPanel({
                 {group.takes.length > 1 && (
                   <div className="final-cut-takes">
                     {group.takes.map((take, tIdx) => {
-                      const active = take.id === group.activeTake.id;
+                      const active = take.key === group.activeTake.key;
                       return (
                         <button
-                          key={take.id}
+                          key={take.key}
                           type="button"
                           className={`final-cut-take-chip${active ? ' is-active' : ''}`}
-                          onClick={() => onSelectTake(take.id)}
+                          onClick={() => onSelectTake(take.nodeId, take.takeId)}
                         >
                           {t('finalCut.takeLabel', { index: tIdx + 1 })}
                         </button>

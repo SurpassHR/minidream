@@ -6,9 +6,11 @@ import {
   connectCanvasNodes,
   createPendingOutputNode,
   deleteCanvasNodes,
+  ensureGeneratorOutputPlaceholder,
   formatCanvasContextForAgent,
   mergeCanvasRuntimeFields,
   removePendingOutputNode,
+  setCanvasNodeActiveTake,
   summarizeCanvasForLlm,
   updateCanvasNodes,
   type AnyCanvasEdge,
@@ -151,6 +153,49 @@ describe('canvas-ops', () => {
     expect(removed.edges).toHaveLength(0);
   });
 
+  it('pre-creates one output placeholder per generator and preserves it on failed runs', () => {
+    const gen: AnyCanvasNode = {
+      id: 'gen-1', kind: 'generator', title: '资产生成器', x: 100, y: 100, width: 320, height: 360,
+      zIndex: 1, status: 'idle', progress: 0, mode: 'image',
+    };
+    const placeholder = ensureGeneratorOutputPlaceholder([gen], [], 'gen-1', 'image');
+    expect(placeholder.created).toBe(true);
+    expect(placeholder.nodeId).toBeDefined();
+    expect(placeholder.edges).toHaveLength(1);
+    const placeholderNode = placeholder.nodes.find(n => n.id === placeholder.nodeId)!;
+    expect(placeholderNode).toMatchObject({ kind: 'image', url: '', takes: [] });
+
+    const again = ensureGeneratorOutputPlaceholder(placeholder.nodes, placeholder.edges, 'gen-1', 'image');
+    expect(again.created).toBe(false);
+    expect(again.nodes).toHaveLength(2);
+
+    const pending = createPendingOutputNode(placeholder.nodes, placeholder.edges, 'gen-1', {
+      taskId: 'task-fail', kind: 'image',
+    });
+    expect(pending.nodeId).toBe(placeholder.nodeId);
+    const pendingNode = pending.nodes.find(n => n.id === placeholder.nodeId)!;
+    expect(pendingNode.pendingTaskId).toBe('task-fail');
+    expect(pendingNode.pendingCreated).toBe(false);
+
+    const failed = removePendingOutputNode(pending.nodes, pending.edges, 'task-fail');
+    expect(failed.removed).toEqual([]);
+    expect(failed.edges.filter(e => e.kind === 'output')).toHaveLength(1);
+    expect(failed.nodes.find(n => n.id === placeholder.nodeId)).toMatchObject({
+      url: '',
+      pendingTaskId: undefined,
+    });
+
+    const completed = appendTaskOutputsToCanvas(failed.nodes, failed.edges, 'gen-1', {
+      id: 'task-ok', type: 'image_generation', status: 'completed', workflowId: 'krea2', prompt: 'p',
+      stages: [], outputs: [{ kind: 'image', url: '/api/drafts/ok/file', filename: 'ok.png' }],
+      createdAt: 1, updatedAt: 2,
+    });
+    const filled = completed.nodes.find(n => n.id === placeholder.nodeId)!;
+    expect(filled.url).toBe('/api/drafts/ok/file');
+    expect(filled.takes).toHaveLength(1);
+    expect(filled.activeTakeId).toBe(filled.takes[0].id);
+  });
+
   it('preserves server runtime status/error/result when a stale client saves the whole canvas', () => {
     const existing: AnyCanvasNode[] = [
       { id: 'gen-1', kind: 'generator', title: 'G', x: 0, y: 0, width: 320, height: 360, zIndex: 1, status: 'idle', progress: 0, error: '网关失败' },
@@ -258,14 +303,47 @@ describe('canvas-ops', () => {
     expect(spawned.assetId).toBe('draft-abc');
     expect(spawned.selected).toBe(true);
 
-    // 二次生成新 Take 时，旧产物 selected 自动置为 false，新版默认 selected=true
+    // 二次生成把新 Take 追加到同一个输出节点，不创建新节点
     const res2 = appendTaskOutputsToCanvas(res.nodes, res.edges, 'gen-1', {
       ...task,
       id: 'task-2',
-      outputs: [{ kind: 'image', url: '/api/drafts/draft-def/file', filename: 'draft-def.png' }],
+      outputs: [
+        { kind: 'image', url: '/api/drafts/draft-def/file', filename: 'draft-def.png' },
+        { kind: 'image', url: '/api/drafts/draft-ghi/file', filename: 'draft-ghi.png' },
+      ],
     });
-    expect(res2.nodes.find(n => n.id === res.spawnedIds[0])?.selected).toBe(false);
-    expect(res2.nodes.find(n => n.id === res2.spawnedIds[0])?.selected).toBe(true);
+    expect(res2.spawnedIds).toEqual([res.spawnedIds[0]]);
+    expect(res2.nodes.filter(n => n.kind === 'image' && n.id !== 'raw-1')).toHaveLength(1);
+    expect(res2.edges.filter(e => e.kind === 'output' && e.sourceId === 'gen-1')).toHaveLength(1);
+    const mergedOutput = res2.nodes.find(n => n.id === res.spawnedIds[0])!;
+    expect(mergedOutput.selected).toBe(true);
+    expect(mergedOutput.url).toBe('/api/drafts/draft-ghi/file');
+    expect(mergedOutput.takes.map((t: { url: string }) => t.url)).toEqual([
+      '/api/drafts/draft-abc/file',
+      '/api/drafts/draft-def/file',
+      '/api/drafts/draft-ghi/file',
+    ]);
+    expect(mergedOutput.takes).toHaveLength(3);
+
+    // 切换到较早的 Take 后节点输出 URL / assetId 同步更新，可继续作为下游输入
+    const switched = setCanvasNodeActiveTake(res2.nodes, mergedOutput.id, mergedOutput.takes[1].id);
+    expect(switched.changed).toBe(true);
+    const switchedNode = switched.nodes.find(n => n.id === mergedOutput.id)!;
+    expect(switchedNode.url).toBe('/api/drafts/draft-def/file');
+    expect(switchedNode.assetId).toBe('draft-def');
+    expect(switchedNode.activeTakeId).toBe(mergedOutput.takes[1].id);
+
+    // 已有输出节点在再次运行时会复用并进入 pending 状态，失败时保留旧产物
+    const pendingAgain = createPendingOutputNode(switched.nodes, res2.edges, 'gen-1', {
+      taskId: 'task-3',
+      kind: 'image',
+    });
+    expect(pendingAgain.nodes.find(n => n.id === mergedOutput.id)?.pendingTaskId).toBe('task-3');
+    const failedAgain = removePendingOutputNode(pendingAgain.nodes, pendingAgain.edges, 'task-3');
+    const keptNode = failedAgain.nodes.find(n => n.id === mergedOutput.id)!;
+    expect(failedAgain.removed).toEqual([]);
+    expect(keptNode.pendingTaskId).toBeUndefined();
+    expect(keptNode.url).toBe('/api/drafts/draft-def/file');
 
     const doc = {
       id: 'c1',
@@ -285,6 +363,9 @@ describe('canvas-ops', () => {
     const take2 = summary.nodes.find(n => n.id === res2.spawnedIds[0])!;
     expect(take2.selected).toBe(true);
     expect(take2.sourceGeneratorId).toBe('gen-1');
+    expect(take2.takeCount).toBe(3);
+    expect(take2.activeTakeId).toBe(mergedOutput.takes[2].id);
+    expect((take2.takes as Array<{ active?: boolean }>).filter(t => t.active)).toHaveLength(1);
     const contextText = formatCanvasContextForAgent(doc);
     expect(contextText).toContain('【当前绑定工作流画布状态】');
     expect(contextText).toContain('"stage": "asset"');
