@@ -80,6 +80,7 @@ export default function AppSidebar({
   onRename,
   onDelete,
   onDeleteMany,
+  onResizeStart,
 }: {
   open: boolean;
   onClose: () => void;
@@ -102,6 +103,7 @@ export default function AppSidebar({
   onRename: (id: string) => void;
   onDelete: (id: string) => void;
   onDeleteMany: (ids: string[]) => void;
+  onResizeStart?: (event: React.PointerEvent<HTMLDivElement>) => void;
 }) {
   const { t } = useTranslation();
   const lang = i18n.language === 'zh' ? 'zh' : 'en';
@@ -336,6 +338,16 @@ export default function AppSidebar({
           <span>{t('common.settings')}</span>
         </Button>
       </div>
+      {onResizeStart && (
+        <div
+          className="sidebar-resizer"
+          role="separator"
+          aria-orientation="vertical"
+          aria-label={t('sidebar.resizeAria')}
+          title={t('sidebar.resizeHint')}
+          onPointerDown={onResizeStart}
+        />
+      )}
     </aside>
   );
 }

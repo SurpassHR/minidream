@@ -67,7 +67,8 @@ import {
   type SessionAsset,
 } from './sessionAssets';
 import { applyTraceEvent } from './agentTrace';
-import { applyUiScale } from './uiScale';
+import { applyUiScale, getUiScaleFactor } from './uiScale';
+import { applyShortcutBindings, matchesShortcut } from './shortcuts';
 import './App.css';
 
 const SPLIT_RATIO_KEY = 'minidream.splitRatio';
@@ -79,6 +80,29 @@ const DEFAULT_CANVAS_ID = 'default';
 const ACTIVE_CANVAS_STORAGE_KEY = 'minidream.activeCanvasId';
 const OPEN_CANVAS_TABS_KEY = 'minidream.openCanvasTabs';
 const VALID_CANVAS_ID_RE = /^[a-zA-Z0-9_-]{1,64}$/;
+const SIDEBAR_WIDTH_KEY = 'minidream.sidebarWidth';
+const DEFAULT_SIDEBAR_WIDTH = 256;
+const MIN_SIDEBAR_WIDTH = 200;
+const MAX_SIDEBAR_WIDTH = 520;
+
+function clampSidebarWidth(value: number): number {
+  const scale = getUiScaleFactor() || 1;
+  const layoutWidth = (typeof window !== 'undefined' ? window.innerWidth : 1440) / scale;
+  const maxForViewport = Math.max(MIN_SIDEBAR_WIDTH, Math.min(MAX_SIDEBAR_WIDTH, Math.floor(layoutWidth * 0.45)));
+  const rounded = Math.round(Number.isFinite(value) ? value : DEFAULT_SIDEBAR_WIDTH);
+  return Math.min(maxForViewport, Math.max(MIN_SIDEBAR_WIDTH, rounded));
+}
+
+function readStoredSidebarWidth(): number {
+  try {
+    const raw = localStorage.getItem(SIDEBAR_WIDTH_KEY);
+    if (raw === null) return DEFAULT_SIDEBAR_WIDTH;
+    const value = Number(raw);
+    return Number.isFinite(value) && value > 0 ? clampSidebarWidth(value) : DEFAULT_SIDEBAR_WIDTH;
+  } catch {
+    return DEFAULT_SIDEBAR_WIDTH;
+  }
+}
 
 function readStoredCanvasId(): string {
   try {
@@ -419,6 +443,80 @@ export default function App() {
   const [comfyStatus, setComfyStatus] = useState<ComfyStatus | null>(null);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [sidebarOpen, setSidebarOpen] = useState(() => window.innerWidth > 900);
+  const [sidebarWidth, setSidebarWidth] = useState(readStoredSidebarWidth);
+  const [sidebarResizing, setSidebarResizing] = useState(false);
+  const sidebarResizeCleanupRef = useRef<(() => void) | null>(null);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(SIDEBAR_WIDTH_KEY, String(sidebarWidth));
+    } catch {
+      /* ignore unavailable storage */
+    }
+  }, [sidebarWidth]);
+
+  useEffect(() => {
+    const onResize = () => setSidebarWidth(width => clampSidebarWidth(width));
+    window.addEventListener('resize', onResize);
+    return () => window.removeEventListener('resize', onResize);
+  }, []);
+
+  useEffect(() => () => {
+    sidebarResizeCleanupRef.current?.();
+  }, []);
+
+  const handleSidebarResizeStart = useCallback((event: React.PointerEvent<HTMLDivElement>) => {
+    if (event.button !== 0) return;
+    if (window.matchMedia('(max-width: 900px)').matches) return;
+    event.preventDefault();
+    event.stopPropagation();
+    sidebarResizeCleanupRef.current?.();
+    const startX = event.clientX;
+    const startWidth = sidebarWidth;
+    const pointerId = event.pointerId;
+    const resizerEl = event.currentTarget;
+    try {
+      resizerEl.setPointerCapture(pointerId);
+    } catch {
+      /* ignore unsupported capture */
+    }
+    setSidebarResizing(true);
+    document.body.classList.add('is-resizing-sidebar');
+    const onMove = (moveEvent: PointerEvent) => {
+      const scale = getUiScaleFactor() || 1;
+      const delta = (moveEvent.clientX - startX) / scale;
+      setSidebarWidth(clampSidebarWidth(startWidth + delta));
+    };
+    const onUp = () => {
+      setSidebarResizing(false);
+      document.body.classList.remove('is-resizing-sidebar');
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onUp);
+      window.removeEventListener('pointercancel', onUp);
+      try {
+        if (resizerEl.hasPointerCapture(pointerId)) resizerEl.releasePointerCapture(pointerId);
+      } catch {
+        /* ignore */
+      }
+      sidebarResizeCleanupRef.current = null;
+    };
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', onUp);
+    window.addEventListener('pointercancel', onUp);
+    sidebarResizeCleanupRef.current = onUp;
+  }, [sidebarWidth]);
+  useEffect(() => {
+    if (settingsOpen) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.repeat) return;
+      if (matchesShortcut(event, 'sidebar.toggle')) {
+        event.preventDefault();
+        setSidebarOpen(open => !open);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [settingsOpen]);
   const [assetsOpen, setAssetsOpen] = useState(false);
   const [splitTab, setSplitTab] = useState<GenerateSplitTab>('assets');
   const [splitRatio, setSplitRatio] = useState(readSplitRatio);
@@ -589,6 +687,9 @@ export default function App() {
       .then(settings => {
         if (typeof settings.ui?.scale === 'number') {
           applyUiScale(settings.ui.scale);
+        }
+        if (settings.shortcuts?.bindings) {
+          applyShortcutBindings(settings.shortcuts.bindings);
         }
       })
       .catch(() => undefined);
@@ -1668,7 +1769,10 @@ export default function App() {
       : t('workspace.unknown');
 
   return (
-    <div className={`app${sidebarOpen ? '' : ' sidebar-collapsed'}`}>
+    <div
+      className={`app${sidebarOpen ? '' : ' sidebar-collapsed'}${sidebarResizing ? ' is-sidebar-resizing' : ''}`}
+      style={{ '--sidebar-width': `${sidebarWidth}px` } as React.CSSProperties}
+    >
       <AppSidebar
         open={sidebarOpen}
         onClose={() => setSidebarOpen(false)}
@@ -1691,6 +1795,7 @@ export default function App() {
         onRename={isCanvasView ? id => void handleRenameCanvas(id) : id => void handleRenameConversation(id)}
         onDelete={isCanvasView ? id => void handleDeleteCanvas(id) : id => void handleDeleteConversation(id)}
         onDeleteMany={isCanvasView ? ids => void handleDeleteCanvases(ids) : ids => void handleDeleteConversations(ids)}
+        onResizeStart={handleSidebarResizeStart}
       />
       {sidebarOpen && (
         <Button

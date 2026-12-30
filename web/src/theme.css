@@ -2437,16 +2437,47 @@
 }
 
 .app-sidebar {
-  width: 256px;
+  width: min(var(--sidebar-width, 256px), 45%);
   padding: 0 8px 8px;
   background: var(--shell-bg);
   border-right: 0;
   transition: margin-left 0.5s cubic-bezier(0.16, 1, 0.3, 1), opacity 0.2s ease;
 }
 .app.sidebar-collapsed .app-sidebar {
-  margin-left: -256px;
+  margin-left: calc(-1 * min(var(--sidebar-width, 256px), 45%));
   opacity: 0;
   pointer-events: none;
+}
+.sidebar-resizer {
+  position: absolute;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  z-index: 12;
+  width: 7px;
+  cursor: col-resize;
+  touch-action: none;
+}
+.sidebar-resizer::after {
+  content: '';
+  position: absolute;
+  top: 16px;
+  right: 1px;
+  bottom: 16px;
+  width: 2px;
+  border-radius: 2px;
+  background: transparent;
+  transition: background-color 0.15s ease;
+}
+.sidebar-resizer:hover::after,
+.app.is-sidebar-resizing .sidebar-resizer::after {
+  background: var(--brand);
+  opacity: 0.7;
+}
+.app.is-sidebar-resizing,
+.app.is-sidebar-resizing * {
+  cursor: col-resize !important;
+  user-select: none !important;
 }
 .sidebar-brand-row {
   height: 40px;
@@ -2703,6 +2734,9 @@
   .app-sidebar {
     width: min(82vw, 280px);
     padding: 0 8px 8px;
+  }
+  .sidebar-resizer {
+    display: none;
   }
   .app.sidebar-collapsed .app-sidebar {
     margin-left: 0;

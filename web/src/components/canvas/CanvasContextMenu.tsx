@@ -2,6 +2,7 @@ import { useTranslation } from 'react-i18next';
 import type { CanvasCustomNodePlugin } from '../../api';
 import type { CanvasNode } from './canvasTypes';
 import { localizeText } from './customNodes';
+import { formatShortcut, getShortcutBinding } from '../../shortcuts';
 
 export interface CanvasMenuAction {
   id: string;
@@ -59,23 +60,27 @@ export default function CanvasContextMenu(props: CanvasContextMenuProps) {
   const { x, y, viewWidth, viewHeight, kind, node, onClose } = props;
 
   const actions: CanvasMenuAction[] = [];
+  const shortcutOf = (actionId: string) => {
+    const binding = getShortcutBinding(actionId);
+    return binding ? formatShortcut(binding) : undefined;
+  };
 
   if (kind === 'canvas') {
     actions.push(
-      { id: 'quick-add', label: t('canvas.contextMenu.addNodeSearch'), shortcut: '⇧A', onSelect: props.onOpenQuickAdd },
-      { id: 'add-gen', label: t('canvas.contextMenu.addGenerator'), shortcut: 'G', onSelect: props.onAddGenerator },
+      { id: 'quick-add', label: t('canvas.contextMenu.addNodeSearch'), shortcut: shortcutOf('canvas.quickAdd'), onSelect: props.onOpenQuickAdd },
+      { id: 'add-gen', label: t('canvas.contextMenu.addGenerator'), shortcut: shortcutOf('canvas.addGenerator'), onSelect: props.onAddGenerator },
       ...(props.customPlugins ?? []).map(plugin => ({
         id: `add-custom-${plugin.id}`,
         label: localizeText(plugin.title, i18n.language, plugin.id),
         onSelect: () => props.onAddCustomNode?.(plugin.id),
       })),
-      { id: 'add-text', label: t('canvas.contextMenu.addText'), shortcut: 'T', onSelect: props.onAddText },
-      { id: 'assets', label: t('canvas.contextMenu.toggleAssets'), shortcut: 'A', onSelect: props.onToggleAssets },
-      { id: 'select-all', label: t('canvas.contextMenu.selectAll'), shortcut: '⌘A', separatorBefore: true, onSelect: props.onSelectAll },
-      { id: 'fit', label: t('canvas.contextMenu.fitView'), shortcut: '⇧1', onSelect: props.onFitView },
-      { id: 'reset-zoom', label: t('canvas.contextMenu.resetZoom'), shortcut: '⌘0', onSelect: props.onResetZoom },
-      { id: 'undo', label: t('canvas.toolbar.undo'), shortcut: '⌘Z', disabled: !props.canUndo, separatorBefore: true, onSelect: props.onUndo },
-      { id: 'redo', label: t('canvas.toolbar.redo'), shortcut: '⇧⌘Z', disabled: !props.canRedo, onSelect: props.onRedo },
+      { id: 'add-text', label: t('canvas.contextMenu.addText'), shortcut: shortcutOf('canvas.addText'), onSelect: props.onAddText },
+      { id: 'assets', label: t('canvas.contextMenu.toggleAssets'), shortcut: shortcutOf('canvas.toggleAssets'), onSelect: props.onToggleAssets },
+      { id: 'select-all', label: t('canvas.contextMenu.selectAll'), shortcut: shortcutOf('canvas.selectAll'), separatorBefore: true, onSelect: props.onSelectAll },
+      { id: 'fit', label: t('canvas.contextMenu.fitView'), shortcut: shortcutOf('canvas.fitView'), onSelect: props.onFitView },
+      { id: 'reset-zoom', label: t('canvas.contextMenu.resetZoom'), shortcut: shortcutOf('canvas.resetZoom'), onSelect: props.onResetZoom },
+      { id: 'undo', label: t('canvas.toolbar.undo'), shortcut: shortcutOf('canvas.undo'), disabled: !props.canUndo, separatorBefore: true, onSelect: props.onUndo },
+      { id: 'redo', label: t('canvas.toolbar.redo'), shortcut: shortcutOf('canvas.redo'), disabled: !props.canRedo, onSelect: props.onRedo },
     );
   } else if (kind === 'node' && node) {
     const selectedNodesForMenu = props.selectedNodes?.length ? props.selectedNodes : [node];
@@ -146,7 +151,7 @@ export default function CanvasContextMenu(props: CanvasContextMenuProps) {
     }
 
     actions.push(
-      { id: 'dup', label: t('canvas.contextMenu.duplicate'), shortcut: '⌘D', separatorBefore: actions.length > 0, onSelect: props.onDuplicate },
+      { id: 'dup', label: t('canvas.contextMenu.duplicate'), shortcut: shortcutOf('canvas.duplicate'), separatorBefore: actions.length > 0, onSelect: props.onDuplicate },
       { id: 'front', label: t('canvas.contextMenu.bringToFront'), onSelect: () => props.onBringToFront(node.id) },
       { id: 'back', label: t('canvas.contextMenu.sendToBack'), onSelect: () => props.onSendToBack(node.id) },
       { id: 'unlink', label: t('canvas.contextMenu.disconnectEdges'), disabled: !props.nodeHasEdges, onSelect: () => props.onDisconnectEdges(node.id) },

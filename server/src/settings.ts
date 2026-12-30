@@ -18,6 +18,11 @@ export interface UISettings {
   scale: number;
 }
 
+export interface ShortcutSettings {
+  /** 快捷键动作 id → 绑定字符串（如 Mod+B）；未列出时由前端使用默认值 */
+  bindings: Record<string, string>;
+}
+
 export type AgentThinking = 'off' | 'minimal' | 'low' | 'medium' | 'high' | 'xhigh' | 'max';
 
 export type FabricatedRole = 'system' | 'user' | 'assistant';
@@ -55,6 +60,7 @@ export interface AppSettings {
   imageGen: ImageGenSettings;
   storage: StorageSettings;
   ui: UISettings;
+  shortcuts: ShortcutSettings;
 }
 
 export const DEFAULT_GATEWAY_BASE_URL = 'http://127.0.0.1:8788';
@@ -89,6 +95,9 @@ export const DEFAULT_SETTINGS: AppSettings = {
   ui: {
     scale: 100,
   },
+  shortcuts: {
+    bindings: {},
+  },
 };
 
 function defaultSettings(): AppSettings {
@@ -98,6 +107,7 @@ function defaultSettings(): AppSettings {
     imageGen: { ...DEFAULT_IMAGE_GEN_SETTINGS },
     storage: { ...DEFAULT_SETTINGS.storage },
     ui: { ...DEFAULT_SETTINGS.ui },
+    shortcuts: { bindings: {} },
   };
 }
 
@@ -117,6 +127,19 @@ function normalizeBaseUrl(value: unknown, fallback: string): string {
   return /^https?:\/\//i.test(trimmed) ? trimmed : fallback;
 }
 
+function normalizeShortcutBindings(raw: unknown): Record<string, string> {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {};
+  const bindings: Record<string, string> = {};
+  for (const [id, value] of Object.entries(raw as Record<string, unknown>)) {
+    if (!/^[a-zA-Z0-9_.:-]{1,64}$/.test(id)) continue;
+    if (typeof value !== 'string') continue;
+    const normalized = value.trim();
+    if (!normalized || normalized.length > 64) continue;
+    bindings[id] = normalized;
+  }
+  return bindings;
+}
+
 export function readSettings(file: string): AppSettings {
   if (!existsSync(file)) return defaultSettings();
   try {
@@ -127,6 +150,7 @@ export function readSettings(file: string): AppSettings {
     const imageGen = data.imageGen && typeof data.imageGen === 'object' ? data.imageGen : {};
     const storage = data.storage && typeof data.storage === 'object' ? data.storage : {};
     const ui = data.ui && typeof data.ui === 'object' ? data.ui : {};
+    const shortcuts = data.shortcuts && typeof data.shortcuts === 'object' ? data.shortcuts : {};
     const fabricatedHistory = normalizeFabricatedHistory(agent.fabricatedHistory);
     const rawApiKey = typeof gateway.apiKey === 'string' ? gateway.apiKey.trim() : '';
     return {
@@ -177,6 +201,9 @@ export function readSettings(file: string): AppSettings {
       },
       ui: {
         scale: normalizeUiScale(ui.scale, DEFAULT_SETTINGS.ui.scale),
+      },
+      shortcuts: {
+        bindings: normalizeShortcutBindings(shortcuts.bindings),
       },
     };
   } catch {
@@ -275,5 +302,18 @@ export function updateUISettings(file: string, ui: Partial<UISettings>): AppSett
   return writeSettings(file, {
     ...current,
     ui: { ...current.ui, scale },
+  });
+}
+
+export function updateShortcutSettings(
+  file: string,
+  bindings: Record<string, unknown>,
+): AppSettings {
+  const current = readSettings(file);
+  return writeSettings(file, {
+    ...current,
+    shortcuts: {
+      bindings: normalizeShortcutBindings(bindings),
+    },
   });
 }

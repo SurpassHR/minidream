@@ -2,7 +2,7 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { DEFAULT_SETTINGS, readSettings, updateAgentSettings, updateGatewaySettings, updateStorageSettings, updateUISettings } from './settings.js';
+import { DEFAULT_SETTINGS, readSettings, updateAgentSettings, updateGatewaySettings, updateShortcutSettings, updateStorageSettings, updateUISettings } from './settings.js';
 
 let dir: string;
 let file: string;
@@ -201,5 +201,26 @@ describe('gateway settings', () => {
   it('忽略旧版 comfyui.baseUrl，使用默认网关地址', () => {
     writeFileSync(file, JSON.stringify({ comfyui: { baseUrl: 'http://127.0.0.1:8188' } }), 'utf8');
     expect(readSettings(file).gateway.baseUrl).toBe('http://127.0.0.1:8788');
+  });
+});
+
+describe('shortcut settings', () => {
+  it('saves custom shortcut bindings and normalizes invalid entries', () => {
+    const updated = updateShortcutSettings(file, {
+      'sidebar.toggle': ' Mod+Shift+B ',
+      'canvas.undo': 'Ctrl+Alt+Z',
+      'bad key': 'Mod+X',
+      'canvas.redo': 123,
+      'canvas.duplicate': '',
+    });
+    expect(updated.shortcuts.bindings).toEqual({
+      'sidebar.toggle': 'Mod+Shift+B',
+      'canvas.undo': 'Ctrl+Alt+Z',
+    });
+    expect(readSettings(file).shortcuts.bindings).toEqual(updated.shortcuts.bindings);
+  });
+
+  it('defaults shortcuts to an empty bindings map', () => {
+    expect(readSettings(file).shortcuts).toEqual(DEFAULT_SETTINGS.shortcuts);
   });
 });

@@ -906,6 +906,10 @@ export interface UISettings {
   scale: number;
 }
 
+export interface ShortcutSettings {
+  bindings: Record<string, string>;
+}
+
 export interface AppSettings {
   gateway: {
     baseUrl: string;
@@ -915,6 +919,7 @@ export interface AppSettings {
   imageGen?: ImageGenSettings;
   storage?: StorageSettings;
   ui?: UISettings;
+  shortcuts?: ShortcutSettings;
 }
 
 export async function savePluginsSettings(
@@ -961,6 +966,16 @@ export async function saveUISettings(scale: number): Promise<{ ok: boolean; ui: 
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ scale }),
+  });
+}
+
+export async function saveShortcutSettings(
+  bindings: Record<string, string>,
+): Promise<{ ok: boolean; shortcuts: ShortcutSettings; error?: string }> {
+  return http('/api/settings/shortcuts', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ bindings }),
   });
 }
 

@@ -17,6 +17,7 @@ import {
   updateAgentSettings,
   updateGatewaySettings,
   updateImageGenSettings,
+  updateShortcutSettings,
   updateStorageSettings,
   updateUISettings,
   type AgentSettings,
@@ -1726,6 +1727,7 @@ app.get('/api/settings', (_req, res) => {
     imageGen: current.imageGen,
     storage: current.storage,
     ui: current.ui,
+    shortcuts: current.shortcuts,
   });
 });
 
@@ -1863,6 +1865,19 @@ app.post('/api/settings/ui', (req, res) => {
     const scale = typeof req.body?.scale === 'number' ? req.body.scale : Number(req.body?.scale);
     const updated = updateUISettings(SETTINGS_FILE, { scale });
     res.json({ ok: true, ui: updated.ui });
+  } catch (e) {
+    res.status(400).json({ ok: false, error: (e as Error).message });
+  }
+});
+
+app.post('/api/settings/shortcuts', (req, res) => {
+  try {
+    const raw = req.body?.bindings;
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+      throw new Error('bindings must be an object');
+    }
+    const updated = updateShortcutSettings(SETTINGS_FILE, raw as Record<string, unknown>);
+    res.json({ ok: true, shortcuts: updated.shortcuts });
   } catch (e) {
     res.status(400).json({ ok: false, error: (e as Error).message });
   }

@@ -4844,3 +4844,111 @@
   .provider-sidebar { width: auto; border-right: 0; border-bottom: 1px solid var(--border); padding-right: 0; padding-bottom: 10px; max-height: 200px; }
 }
 
+
+/* ---------- shortcut settings ---------- */
+.shortcut-hint {
+  margin: -2px 0 14px;
+}
+
+.shortcut-groups {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.shortcut-group-title {
+  margin-bottom: 6px;
+  color: var(--text-secondary);
+  font-size: 12px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+}
+
+.shortcut-list {
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--raised-bg);
+}
+
+.shortcut-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 10px 12px;
+  border-bottom: 1px solid var(--border-soft, var(--border));
+}
+
+.shortcut-row:last-child {
+  border-bottom: 0;
+}
+
+.shortcut-row.is-recording {
+  background: var(--brand-soft);
+}
+
+.shortcut-info {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.shortcut-label {
+  color: var(--text-primary);
+  font-size: 13px;
+  font-weight: 520;
+}
+
+.shortcut-desc {
+  color: var(--text-secondary);
+  font-size: 11.5px;
+  line-height: 1.4;
+}
+
+.shortcut-controls {
+  display: flex;
+  flex-shrink: 0;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 6px;
+  max-width: 58%;
+}
+
+.shortcut-kbd {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 68px;
+  min-height: 28px;
+  padding: 3px 9px;
+  border: 1px solid var(--border-strong);
+  border-bottom-width: 2px;
+  border-radius: 6px;
+  background: var(--surface-1, var(--raised-bg));
+  color: var(--text-primary);
+  font-family: 'Google Sans Code', ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 11.5px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.shortcut-kbd.is-recording {
+  border-color: var(--brand);
+  background: var(--brand-soft);
+  color: var(--brand-deep);
+}
+
+.shortcut-btn {
+  min-height: 28px;
+}
+
+.shortcut-footer {
+  display: flex;
+  justify-content: flex-end;
+  margin-top: 14px;
+}

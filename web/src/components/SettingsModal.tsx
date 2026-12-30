@@ -18,8 +18,9 @@ import {
 import { applyUiScale, MAX_UI_SCALE, MIN_UI_SCALE, readStoredUiScale } from '../uiScale';
 import SkillsSettingsPanel from './SkillsSettingsPanel';
 import PromptSettingsPanel from './PromptSettingsPanel';
+import ShortcutSettingsPanel from './ShortcutSettingsPanel';
 import type { SettingsPanelHandle } from './settingsPanel';
-import { IconAppWindow, IconBookOpen, IconBot, IconHardDrive, IconMessageSquareText, IconServer } from './Icons';
+import { IconAppWindow, IconBookOpen, IconBot, IconHardDrive, IconKeyboard, IconMessageSquareText, IconServer } from './Icons';
 
 interface Category {
   id: string;
@@ -32,6 +33,7 @@ const CATEGORIES: Category[] = [
   { id: 'prompts', icon: <IconMessageSquareText size={16} strokeWidth={1.75} /> },
   { id: 'skills', icon: <IconBookOpen size={16} strokeWidth={1.75} /> },
   { id: 'ui', icon: <IconAppWindow size={16} strokeWidth={1.75} /> },
+  { id: 'shortcuts', icon: <IconKeyboard size={16} strokeWidth={1.75} /> },
   { id: 'storage', icon: <IconHardDrive size={16} strokeWidth={1.75} /> },
 ];
 
@@ -41,6 +43,7 @@ const CATEGORY_KEY: Record<string, string> = {
   skills: 'settings.catSkills',
   prompts: 'settings.catPrompts',
   ui: 'settings.catUi',
+  shortcuts: 'settings.catShortcuts',
   storage: 'settings.catStorage',
 };
 
@@ -122,8 +125,10 @@ export default function SettingsModal({
 
   const [promptsDirty, setPromptsDirty] = useState(false);
   const [skillsDirty, setSkillsDirty] = useState(false);
+  const [shortcutsDirty, setShortcutsDirty] = useState(false);
   const promptPanelRef = useRef<SettingsPanelHandle>(null);
   const skillsPanelRef = useRef<SettingsPanelHandle>(null);
+  const shortcutPanelRef = useRef<SettingsPanelHandle>(null);
   const [savingAll, setSavingAll] = useState(false);
   const [toastFlash, setToastFlash] = useState<'saved' | 'failed' | null>(null);
   const autoSaveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -142,6 +147,7 @@ export default function SettingsModal({
     setSettingsLoaded(false);
     setPromptsDirty(false);
     setSkillsDirty(false);
+    setShortcutsDirty(false);
     setToastFlash(null);
     setSavingAll(false);
     if (autoSaveTimerRef.current) {
@@ -212,10 +218,11 @@ export default function SettingsModal({
       ui: settingsLoaded && uiScale !== uiScaleSaved,
       prompts: promptsDirty,
       skills: skillsDirty,
+      shortcuts: shortcutsDirty,
     }),
-    [settingsLoaded, gatewayUrl, gatewayApiKey, gatewayUrlSaved, gatewayApiKeySaved, agentModel, agentThinking, agentPoll, agentFabricatedEnabled, agentFabricated, agentSaved, outputDir, outputDirSaved, uiScale, uiScaleSaved, promptsDirty, skillsDirty],
+    [settingsLoaded, gatewayUrl, gatewayApiKey, gatewayUrlSaved, gatewayApiKeySaved, agentModel, agentThinking, agentPoll, agentFabricatedEnabled, agentFabricated, agentSaved, outputDir, outputDirSaved, uiScale, uiScaleSaved, promptsDirty, skillsDirty, shortcutsDirty],
   );
-  const isDirty = dirty.gateway || dirty.agent || dirty.storage || dirty.ui || dirty.prompts || dirty.skills;
+  const isDirty = dirty.gateway || dirty.agent || dirty.storage || dirty.ui || dirty.prompts || dirty.skills || dirty.shortcuts;
 
   const flashToast = (kind: 'saved' | 'failed') => {
     if (flashTimerRef.current) clearTimeout(flashTimerRef.current);
@@ -363,6 +370,10 @@ export default function SettingsModal({
       const saved = (await skillsPanelRef.current?.save()) ?? true;
       ok = saved && ok;
     }
+    if (dirty.shortcuts) {
+      const saved = (await shortcutPanelRef.current?.save()) ?? true;
+      ok = saved && ok;
+    }
     setSavingAll(false);
     flashToast(ok ? 'saved' : 'failed');
   };
@@ -380,7 +391,7 @@ export default function SettingsModal({
         autoSaveTimerRef.current = null;
       }
     };
-  }, [open, settingsLoaded, isDirty, savingAll, gatewayUrl, gatewayApiKey, agentModel, agentThinking, agentPoll, agentFabricatedEnabled, agentFabricated, outputDir, uiScale, promptsDirty, skillsDirty]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [open, settingsLoaded, isDirty, savingAll, gatewayUrl, gatewayApiKey, agentModel, agentThinking, agentPoll, agentFabricatedEnabled, agentFabricated, outputDir, uiScale, promptsDirty, skillsDirty, shortcutsDirty]); // eslint-disable-line react-hooks/exhaustive-deps
 
   useEffect(() => {
     if (!open) return;
@@ -637,6 +648,10 @@ export default function SettingsModal({
 
             <div style={{ display: active === 'skills' ? undefined : 'none' }}>
               <SkillsSettingsPanel ref={skillsPanelRef} onDirtyChange={setSkillsDirty} />
+            </div>
+
+            <div style={{ display: active === 'shortcuts' ? undefined : 'none' }}>
+              <ShortcutSettingsPanel ref={shortcutPanelRef} onDirtyChange={setShortcutsDirty} />
             </div>
 
             {active === 'ui' && (

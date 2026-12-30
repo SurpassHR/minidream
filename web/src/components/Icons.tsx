@@ -519,3 +519,12 @@ export function IconType(props: IconProps) {
     </IconBase>
   );
 }
+
+export function IconKeyboard(props: IconProps) {
+  return (
+    <IconBase {...props}>
+      <rect width="20" height="14" x="2" y="5" rx="2.5" />
+      <path d="M6 9h.01M10 9h.01M14 9h.01M18 9h.01M7 12.5h10" />
+    </IconBase>
+  );
+}

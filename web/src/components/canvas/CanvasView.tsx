@@ -74,6 +74,7 @@ import {
 } from './customNodes';
 import type { SessionAsset } from '../../sessionAssets';
 import { getUiScaleFactor } from '../../uiScale';
+import { matchesShortcut } from '../../shortcuts';
 import {
   defaultParamValues,
   extractWorkflowSchema,
@@ -1163,59 +1164,32 @@ export default function CanvasView({
     const onKeyDown = (e: KeyboardEvent) => {
       if (!isCanvasFocused(e.target)) return;
       if (isEditableTarget(e.target)) return;
-      const mod = e.metaKey || e.ctrlKey;
-
-      if (e.code === 'Space' && !e.repeat) {
+      if (matchesShortcut(e, 'canvas.undo')) {
         e.preventDefault();
-        setSpaceHeld(true);
+        undo();
         return;
       }
-
-      if (e.key === 'Escape') {
-        if (contextMenu) {
-          setContextMenu(null);
-          return;
-        }
-        if (quickAdd) {
-          setQuickAdd(null);
-          return;
-        }
-        if (connectingRef.current) {
-          setConnecting(null);
-          return;
-        }
-        setSelectedIds(new Set());
-        setSelectedEdgeId(null);
-        return;
-      }
-
-      if (mod && e.key.toLowerCase() === 'z') {
-        e.preventDefault();
-        if (e.shiftKey) redo();
-        else undo();
-        return;
-      }
-      if (mod && e.key.toLowerCase() === 'y') {
+      if (matchesShortcut(e, 'canvas.redo')) {
         e.preventDefault();
         redo();
         return;
       }
-      if (mod && e.key.toLowerCase() === 'd') {
+      if (matchesShortcut(e, 'canvas.duplicate')) {
         e.preventDefault();
         duplicateSelected();
         return;
       }
-      if (mod && e.key.toLowerCase() === 'a') {
+      if (matchesShortcut(e, 'canvas.selectAll')) {
         e.preventDefault();
         setSelectedIds(new Set(nodesRef.current.map(n => n.id)));
         return;
       }
-      if (mod && e.key === '0') {
+      if (matchesShortcut(e, 'canvas.resetZoom')) {
         e.preventDefault();
         handleResetZoom();
         return;
       }
-      if (e.shiftKey && (e.key === '1' || e.code === 'Digit1')) {
+      if (matchesShortcut(e, 'canvas.fitView')) {
         e.preventDefault();
         handleFitView();
         return;
@@ -1227,7 +1201,7 @@ export default function CanvasView({
         }
         return;
       }
-      if (e.shiftKey && e.key.toLowerCase() === 'a') {
+      if (matchesShortcut(e, 'canvas.quickAdd')) {
         e.preventDefault();
         const el = viewportRef.current;
         if (el) {
@@ -1240,13 +1214,25 @@ export default function CanvasView({
         }
         return;
       }
-      if (!mod && !e.altKey) {
-        const lower = e.key.toLowerCase();
-        if (lower === 'v') setTool('select');
-        else if (lower === 'h') setTool('hand');
-        else if (lower === 't') addTextNode();
-        else if (lower === 'g') addGeneratorNode();
-        else if (lower === 'a') setAssetsOpen(open => !open);
+      if (matchesShortcut(e, 'canvas.toolSelect')) {
+        setTool('select');
+        return;
+      }
+      if (matchesShortcut(e, 'canvas.toolHand')) {
+        setTool('hand');
+        return;
+      }
+      if (matchesShortcut(e, 'canvas.addText')) {
+        addTextNode();
+        return;
+      }
+      if (matchesShortcut(e, 'canvas.addGenerator')) {
+        addGeneratorNode();
+        return;
+      }
+      if (matchesShortcut(e, 'canvas.toggleAssets')) {
+        setAssetsOpen(open => !open);
+        return;
       }
     };
 
